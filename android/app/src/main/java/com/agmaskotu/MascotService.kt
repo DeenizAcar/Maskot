@@ -605,6 +605,7 @@ class MascotService : Service() {
 
     /** İndirilenler'e kaydeder. Aynı ad varsa Android "ad (1).uzantı" yapar; üzerine yazılmaz. */
     private fun saveToDownloads(f: File, name: String): Uri? {
+        if (AppState.folderZips.remove(f.path)) return saveFolderZip(f, name.removeSuffix(".zip").ifEmpty { "klasor" })
         return try {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
@@ -621,6 +622,39 @@ class MascotService : Service() {
         } catch (_: Exception) {
             null
         }
+    }
+
+    /** Klasör olarak gelen zip'i İndirilenler/<ad>/ altına açar. İlk dosyanın adresini döner. */
+    private fun saveFolderZip(f: File, folder: String): Uri? {
+        val base = Environment.DIRECTORY_DOWNLOADS + "/" + safeName(folder)
+        var first: Uri? = null
+        try {
+            java.util.zip.ZipInputStream(f.inputStream().buffered()).use { zin ->
+                while (true) {
+                    val e = zin.nextEntry ?: break
+                    if (e.isDirectory) continue
+                    // "../" ve mutlak yollar dışarı çıkmasın
+                    val parts = e.name.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." && it != ".." }
+                    if (parts.isEmpty()) continue
+                    val sub = parts.dropLast(1).joinToString("/") { safeName(it) }
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, safeName(parts.last()))
+                        put(MediaStore.Downloads.RELATIVE_PATH, if (sub.isEmpty()) base else "$base/$sub")
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: continue
+                    contentResolver.openOutputStream(uri)!!.use { out -> zin.copyTo(out) }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    contentResolver.update(uri, values, null, null)
+                    if (first == null) first = uri
+                }
+            }
+            f.delete()
+            f.parentFile?.let { if (it.list()?.isEmpty() == true) it.delete() }
+        } catch (_: Exception) {
+        }
+        return first
     }
 
     // ---------------------------------------------------- küçük görseller

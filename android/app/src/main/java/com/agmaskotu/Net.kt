@@ -112,6 +112,7 @@ class Net(
                             }
                         }
                         files.add(f)
+                        if (info.optBoolean("folder")) AppState.folderZips.add(f.path)
                     }
                 }
                 s.getOutputStream().apply { write("ok\n".toByteArray()); flush() }

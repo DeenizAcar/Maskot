@@ -242,7 +242,9 @@ class Cloud(
         try {
             if (arr.length() > 0) dir.mkdirs()
             for (i in 0 until arr.length()) {
-                val f = uniqueFile(dir, safeName(arr.optJSONObject(i)?.optString("name", "dosya") ?: "dosya"))
+                val info = arr.optJSONObject(i) ?: JSONObject()
+                val f = uniqueFile(dir, safeName(info.optString("name", "dosya")))
+                if (info.optBoolean("folder")) AppState.folderZips.add(f.path)
                 val c = URL("$base/file/$msgId/$i").openConnection() as HttpURLConnection
                 c.auth()
                 if (c.responseCode != 200) throw IOException("indirilemedi")

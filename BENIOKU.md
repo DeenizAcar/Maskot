@@ -23,6 +23,23 @@ Onun maskotu ekranda değilse (o da bir yere gitmişse) senin maskotun dosyayı 
 Dosyasız giden (ya da teslimatı biten) maskot karşı ekranda **10 saniye** kimse ona dokunmazsa
 (sürükleme, tıklama, dosya bırakma) rokete binip evine uçar. Eve ulaşamazsa 20 saniye sonra tekrar dener.
 
+## Birden fazla monitör
+Maskot tüm monitörlerde dolaşır: ekranlar arasında yürür, her ekranda o ekranın görev çubuğunun üstüne iner
+(yükseklik farkı büyükse aradaki geçiş duvar gibidir). Gönderme şeritleri en soldaki ve en sağdaki
+monitörün dış kenarındadır. Monitör takıp çıkarınca kendini ayarlar.
+
+## Ne yutabilir
+- **Dosyalar**
+- **Klasörler**: otomatik zip'lenir, karşıda (PC ve telefon) yine klasör olarak İndirilenler'e açılır.
+- **Sürüklenen yazı**: `.txt` dosyası olur (ilk kelimeler dosya adı).
+- **Sürüklenen bağlantı** (adres çubuğundan): `.url` olur, karşıda çift tıklayınca tarayıcıda açılır.
+
+## "Claude" yazısına zıplama (PC)
+Maskot birkaç saniyede bir ekranı Windows'un kendi yazı tanımasıyla okur. Ekranda **yeni** bir "Claude"
+yazısı belirince üstüne zıplar ve yazı durdukça orada kalır (en çok 30 sn). Yazı kaybolunca ya da sen onu
+tutup alınca iner. Ekran görüntüsü sadece bellekte işlenir; kaydedilmez, hiçbir yere gönderilmez.
+Ayarlardan kapatılabilir.
+
 ## Tam ekranda gizlenme
 Önde tam ekran bir şey varken (oyun, tam ekran video, F11, sunum) maskot, kenar şeritleri, klasör, baloncuk
 ve yazılar görünmez; tam ekrandan çıkınca geri gelir. Büyütülmüş (maximize) pencere tam ekran sayılmaz.
@@ -65,6 +82,7 @@ Eski yol da duruyor: aynı ağdaysanız IP adresiyle kişi eklemek yine çalış
 - Benim adresim (Kopyala düğmesiyle arkadaşına gönder; aynı ağ için)
 - **Kod oluştur / Kod gir**: internetten eşleşme
 - **"Yeni proje" baloncuğu kendiliğinden çıksın** (varsayılan kapalı)
+- **"Claude" yazısına zıplasın** (varsayılan açık)
 - Kişiler: ekle / düzenle / sil
 - **Sola atınca** ve **Sağa atınca**: kime gideceği
 - Maskotun ağzındaki dosyaları geri verme (dosyalar yerinde kalır, sadece gönderilmez)
@@ -75,7 +93,7 @@ eklemeli; eklemezse maskotun "beni almadı" deyip geri seker.
 
 ## Kurulum
 ```powershell
-py -m pip install tkinterdnd2 uiautomation websocket-client
+py -m pip install tkinterdnd2 uiautomation websocket-client pillow winrt-runtime winrt-Windows.Media.Ocr winrt-Windows.Graphics.Imaging winrt-Windows.Storage.Streams winrt-Windows.Globalization winrt-Windows.Foundation winrt-Windows.Foundation.Collections
 ```
 ```powershell
 py maskot.py

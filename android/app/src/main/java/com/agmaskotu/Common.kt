@@ -20,7 +20,7 @@ import java.util.UUID
  * Telefonda ekran ölçeği farklı olduğu için gönderirken k'ya bölünür, alırken k ile çarpılır.
  */
 object Ver {
-    const val APP = "0.7"
+    const val APP = "0.8"
     const val PROTOCOL = 3
     const val DEFAULT_PORT = 5050
     const val CLOUD_URL = "https://maskot-bulut.debateastranger.workers.dev"   // server/ klasöründeki sunucu
@@ -150,6 +150,9 @@ object AppState {
     @Volatile
     var service: MascotService? = null
     private var cfg: Config? = null
+
+    /** Klasör olarak gönderilmiş (zip'lenmiş) gelen dosyalar: kaydederken klasör olarak açılır. */
+    val folderZips: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /** Açık ayarlar ekranı: internet eşleşmesi değişince (kişi geldi/gitti, çevrimiçi oldu) haber alır. */
     var ui: CloudListener? = null

@@ -39,6 +39,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zipfile
 from tkinter import messagebox, ttk
 
 try:
@@ -47,7 +48,7 @@ except ImportError:
     websocket = None
 
 try:
-    from tkinterdnd2 import DND_FILES, TkinterDnD
+    from tkinterdnd2 import DND_FILES, DND_TEXT, TkinterDnD
 except ImportError:                       # sürükle-bırak olmadan da çalışsın
     TkinterDnD = None
 
@@ -59,7 +60,7 @@ except ImportError:                       # sürükle-bırak olmadan da çalış
 #  3. Bilinmeyen alanlar ve bilinmeyen mesaj türleri sessizce yok sayılır, program çökmez.
 #  4. Ping'e "pong" + sürüm döneriz; cevap gelmezse karşı taraf 0.2 ya da öncesidir.
 #  5. Ayar dosyasına da yalnızca yeni alan eklenir; eksik alan varsayılanla doldurulur.
-APP_VERSION = "0.7"
+APP_VERSION = "0.8"
 PROTOCOL_VERSION = 3          # 1: ilk deneme, 2: dosya + ok yanıtı, 3: renk + sürüm + pong (0.4, 0.5: aynı protokol)
 
 # Otomatik güncelleme: GitHub'daki son sürüm (Releases) denetlenir; "Maskot.exe" eki indirilir.
@@ -161,6 +162,128 @@ FOLDER_COLORS = {"Y": "#d99a1e", "L": "#f5c94a"}
 FOLDER_SCALE = 5
 
 
+# ---------------------------------------------------------------- yutulanlar
+# Klasör yutulunca zip'lenir; karşıya "folder": true işaretiyle gider ve orada klasör olarak açılır
+# (eski sürümler işareti bilmez, zip olarak kaydeder). Sürüklenen yazı .txt, bağlantı .url olur.
+FOLDER_ZIPS = set()        # bizim oluşturduğumuz klasör zip'leri (gönderilince silinir)
+MADE_FILES = set()         # bizim oluşturduğumuz geçici dosyalar (zip, .txt, .url)
+RECEIVED_FOLDERS = set()   # gelen, klasör olarak açılacak zip'ler
+
+
+def file_infos(paths):
+    """Gönderilecek dosyaların ağdaki tanımı."""
+    out = []
+    for p in paths:
+        info = {"name": os.path.basename(p), "size": os.path.getsize(p)}
+        if p in FOLDER_ZIPS:
+            info["folder"] = True
+        out.append(info)
+    return out
+
+
+def forget_made(paths):
+    """Gönderim bitti: bizim oluşturduğumuz geçici dosyaları sil (kullanıcının dosyalarına dokunma)."""
+    for p in paths:
+        if p in MADE_FILES:
+            MADE_FILES.discard(p)
+            FOLDER_ZIPS.discard(p)
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+def zip_folder(folder):
+    """Klasörü geçici bir zip'e koyar (içinde klasörün kendisi değil, içeriği)."""
+    name = os.path.basename(os.path.normpath(folder)) or "klasor"
+    tmp = tempfile.mkdtemp(prefix="maskot_out_")
+    dest = os.path.join(tmp, name + ".zip")
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
+        for base, dirs, files in os.walk(folder):
+            rel = os.path.relpath(base, folder)
+            if rel != "." and not files and not dirs:
+                z.writestr(rel.replace(os.sep, "/") + "/", "")        # boş alt klasör de gitsin
+            for f in files:
+                full = os.path.join(base, f)
+                try:
+                    z.write(full, os.path.relpath(full, folder))
+                except OSError:
+                    pass                                              # okunamayan dosya atlanır
+    FOLDER_ZIPS.add(dest)
+    MADE_FILES.add(dest)
+    return dest
+
+
+# ---------------------------------------------------------------- ekranda "Claude" arama
+CLAUDE_SCAN_MS = 4000      # ekranı bu sıklıkla okur
+CLAUDE_STAY = 30           # yazının üstünde en çok bu kadar sn durur
+CLAUDE_COOLDOWN = 20       # iki zıplama arasında en az bu kadar sn
+CLAUDE_FORGET = 60         # üstünden indiği yazıya bu kadar sn tekrar zıplamaz
+try:
+    import asyncio
+    from PIL import Image, ImageGrab
+    from winrt.windows.graphics.imaging import BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap
+    from winrt.windows.media.ocr import OcrEngine
+    from winrt.windows.storage.streams import DataWriter
+    CLAUDE_OCR = True
+except Exception:
+    CLAUDE_OCR = False
+
+
+def claude_boxes():
+    """Tüm ekranlardaki "Claude" geçen kelimelerin ekran koordinatları: [(x, y, w, h), ...].
+    Ekran görüntüsü sadece bellekte işlenir, hiçbir yere kaydedilmez ya da gönderilmez."""
+    u = ctypes.windll.user32
+    ox, oy = u.GetSystemMetrics(76), u.GetSystemMetrics(77)      # sanal masaüstünün sol üstü
+    img = ImageGrab.grab(all_screens=True)
+    scale = 1
+    if max(img.size) > OcrEngine.max_image_dimension:
+        scale = OcrEngine.max_image_dimension / max(img.size)
+        img = img.resize((int(img.width * scale), int(img.height * scale)))
+    r, g, b = img.convert("RGB").split()
+    bgra = Image.merge("RGBA", (b, g, r, Image.new("L", img.size, 255))).tobytes()
+
+    async def run():
+        w = DataWriter()
+        w.write_bytes(bgra)
+        bmp = SoftwareBitmap.create_copy_from_buffer(w.detach_buffer(), BitmapPixelFormat.BGRA8,
+                                                     img.width, img.height, BitmapAlphaMode.PREMULTIPLIED)
+        engine = OcrEngine.try_create_from_user_profile_languages()
+        return await engine.recognize_async(bmp) if engine else None
+    res = asyncio.run(run())
+    out = []
+    for line in (res.lines if res else []):
+        for word in line.words:
+            if "claude" in word.text.lower():
+                rc = word.bounding_rect
+                out.append((int(ox + rc.x / scale), int(oy + rc.y / scale),
+                            int(rc.width / scale), int(rc.height / scale)))
+    return out
+
+
+URL_RE = re.compile(r"^(https?://|www\.)\S+$", re.I)
+
+
+def text_to_file(text):
+    """Sürüklenen yazıdan dosya: tek satırlık bağlantıysa .url (çift tıkla tarayıcıda açılır), değilse .txt."""
+    text = text.strip()
+    tmp = tempfile.mkdtemp(prefix="maskot_out_")
+    if URL_RE.match(text):
+        url = text if text.lower().startswith("http") else "https://" + text
+        host = urllib.parse.urlparse(url).netloc.replace("www.", "") or "baglanti"
+        path = os.path.join(tmp, re.sub(r"[^\w.-]", "_", host)[:60] + ".url")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"[InternetShortcut]\nURL={url}\n")
+    else:
+        words = re.sub(r"[^\w\s-]", "", text.split("\n")[0], flags=re.U).split()[:5]
+        name = ("-".join(words)[:40] or "not") + ".txt"
+        path = os.path.join(tmp, name)
+        with open(path, "w", encoding="utf-8-sig") as f:              # BOM: Not Defteri Türkçeyi doğru göstersin
+            f.write(text)
+    MADE_FILES.add(path)
+    return path
+
+
 # ---------------------------------------------------------------- yardımcılar
 def load_config(path):
     cfg = {}
@@ -172,6 +295,7 @@ def load_config(path):
     cfg.setdefault("right", None)         # sağa atınca giden kişinin adı
     cfg.setdefault("left", None)
     cfg.setdefault("bubble", False)       # "yeni proje" baloncuğu kendiliğinden çıksın mı (varsayılan: hayır)
+    cfg.setdefault("claude_jump", True)   # ekranda "Claude" yazısı çıkınca üstüne zıplasın mı
     if cfg.get("color") not in PALETTES:
         cfg["color"] = DEFAULT_COLOR
     changed = False
@@ -255,13 +379,39 @@ def local_ip():
         s.close()
 
 
+class RECT(ctypes.Structure):
+    _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long),
+                ("r", ctypes.c_long), ("b", ctypes.c_long)]
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", ctypes.c_ulong)]
+
+
 def work_area():
-    class RECT(ctypes.Structure):
-        _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long),
-                    ("r", ctypes.c_long), ("b", ctypes.c_long)]
     r = RECT()
     ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(r), 0)
     return r.l, r.t, r.r, r.b
+
+
+def monitors():
+    """Her monitörün çalışma alanı (görev çubuğu hariç), soldan sağa: [(l, t, r, b), ...]."""
+    out = []
+    proc_t = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
+                                ctypes.POINTER(RECT), ctypes.c_void_p)
+
+    def cb(hmon, hdc, rc, data):
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if ctypes.windll.user32.GetMonitorInfoW(ctypes.c_void_p(hmon), ctypes.byref(mi)):
+            w = mi.rcWork
+            out.append((w.l, w.t, w.r, w.b))
+        return 1
+    try:
+        ctypes.windll.user32.EnumDisplayMonitors(None, None, proc_t(cb), None)
+    except Exception:
+        pass
+    return sorted(out) or [work_area()]
 
 
 def fullscreen_active():
@@ -482,6 +632,8 @@ class Network:
                                 out.write(chunk)
                                 left -= len(chunk)
                         paths.append(path)
+                        if info.get("folder") is True:
+                            RECEIVED_FOLDERS.add(path)
                 conn.sendall(b"ok\n")
                 msg.update(_from=ip, _sender=sender, _paths=paths)
                 self.inbox.put(msg)
@@ -493,7 +645,7 @@ class Network:
     def send_direct(addr, msg, paths, connect_timeout=3):
         """Aynı ağdaki maskota doğrudan TCP ile gönder (eski yol). Alındıysa True."""
         try:
-            msg = dict(msg, files=[{"name": os.path.basename(p), "size": os.path.getsize(p)} for p in paths])
+            msg = dict(msg, files=file_infos(paths))
             with socket.create_connection(addr, timeout=connect_timeout) as s:
                 s.settimeout(30)
                 s.sendall((json.dumps(msg) + "\n").encode("utf-8"))
@@ -664,6 +816,8 @@ class Cloud:
                 with urllib.request.urlopen(req, timeout=60) as r, open(path, "wb") as out:
                     shutil.copyfileobj(r, out, 65536)
                 paths.append(path)
+                if info.get("folder") is True:
+                    RECEIVED_FOLDERS.add(path)
         except (OSError, KeyError):
             shutil.rmtree(tmp, ignore_errors=True)
             self.ack(ev.get("msgId"), False)
@@ -687,7 +841,7 @@ class Cloud:
         if not self.connected:
             return False
         try:
-            files = [{"name": os.path.basename(p), "size": os.path.getsize(p)} for p in paths]
+            files = file_infos(paths)
         except OSError:
             return False
         status, r = self.request("POST", "/send/begin", {"to": to, "msg": dict(msg, files=files)})
@@ -744,14 +898,14 @@ class Mascot:
             self.canvas.bind("<Button-2>", lambda e: app.open_bubble(auto=False))
         self.canvas.bind("<Double-Button-1>", self.on_double)
         if TkinterDnD:
-            self.canvas.drop_target_register(DND_FILES)
+            self.canvas.drop_target_register(DND_FILES, DND_TEXT)   # dosya, klasör, yazı, bağlantı
             self.canvas.dnd_bind("<<DropEnter>>", self.on_drop_enter)
             self.canvas.dnd_bind("<<DropLeave>>", self.on_drop_leave)
             self.canvas.dnd_bind("<<Drop>>", self.on_drop)
 
-        a = app
-        self.x = (a.L + a.R) / 2 - SPRITE_W / 2 + random.randint(-200, 200)
-        self.y = a.B - SPRITE_H
+        pl, pt, pr, pb = app.primary
+        self.x = (pl + pr) / 2 - SPRITE_W / 2 + random.randint(-200, 200)
+        self.y = pb - SPRITE_H
         self.vx = self.vy = 0.0
         self.dragging = False
         self.drag_off = (0, 0)
@@ -778,6 +932,8 @@ class Mascot:
         self.last_touch = time.time() # misafir: son ilgilenilme anı (10 sn boşta kalırsa eve uçar)
         self.scripted = False         # yeni proje sahnesi: fizik kapalı, maskot ekranda dolaştırılıyor
         self.typing = False
+        self.perched = None           # ekrandaki "Claude" yazısının üstünde duruyor: (x, y, w, h)
+        self.perched_at = 0
 
     # ---------------------------------------------------- yaşam döngüsü
     def hide(self):
@@ -791,14 +947,14 @@ class Mascot:
 
     def arrive(self, side, y_ratio, speed, vy):
         """Maskot side kenarından içeri giriyor."""
-        a = self.app
+        l, t, r, b = self.app.edge_area(side)          # en dış monitörün kenarından
         self.away = False
-        self.y = a.T + y_ratio * (a.B - a.T - SPRITE_H)
+        self.y = t + y_ratio * (b - t - SPRITE_H)
         speed = max(abs(speed), 8)
         if side == "right":
-            self.x, self.vx = a.R, -speed
+            self.x, self.vx = r, -speed
         else:
-            self.x, self.vx = a.L - SPRITE_W, speed
+            self.x, self.vx = l - SPRITE_W, speed
         self.vy = vy
         self.walk_dir = 0
         self.chute = False
@@ -815,8 +971,15 @@ class Mascot:
     def head_pos(self):
         return self.x + SPRITE_W / 2, self.y - 4 * SCALE
 
+    def area(self):
+        """Maskotun şu an üstünde olduğu monitörün çalışma alanı."""
+        return self.app.area_of(self.x + SPRITE_W / 2, self.y + SPRITE_H / 2)
+
+    def floor(self):
+        return self.area()[3] - SPRITE_H
+
     def on_ground(self):
-        return self.y >= self.app.B - SPRITE_H - 0.5 and abs(self.vy) < 1 and not self.chute
+        return self.y >= self.floor() - 0.5 and abs(self.vy) < 1 and not self.chute
 
     def walk_to(self, x, then=None):
         a = self.app
@@ -901,6 +1064,9 @@ class Mascot:
         if self.is_own and self.app.project:          # yeni proje sahnesi sürüyor: durdurmak ister mi?
             self.app.ask_cancel_project()
             return
+        if self.perched or (self.scripted and not self.app.project):
+            self.perched = None                       # yazının üstünden ya da zıplarken yakalandı:
+            self.scripted = False                     # normal sürükleme
         if self.busy:
             return
         self.last_touch = time.time()
@@ -954,25 +1120,61 @@ class Mascot:
         self.last_touch = time.time()
         if self.busy:
             return e.action
-        paths = [p for p in self.app.root.tk.splitlist(e.data) if os.path.isfile(p)]
-        if not paths:
+        data = e.data or ""
+        try:
+            items = list(self.app.root.tk.splitlist(data))
+        except tk.TclError:
+            items = []
+        if items and all(os.path.exists(p) for p in items):
+            files = [p for p in items if os.path.isfile(p)]
+            folders = [p for p in items if os.path.isdir(p)]
+        elif data.strip():                            # dosya değil: sürüklenen yazı ya da bağlantı
+            files, folders = [text_to_file(data)], []
+        else:
             self.mouth_open = False
-            if any(os.path.isdir(p) for p in self.app.root.tk.splitlist(e.data)):
-                self.app.toast(self, "Klasör yutamam, sadece dosya :(")
             return e.action
         self.mouth_open = True
+        mx, my = self.mouth_pos()
+        start = (getattr(e, "x_root", mx), getattr(e, "y_root", my - 40))
 
-        def swallowed():
+        def swallowed(paths):
             self.files.extend(paths)
             self.mouth_open = False
             self.blink_until = time.time() + 0.3
             self.vy = -6                              # yutunca küçük bir zıplama
             total = sum(os.path.getsize(p) for p in paths)
-            names = os.path.basename(paths[0]) if len(paths) == 1 else f"{len(paths)} dosya"
+            if len(items) == 1:
+                names = os.path.basename(os.path.normpath(items[0])) if folders or files[0] not in MADE_FILES \
+                    else os.path.basename(files[0])
+            else:
+                names = f"{len(items)} şey"
             self.app.toast(self, f"Yuttum: {names} ({human_size(total)})")
-        mx, my = self.mouth_pos()
-        start = (getattr(e, "x_root", mx), getattr(e, "y_root", my - 40))
-        self.app.fly_doc(start, (mx, my), frames=12, arc=0, then=swallowed)
+
+        if not folders:
+            self.app.fly_doc(start, (mx, my), frames=12, arc=0, then=lambda: swallowed(files))
+            return e.action
+
+        # klasör: arka planda zip'lenir (büyükse sürebilir), o sırada ağzı açık bekler
+        self.busy = True
+        self.app.toast(self, "Klasörü paketliyorum…", 1500)
+        result = {}
+
+        def work():
+            try:
+                result["zips"] = [zip_folder(f) for f in folders]
+            except (OSError, ValueError) as ex:
+                result["error"] = str(ex)
+            self.app.inbox.put({"type": "_call", "fn": done})
+
+        def done():
+            self.busy = False
+            if "error" in result:
+                self.mouth_open = False
+                self.app.toast(self, f"Klasör paketlenemedi: {result['error']}", 4000)
+                return
+            self.app.fly_doc(start, (mx, my), frames=12, arc=0,
+                             then=lambda: swallowed(files + result["zips"]))
+        threading.Thread(target=work, daemon=True).start()
         return e.action
 
     # ---------------------------------------------------- senaryolu hareket (yeni proje sahnesi)
@@ -988,6 +1190,9 @@ class Mascot:
         self.walk_dir = 1 if x >= x0 else -1           # havada bacaklarını sallar
 
         def step(i):
+            if not self.scripted:                     # yolda fareyle yakalandı
+                self.walk_dir = 0
+                return
             t = i / frames
             self.x = x0 + (x - x0) * t
             self.y = y0 + (y - y0) * t - arc * 4 * t * (1 - t)
@@ -1040,7 +1245,8 @@ class Mascot:
 
     def physics(self):
         a = self.app
-        floor = a.B - SPRITE_H
+        _, top, _, bottom = self.area()
+        floor = bottom - SPRITE_H
         on_ground = self.y >= floor - 0.5 and abs(self.vy) < 1
 
         # roketle eve dönüş: yerçekimi yok, geldiği tarafa doğru çapraz yukarı hızlanır
@@ -1084,8 +1290,19 @@ class Mascot:
         else:
             self.vy += GRAVITY
             self.vx *= AIR_DRAG
+        old_x = self.x
         self.x += self.vx
         self.y += self.vy
+
+        # başka monitöre geçti: yeni ekranın zemini çok yüksekteyse duvar gibi davran,
+        # biraz yüksekse üstüne basar, alçaksa düşer (gerekirse paraşütle)
+        _, ntop, _, nbottom = self.area()
+        if (nbottom, ntop) != (bottom, top) and self.y > nbottom - SPRITE_H + SPRITE_H / 2:
+            self.x, self.vx = old_x, -self.vx * BOUNCE
+            if self.walk_dir and not self.busy:
+                self.walk_dir = -self.walk_dir
+        else:
+            top, floor = ntop, nbottom - SPRITE_H
 
         if self.y > floor:
             if self.chute:
@@ -1097,8 +1314,8 @@ class Mascot:
             self.vy = -self.vy * BOUNCE if abs(self.vy) > 3 else 0
             if not self.walk_dir:
                 self.vx *= FLOOR_FRICTION
-        if self.y < a.T:
-            self.y, self.vy = a.T, abs(self.vy) * BOUNCE
+        if self.y < top:
+            self.y, self.vy = top, abs(self.vy) * BOUNCE
 
         # yan kenarlar
         for side in ("left", "right"):
@@ -1141,7 +1358,8 @@ class Settings:
         self.mascot = mascot
         cfg = app.cfg
         self.contacts = copy.deepcopy(cfg["contacts"])
-        self.saved = self.snapshot_of(self.contacts, cfg["right"], cfg["left"], cfg["color"], cfg["bubble"])
+        self.saved = self.snapshot_of(self.contacts, cfg["right"], cfg["left"], cfg["color"], cfg["bubble"],
+                                      cfg["claude_jump"])
 
         w = self.win = tk.Toplevel(app.root)
         w.title("Maskot Ayarları")
@@ -1203,6 +1421,11 @@ class Settings:
         tk.Checkbutton(body, text="\"Yeni proje\" baloncuğu kendiliğinden çıksın "
                                   "(kapalıyken de \"Yeni proje…\" ile açılır)",
                        variable=self.bubble_var, anchor="w").pack(fill="x", pady=(10, 0))
+        self.claude_var = tk.BooleanVar(value=cfg["claude_jump"])
+        tk.Checkbutton(body, text="Ekranda \"Claude\" yazısı çıkınca üstüne zıplasın"
+                                  + ("" if CLAUDE_OCR else "  (bu bilgisayarda yazı tanıma yok)"),
+                       variable=self.claude_var, anchor="w",
+                       state="normal" if CLAUDE_OCR else "disabled").pack(fill="x")
 
         if mascot.files:
             ff = tk.Frame(body)
@@ -1230,15 +1453,15 @@ class Settings:
         w.focus_force()
 
     @staticmethod
-    def snapshot_of(contacts, right, left, color, bubble):
-        return json.dumps([contacts, right, left, color, bubble], sort_keys=True)
+    def snapshot_of(contacts, right, left, color, bubble, claude):
+        return json.dumps([contacts, right, left, color, bubble, claude], sort_keys=True)
 
     def snapshot(self):
         def val(side):
             v = self.side_vars[side][0].get()
             return None if v == self.NOBODY else v
         return self.snapshot_of(self.contacts, val("right"), val("left"), self.color_var.get(),
-                                self.bubble_var.get())
+                                self.bubble_var.get(), self.claude_var.get())
 
     def preview_color(self):
         """Seçince maskot hemen o renge boyanır; İptal edilirse eski rengine döner."""
@@ -1475,6 +1698,7 @@ class Settings:
         self.app.open_bubble(auto=False)
 
     def give_back(self):
+        forget_made(self.mascot.files)
         self.mascot.files = []
         self.files_label.config(text="Ağzındaki dosyalar geri verildi (dosyaların yerinde duruyor).")
 
@@ -1488,6 +1712,9 @@ class Settings:
         cfg["color"] = self.color_var.get()
         bubble_was = cfg["bubble"]
         cfg["bubble"] = self.bubble_var.get()
+        cfg["claude_jump"] = self.claude_var.get()
+        if not cfg["claude_jump"] and self.app.own.perched:
+            self.app.unperch(self.app.own)
         save_config(self.app.cfg_path, cfg)
         self.app.apply_peers()
         if removed:
@@ -1517,7 +1744,8 @@ class App:
         self.port = self.cfg["port"]
         self.downloads = downloads or downloads_dir()
         self.auto_open = auto_open    # gelen dosyayı teslimattan sonra aç (testlerde kapalı)
-        self.L, self.T, self.R, self.B = work_area()
+        self.primary = work_area()     # maskot ana ekranda doğar
+        self.set_monitors(monitors())
 
         self.fs_hidden = False        # önde tam ekran bir pencere var: maskotlar ve şeritler gizli
         self.inbox = queue.Queue()
@@ -1533,20 +1761,19 @@ class App:
 
         self.portals = {}
         for side in ("left", "right"):
-            # kenarın tamamı boyunca ince, yarı saydam şerit (pencere kaydırma çubuklarını
-            # fazla kapatmasın diye ince)
+            # en dış monitörün kenarı boyunca ince, yarı saydam şerit (pencere kaydırma
+            # çubuklarını fazla kapatmasın diye ince)
             w = tk.Toplevel(root)
             w.overrideredirect(True)
             w.attributes("-topmost", True)
             w.attributes("-alpha", 0.75)
-            h = self.B - self.T
-            c = tk.Canvas(w, width=PORTAL_W, height=h, highlightthickness=0, bg="#555")
+            c = tk.Canvas(w, width=PORTAL_W, height=10, highlightthickness=0, bg="#555")
             c.pack()
             c.bind("<Button-3>", lambda e: self.open_settings(self.own))
             c.bind("<Double-Button-1>", lambda e: self.open_settings(self.own))
-            x = self.R - PORTAL_W if side == "right" else self.L
-            w.geometry(f"{PORTAL_W}x{h}+{x}+{self.T}")
             self.portals[side] = (w, c)
+        self.place_portals()
+        self.monitor_check = 0
 
         self.own = Mascot(self, self.cfg["id"], is_own=True)
         self.mascots.append(self.own)
@@ -1563,8 +1790,54 @@ class App:
         self.update_running = False
         self.cleanup_old_exe()
         root.after(5000, self.auto_check_updates)
+        self.start_claude_watch()
         self.check_fullscreen()
         self.tick()
+
+    # ---------------------------------------------------- monitörler
+    def set_monitors(self, mons):
+        """Tüm monitörler tek masaüstü: maskot aralarında yürür; L/R en dış kenarlar."""
+        self.monitors = mons
+        self.L = min(m[0] for m in mons)
+        self.T = min(m[1] for m in mons)
+        self.R = max(m[2] for m in mons)
+        self.B = max(m[3] for m in mons)
+
+    def area_of(self, x, y):
+        """(x, y) noktasının bulunduğu monitörün çalışma alanı. Monitörler arası boşluktaysa
+        o sütundaki en yakın monitör, o da yoksa yatayda en yakın monitör."""
+        for m in self.monitors:
+            if m[0] <= x < m[2] and m[1] <= y < m[3]:
+                return m
+        col = [m for m in self.monitors if m[0] <= x < m[2]]
+        if col:
+            return min(col, key=lambda m: 0 if m[1] <= y < m[3] else min(abs(y - m[1]), abs(y - m[3])))
+        return min(self.monitors, key=lambda m: min(abs(x - m[0]), abs(x - m[2])))
+
+    def edge_area(self, side):
+        """Gönderme şeridinin olduğu en dış monitör."""
+        if side == "left":
+            return min(self.monitors, key=lambda m: m[0])
+        return max(self.monitors, key=lambda m: m[2])
+
+    def place_portals(self):
+        for side, (w, c) in self.portals.items():
+            l, t, r, b = self.edge_area(side)
+            c.configure(height=b - t)
+            x = r - PORTAL_W if side == "right" else l
+            w.geometry(f"{PORTAL_W}x{b - t}+{x}+{t}")
+
+    def watch_monitors(self):
+        """Monitör takılıp çıkarılırsa ya da yeri değişirse alanları yenile."""
+        mons = monitors()
+        if mons != self.monitors:
+            self.set_monitors(mons)
+            self.place_portals()
+            for m in self.mascots:                   # artık olmayan bir ekranda kalmasın
+                if not m.away and not m.scripted:
+                    l, t, r, b = self.area_of(m.x + SPRITE_W / 2, m.y + SPRITE_H / 2)
+                    m.x = max(l, min(r - SPRITE_W, m.x))
+                    m.y = max(t, min(b - SPRITE_H, m.y))
 
     # ---------------------------------------------------- tam ekran
     def overlay_windows(self):
@@ -1579,6 +1852,9 @@ class App:
 
     def check_fullscreen(self):
         """Yarım saniyede bir: önde tam ekran bir şey (oyun, video, sunum) varsa her şeyi gizle."""
+        self.monitor_check += 1
+        if self.monitor_check % 6 == 0:               # 3 sn'de bir
+            self.watch_monitors()
         fs = fullscreen_active()
         if fs != self.fs_hidden:
             self.fs_hidden = fs
@@ -1884,6 +2160,74 @@ class App:
         self.root.after(16, self.tick)
 
     # ---------------------------------------------------- yeni proje: baloncuk ve sahne
+    # ---------------------------------------------------- "Claude" yazısına zıplama
+    def start_claude_watch(self):
+        """Birkaç saniyede bir ekranı okur (Windows'un kendi yazı tanıması, her şey bu bilgisayarda
+        kalır). Yeni beliren "Claude" yazısının üstüne maskot zıplar, yazı kaybolunca iner."""
+        if not CLAUDE_OCR:
+            return
+        self.claude_seen = None          # önceki taramadaki yazıların kabaca yerleri
+        self.claude_last = 0
+
+        def loop():
+            while True:
+                time.sleep(CLAUDE_SCAN_MS / 1000)
+                if not self.cfg.get("claude_jump") or self.fs_hidden:
+                    continue
+                try:
+                    boxes = claude_boxes()
+                except Exception as e:
+                    print("ekran okunamadı:", e, file=sys.stderr)
+                    continue
+                self.inbox.put({"type": "_call", "fn": lambda b=boxes: self.on_claude_boxes(b)})
+        threading.Thread(target=loop, daemon=True).start()
+
+    def on_claude_boxes(self, boxes):
+        o = self.own
+        now = time.time()
+        # maskotların gövdesinin kapladığı yerdeki yazılar sayılmaz (ayakların bastığı yazı sayılır)
+        mine = [(m.x, m.y, SPRITE_W, SPRITE_H - 3 * SCALE) for m in self.mascots if not m.away]
+
+        def overlaps(b, r):
+            return b[0] < r[0] + r[2] and r[0] < b[0] + b[2] and b[1] < r[1] + r[3] and r[1] < b[1] + b[3]
+        boxes = [b for b in boxes if not any(overlaps(b, r) for r in mine)]
+        cell = lambda b: (b[0] // 24, b[1] // 24)
+        first, old = self.claude_seen is None, self.claude_seen or set()
+        self.claude_seen = {cell(b) for b in boxes}
+        self.claude_done = {k: t for k, t in getattr(self, "claude_done", {}).items() if now - t < CLAUDE_FORGET}
+
+        if o.perched:                             # yazı hâlâ orada mı?
+            px, py, pw, ph = o.perched
+            still = any(abs(b[0] - px) < 30 and abs(b[1] - py) < 30 for b in boxes)
+            if not still or now - o.perched_at > CLAUDE_STAY:
+                self.claude_done[cell(o.perched)] = now
+                self.unperch(o)
+            return
+        if first:                                 # açılışta zaten ekranda olanlar "yeni" sayılmaz
+            return
+        new = [b for b in boxes if cell(b) not in old and cell(b) not in self.claude_done]
+        if (not new or time.time() - self.claude_last < CLAUDE_COOLDOWN or self.project or self.settings
+                or o.away or o.busy or o.dragging or o.scripted or o.chute or o.rocket):
+            return
+        b = min(new, key=lambda b: abs(b[0] - o.x) + abs(b[1] - o.y))       # en yakınına
+        self.claude_last = time.time()
+        o.walk_dir = 0
+        o.target_x = None
+        tx = b[0] + b[2] / 2 - SPRITE_W / 2
+        ty = b[1] - SPRITE_H                                                  # ayakları yazının üstüne basar
+
+        def landed():
+            if o.scripted:
+                o.perched, o.perched_at = b, time.time()
+                o.vy = 0
+                self.toast(o, "Claude! ♥", 1500)
+        o.hop_to(tx, ty, landed)
+
+    def unperch(self, m):
+        m.perched = None
+        if m.scripted:
+            m.release()                           # küçük bir zıplama, sonra düşer (yüksekse paraşüt)
+
     def schedule_bubble(self, ms):
         """Döngüde tek bir zamanlayıcı olsun: yenisi kurulunca eskisi iptal edilir."""
         if self.bubble_timer:
@@ -2008,7 +2352,8 @@ class App:
             self.net.send_mascot(addr, msg, list(m.files), token)
 
     def y_ratio(self, m):
-        r = (m.y - self.T) / max(1, self.B - self.T - SPRITE_H)
+        _, t, _, b = m.area()                    # karşıda aynı oranda yükseklikten girer
+        r = (m.y - t) / max(1, b - t - SPRITE_H)
         return max(0.0, min(1.0, r))
 
     def send_away(self, m, side):
@@ -2024,6 +2369,7 @@ class App:
     def on_sent(self, token, ok):
         m, side, y, vx, vy, returning = self.pending.pop(token)
         if ok:
+            forget_made(m.files)                 # bizim yaptığımız zip/.txt/.url kopyaları
             m.files = []
             if m.is_own:
                 return                      # benim maskotum gezmeye gitti, dönünce geri gelir
@@ -2068,6 +2414,8 @@ class App:
         """Dosya getiren maskot yere indi: ev sahibiyle buluş, dosyayı ver."""
         carrier.busy = True
         host = self.own
+        if host is not carrier and host.perched:  # misafiri karşılamak için yazının üstünden iner
+            self.unperch(host)
         if (host is carrier or host.away or host.dragging or host.busy):
             host = None
         if host is None:                         # karşılayan yok: kendisi klasöre koyar
@@ -2145,10 +2493,11 @@ class App:
     def to_folder(self, m, after):
         """m başındaki dosyaları bir klasöre götürür; klasöre düşünce İndirilenler'e kaydeder."""
         fw, fh = len(FOLDER[0]) * FOLDER_SCALE, len(FOLDER) * FOLDER_SCALE
-        toward_center = 1 if m.x < (self.L + self.R) / 2 else -1
+        ml, _, mr, mb = m.area()                 # klasör maskotun bulunduğu ekranda açılır
+        toward_center = 1 if m.x < (ml + mr) / 2 else -1
         fx = m.x + SPRITE_W / 2 + toward_center * 130 - fw / 2
-        fx = max(self.L + 10, min(self.R - fw - 10, fx))
-        fy = self.B - fh
+        fx = max(ml + 10, min(mr - fw - 10, fx))
+        fy = mb - fh
         self.show_folder(fx, fy)
         stand = fx - SPRITE_W - 6 if toward_center == 1 else fx + fw + 6
 
@@ -2188,10 +2537,18 @@ class App:
         os.makedirs(self.downloads, exist_ok=True)
         for p in paths:
             try:
-                dest = unique_path(self.downloads, os.path.basename(p))
-                shutil.move(p, dest)
+                if p in RECEIVED_FOLDERS:            # klasör olarak gönderilmişti: aç
+                    RECEIVED_FOLDERS.discard(p)
+                    name = os.path.splitext(os.path.basename(p))[0] or "klasor"
+                    dest = unique_path(self.downloads, name)
+                    with zipfile.ZipFile(p) as z:    # extractall '..' ve sürücü harflerini temizler
+                        z.extractall(dest)
+                    os.remove(p)
+                else:
+                    dest = unique_path(self.downloads, os.path.basename(p))
+                    shutil.move(p, dest)
                 saved.append(dest)
-            except OSError as e:
+            except (OSError, zipfile.BadZipFile) as e:
                 messagebox.showerror("Kaydedilemedi", f"{os.path.basename(p)}: {e}", parent=self.root)
         return saved
 
@@ -2263,8 +2620,10 @@ class App:
             lbl.bind("<Button-1>", lambda e: self.open_saved())
         w.update_idletasks()
         tw, th = w.winfo_width(), w.winfo_height()
-        x = max(self.L, min(self.R - tw, int(cx - tw / 2)))
-        w.geometry(f"+{x}+{int(bottom - th - 6)}")
+        l, t, r, _ = self.area_of(cx, bottom)    # yazının çıktığı ekranın içinde kalsın
+        x = max(l, min(r - tw, int(cx - tw / 2)))
+        y = max(t, int(bottom - th - 6))
+        w.geometry(f"+{x}+{y}")
         self.root.after(ms, w.destroy)
 
 
@@ -2364,8 +2723,9 @@ class Bubble:
         m, a = self.m, self.app
         x = m.x + SPRITE_W - 14
         y = m.y - BUBBLE_H + 8
-        x = max(a.L, min(a.R - BUBBLE_W, x))
-        y = max(a.T, y)
+        l, t, r, _ = m.area()
+        x = max(l, min(r - BUBBLE_W, x))
+        y = max(t, y)
         self.win.geometry(f"{BUBBLE_W}x{BUBBLE_H}+{int(x)}+{int(y)}")
 
     def expire(self):
