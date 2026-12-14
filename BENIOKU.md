@@ -147,3 +147,13 @@ start pyw "maskot.py --config config_b.json"
   dosyalar HTTP ile 1 MB'lık parçalar hâlinde gider. Kimlik: `config.json`'daki `id` + gizli `token`.
   Sunucuyu kurmak: `cd server` → `npx wrangler deploy`.
 - **Sahne**: teslimat, sırayla tetiklenen küçük adımlar (`walk_to(x, then=...)`, `fly_doc(..., then=...)`).
+
+## Telif ve lisans
+Telif Hakkı © 2026 DeenizAcar. **Tüm hakları saklıdır.**
+Kodun burada görünmesi kullanım izni değildir: izinsiz kopyalanamaz, değiştirilemez,
+başka adla yayınlanamaz ya da dağıtılamaz. Uygulamayı yalnızca
+[resmî sürüm sayfasından](https://github.com/DeenizAcar/Maskot/releases) indirip kişisel olarak
+kullanabilirsin. Ayrıntılar: [LICENSE](LICENSE).
+
+Resmî APK her zaman aynı imzayla imzalanır; başka yerden gelen "Ağ Maskotu" APK'ları resmî değildir
+ve kurulu uygulamanın üstüne güncelleme olarak kurulamaz.
