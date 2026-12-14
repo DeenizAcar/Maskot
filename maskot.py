@@ -341,7 +341,24 @@ def claude_boxes():
     return out
 
 
-URL_RE = re.compile(r"^(https?://|www\.)\S+$", re.I)
+# Tarayıcı adres çubuğu "https://" kısmını gizler: "youtube.com/watch?v=..." da bağlantı sayılır.
+# "not.txt" gibi dosya adları karışmasın diye: ya adresin devamı (/ ? #) olmalı ya da bilinen bir uzantı.
+BARE_URL_RE = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)*\.([a-z]{2,24})(:\d{1,5})?([/?#]\S*)?$", re.I)
+COMMON_TLDS = {"com", "net", "org", "tr", "io", "dev", "app", "co", "me", "tv", "gg", "edu", "gov",
+               "info", "xyz", "ly", "be", "ai", "uk", "de", "eu", "us", "biz", "site", "online", "store"}
+
+
+def as_url(text):
+    """Yazı tek başına bir web adresiyse https'li hâli, değilse None."""
+    t = text.strip()
+    if re.match(r"^https?://\S+$", t, re.I):
+        return t
+    if t.lower().startswith("www.") and " " not in t:
+        return "https://" + t
+    m = BARE_URL_RE.match(t)
+    if m and (m.group(4) or m.group(2).lower() in COMMON_TLDS):
+        return "https://" + t
+    return None
 
 
 def text_to_file(text):
@@ -349,8 +366,8 @@ def text_to_file(text):
     text = text.strip()
     tmp = tempfile.mkdtemp(prefix="maskot_out_")
     urls = re.findall(r"https?://[^\s\"'<>]+", text, re.I)
-    if URL_RE.match(text):
-        url = text if text.lower().startswith("http") else "https://" + text
+    if as_url(text):
+        url = as_url(text)
     elif len(urls) == 1 and all(len(l) < 200 for l in text.replace(urls[0], "").splitlines()):
         url = urls[0]                                 # "başlık + adres" gibi: yine bağlantı
     else:

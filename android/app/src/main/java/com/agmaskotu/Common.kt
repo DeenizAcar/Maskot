@@ -347,6 +347,22 @@ object FileUtil {
         return out
     }
 
+    /** Yazı tek başına bir web adresiyse https'li hâli (PC'deki as_url ile aynı kural), değilse null.
+     *  Tarayıcı adres çubuğu "https://" kısmını gizler; "not.txt" gibi adlar karışmasın diye
+     *  ya adresin devamı (/ ? #) olmalı ya da bilinen bir uzantı. */
+    fun bareUrl(text: String): String? {
+        val t = text.trim()
+        if (Regex("^https?://\\S+$", RegexOption.IGNORE_CASE).matches(t)) return t
+        if (t.lowercase().startsWith("www.") && !t.contains(Regex("\\s"))) return "https://$t"
+        val m = Regex("^[a-z0-9-]+(\\.[a-z0-9-]+)*\\.([a-z]{2,24})(:\\d{1,5})?([/?#]\\S*)?$", RegexOption.IGNORE_CASE)
+            .matchEntire(t) ?: return null
+        val tld = m.groupValues[2].lowercase()
+        return if (m.groupValues[4].isNotEmpty() || tld in COMMON_TLDS) "https://$t" else null
+    }
+
+    private val COMMON_TLDS = setOf("com", "net", "org", "tr", "io", "dev", "app", "co", "me", "tv", "gg", "edu",
+        "gov", "info", "xyz", "ly", "be", "ai", "uk", "de", "eu", "us", "biz", "site", "online", "store")
+
     /** Paylaşılan yazıdan dosya (PC ile aynı): içinde bir web adresi varsa .url, değilse .txt. */
     fun textToFile(ctx: Context, text: String): Pair<File, String>? {
         val t = text.trim()
@@ -354,8 +370,11 @@ object FileUtil {
         val dir = File(ctx.cacheDir, "out_" + UUID.randomUUID().toString().take(8))
         dir.mkdirs()
         // Chrome "başlık\nadres" ya da sadece adres paylaşır: tek adres varsa bağlantı sayılır
-        val urls = Regex("https?://[^\\s\"'<>]+", RegexOption.IGNORE_CASE).findAll(t).map { it.value }.toList()
-        val onlyUrl = urls.size == 1 && t.replace(urls[0], "").lines().all { it.isBlank() || it.length < 200 }
+        val bare = bareUrl(t)                          // "youtube.com/watch?v=..." (https gizli kopyalanmış)
+        val urls = if (bare != null) listOf(bare)
+            else Regex("https?://[^\\s\"'<>]+", RegexOption.IGNORE_CASE).findAll(t).map { it.value }.toList()
+        val onlyUrl = bare != null ||
+            urls.size == 1 && t.replace(urls[0], "").lines().all { it.isBlank() || it.length < 200 }
         return if (onlyUrl) {
             val host = (Uri.parse(urls[0]).host ?: "baglanti").removePrefix("www.")
             val name = host.replace(Regex("[^\\w.-]"), "_").take(60) + ".url"
