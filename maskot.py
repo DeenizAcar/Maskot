@@ -2034,7 +2034,8 @@ class ProjectRun:
         link = None
         try:
             link = self.wait_for(lambda: self.find_by_name(
-                win, ("HyperlinkControl", "ButtonControl"), lambda n: "Set up in Desktop" in n), 15, "")
+                win, ("HyperlinkControl", "ButtonControl"),
+                lambda n: n.startswith("Set up in") and "Desktop" in n), 15, "")   # "Set up in GitHub Desktop"
         except StepFailed:
             pass
         opened_via_page = False
