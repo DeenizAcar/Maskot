@@ -23,6 +23,20 @@ Onun maskotu ekranda değilse (o da bir yere gitmişse) senin maskotun dosyayı 
 Dosyasız giden (ya da teslimatı biten) maskot karşı ekranda **10 saniye** kimse ona dokunmazsa
 (sürükleme, tıklama, dosya bırakma) rokete binip evine uçar. Eve ulaşamazsa 20 saniye sonra tekrar dener.
 
+## Yeni proje baloncuğu (sadece PC)
+Maskotun başının sağ üstünde arada bir (10–20 dakikada bir) konuşma baloncuğu çıkar. İstediğin an açmak
+için maskota **orta tık** yap ya da ayarlarda **Yeni proje…** düğmesine bas. Baloncuğa repo adını yazıp
+**Enter**'a ya da **➤**'ye basınca, onayından sonra maskot ekranda zıplaya zıplaya şunları yapar:
+1. Görev çubuğundaki Chrome'a zıplar, `github.com/new` sayfasını açar, adı harf harf yazar,
+   **Create repository**'ye basar (repo herkese açık olur).
+2. **Set up in Desktop**'a basar, GitHub Desktop'ın önerdiği klasöre (`C:\GitHub\<ad>`) **Clone** eder.
+3. Görev çubuğundaki Claude'a zıplar, **Code** sekmesine geçer ve yeni reponun klasörünü açar.
+
+Düğmeler Windows UI Automation ile bulunup basılır; fare imleci oynamaz ama ad yazılırken klavyeye
+gerçekten tuş gönderilir, o sırada başka pencereye geçme. Durdurmak için maskota tıkla.
+Türkçe harfler sadeleştirilir, boşluklar `-` olur. Gerekenler: Chrome'da GitHub oturumu, GitHub Desktop,
+Claude masaüstü uygulaması ve `py -m pip install uiautomation`. Bunlardan biri yoksa baloncuk kendiliğinden çıkmaz.
+
 ## Otomatik güncelleme
 Program açılışta ve 6 saatte bir GitHub'daki [son sürüme](https://github.com/DeenizAcar/Maskot/releases/latest)
 bakar. Daha yeni bir sürüm varsa notlarını gösterip sorar; "Güncelle" denirse:
@@ -44,7 +58,7 @@ eklemeli; eklemezse maskotun "beni almadı" deyip geri seker.
 
 ## Kurulum
 ```powershell
-py -m pip install tkinterdnd2
+py -m pip install tkinterdnd2 uiautomation
 ```
 ```powershell
 py maskot.py

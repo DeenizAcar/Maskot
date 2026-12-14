@@ -26,6 +26,7 @@ import math
 import os
 import queue
 import random
+import re
 import shutil
 import socket
 import subprocess
@@ -34,6 +35,8 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from tkinter import messagebox, ttk
@@ -51,7 +54,7 @@ except ImportError:                       # sürükle-bırak olmadan da çalış
 #  3. Bilinmeyen alanlar ve bilinmeyen mesaj türleri sessizce yok sayılır, program çökmez.
 #  4. Ping'e "pong" + sürüm döneriz; cevap gelmezse karşı taraf 0.2 ya da öncesidir.
 #  5. Ayar dosyasına da yalnızca yeni alan eklenir; eksik alan varsayılanla doldurulur.
-APP_VERSION = "0.5"
+APP_VERSION = "0.6"
 PROTOCOL_VERSION = 3          # 1: ilk deneme, 2: dosya + ok yanıtı, 3: renk + sürüm + pong (0.4, 0.5: aynı protokol)
 
 # Otomatik güncelleme: GitHub'daki son sürüm (Releases) denetlenir; "Maskot.exe" eki indirilir.
@@ -490,6 +493,8 @@ class Mascot:
         self.canvas.bind("<B1-Motion>", self.on_drag)
         self.canvas.bind("<ButtonRelease-1>", self.on_release)
         self.canvas.bind("<Button-3>", lambda e: app.open_settings(self))
+        if is_own:                                    # orta tık: yeni proje baloncuğu
+            self.canvas.bind("<Button-2>", lambda e: app.open_bubble(auto=False))
         self.canvas.bind("<Double-Button-1>", self.on_double)
         if TkinterDnD:
             self.canvas.drop_target_register(DND_FILES)
@@ -524,6 +529,8 @@ class Mascot:
         self.rocket = 0               # roket yönü: 0 yok, 1 sağa, -1 sola (eve dönüş)
         self.rocket_lit = False       # motor ateşlendi mi
         self.last_touch = time.time() # misafir: son ilgilenilme anı (10 sn boşta kalırsa eve uçar)
+        self.scripted = False         # yeni proje sahnesi: fizik kapalı, maskot ekranda dolaştırılıyor
+        self.typing = False
 
     # ---------------------------------------------------- yaşam döngüsü
     def hide(self):
@@ -643,6 +650,9 @@ class Mascot:
 
     # ---------------------------------------------------- fare
     def on_press(self, e):
+        if self.is_own and self.app.project:          # yeni proje sahnesi sürüyor: durdurmak ister mi?
+            self.app.ask_cancel_project()
+            return
         if self.busy:
             return
         self.last_touch = time.time()
@@ -717,15 +727,66 @@ class Mascot:
         self.app.fly_doc(start, (mx, my), frames=12, arc=0, then=swallowed)
         return e.action
 
+    # ---------------------------------------------------- senaryolu hareket (yeni proje sahnesi)
+    def hop_to(self, x, y, done=None):
+        """Kavis çizerek (x, y)'ye zıplar ve orada asılı kalır (fizik kapalı)."""
+        self.scripted = True
+        self.chute = False
+        self.vx = self.vy = 0
+        x0, y0 = self.x, self.y
+        dist = math.hypot(x - x0, y - y0)
+        frames = int(max(18, min(60, dist / 22)))
+        arc = min(160, 40 + dist * 0.25)
+        self.walk_dir = 1 if x >= x0 else -1           # havada bacaklarını sallar
+
+        def step(i):
+            t = i / frames
+            self.x = x0 + (x - x0) * t
+            self.y = y0 + (y - y0) * t - arc * 4 * t * (1 - t)
+            if i < frames:
+                self.app.root.after(16, step, i + 1)
+            else:
+                self.walk_dir = 0
+                self.blink_until = time.time() + 0.2
+                if done:
+                    done()
+        step(1)
+
+    def press_anim(self, done=None):
+        """Bastığı düğmeye çöker gibi iner, ağzını açar, geri kalkar."""
+        self.mouth_open = True
+        self.y += SCALE
+
+        def up():
+            self.y -= SCALE
+            self.mouth_open = False
+            if done:
+                self.app.root.after(150, done)
+        self.app.root.after(160, up)
+
+    def set_typing(self, on):
+        self.typing = on
+        self.walk_dir = 1 if on else 0                 # bacaklar tıkır tıkır
+        if not on:
+            self.mouth_open = False
+
+    def release(self):
+        """Sahne bitti: fizik geri gelir (yüksekteyse paraşütle iner)."""
+        self.scripted = False
+        self.set_typing(False)
+        self.vx, self.vy = 0, -6
+
     # ---------------------------------------------------- fizik
     def update(self):
         if self.away:
             return
-        if not self.dragging:
+        if not self.dragging and not self.scripted:
             self.physics()
         if self.away:                                  # bu karede kenardan çıktı
             return
         self.frame += 1
+        if self.typing:                                # klavyede yazıyor: ağzı açılıp kapanır
+            self.mouth_open = (self.frame // 5) % 2 == 0
         self.win.geometry(f"{WIN_W}x{WIN_H}+{int(self.x) - PAD}+{int(self.y) - CANOPY_H}")
         self.draw()
 
@@ -892,6 +953,7 @@ class Settings:
         bottom = tk.Frame(body)
         bottom.pack(fill="x", pady=(16, 0))
         tk.Button(bottom, text="Maskotu kapat", fg="#b00020", command=self.app.quit).pack(side="left")
+        tk.Button(bottom, text="Yeni proje…", command=self.new_project).pack(side="left", padx=(6, 0))
         tk.Label(bottom, text=f"sürüm {APP_VERSION}", fg="#888").pack(side="left", padx=(10, 2))
         tk.Button(bottom, text="Güncellemeleri denetle",
                   command=lambda: self.app.check_updates(manual=True)).pack(side="left")
@@ -1023,6 +1085,14 @@ class Settings:
             del self.contacts[i]
             self.refresh()
 
+    def new_project(self):
+        """Ayarları (değişiklik varsa sorarak) kapatıp maskotun baloncuğunu açar."""
+        if self.snapshot() != self.saved and not ask(
+                self.win, "Ayarlar", "Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç"):
+            return
+        self.close()
+        self.app.open_bubble(auto=False)
+
     def give_back(self):
         self.mascot.files = []
         self.files_label.config(text="Ağzındaki dosyalar geri verildi (dosyaların yerinde duruyor).")
@@ -1090,6 +1160,10 @@ class App:
         self.apply_peers()
         if not self.cfg["contacts"]:
             root.after(500, lambda: self.open_settings(self.own))
+        self.bubble = None              # açık konuşma baloncuğu
+        self.project = None             # süren yeni proje sahnesi (ProjectRun)
+        self.tools_ready = project_tools_ready()
+        self.schedule_bubble()
         self.update_declined = set()    # bu oturumda "Sonra" denen sürümler (bir daha sorma)
         self.update_running = False
         self.cleanup_old_exe()
@@ -1267,7 +1341,58 @@ class App:
                 self.start_delivery(m)
             elif self.idle_guest(m):
                 self.fly_home(m)                 # misafirle kimse ilgilenmedi: evine uçar
+        if self.bubble:
+            if self.own.away:
+                self.bubble.close(force=True)    # maskot gezmeye gitti: baloncuk da gider
+            else:
+                self.bubble.place()
         self.root.after(16, self.tick)
+
+    # ---------------------------------------------------- yeni proje: baloncuk ve sahne
+    def schedule_bubble(self):
+        self.root.after(int(random.uniform(*BUBBLE_EVERY) * 1000), self.auto_bubble)
+
+    def auto_bubble(self):
+        """Arada bir kendiliğinden baloncuk çıkar (Chrome, GitHub Desktop, Claude kuruluysa)."""
+        o = self.own
+        if (self.tools_ready and not self.bubble and not self.project and not self.settings
+                and not o.away and not o.busy and not o.dragging and not o.files):
+            self.open_bubble(auto=True)
+        self.schedule_bubble()
+
+    def open_bubble(self, auto):
+        if self.project:
+            self.toast(self.own, "Şu an bir proje açıyorum, bitince yazabilirsin")
+            return
+        if self.own.away:
+            return
+        if self.bubble:
+            self.bubble.focus()
+            return
+        self.bubble = Bubble(self, self.own, auto)
+
+    def start_project(self, name):
+        o = self.own
+        if o.away or o.busy:
+            self.toast(o, "Şu an meşgulüm, birazdan tekrar dene")
+            return False
+        o.busy = True                            # gelen misafir karşılanmaz, kendisi teslim eder
+        o.walk_dir = 0
+        self.project = ProjectRun(self, name)
+        return True
+
+    def ask_cancel_project(self):
+        if self.project and ask(self.root, "Yeni proje",
+                                "Yeni proje işlemi durdurulsun mı?\n"
+                                "O ana kadar yapılanlar (ör. GitHub'da açılan repo) geri alınmaz.",
+                                "Durdur", "Devam et"):
+            if self.project:
+                self.project.cancelled = True
+
+    def project_finished(self):
+        self.project = None
+        self.own.release()
+        self.own.busy = False
 
     @staticmethod
     def idle_guest(m):
@@ -1292,6 +1417,8 @@ class App:
                 elif t == "_error":
                     messagebox.showerror("Ağ hatası", msg["text"], parent=self.root)
                 # güncelleme pencereleri döngünün dışında açılsın (açıkken maskotlar donmasın)
+                elif t == "_call":                # yeni proje sahnesinin iş parçacığından gelen istek
+                    msg["fn"]()
                 elif t == "_update":
                     self.root.after(0, lambda m=msg: self.on_update_info(m))
                 elif t == "_update_downloaded":
@@ -1561,6 +1688,433 @@ class App:
         x = max(self.L, min(self.R - tw, int(cx - tw / 2)))
         w.geometry(f"+{x}+{int(bottom - th - 6)}")
         self.root.after(ms, w.destroy)
+
+
+# ---------------------------------------------------------------- yeni proje
+# Baloncuğa yazılan ad GitHub'da yeni (herkese açık) bir repo olur; maskot ekranda dolaşarak
+# Chrome'da repoyu açar, GitHub Desktop ile indirir, Claude Code'da o klasörü açar.
+# Düğmeler Windows UI Automation ile bulunur ve basılır (fare imleci oynamaz); maskot her
+# düğmeye basmadan önce üstüne zıplar. Yazarken klavyeye gerçekten tuş gönderilir.
+BUBBLE_EVERY = (10 * 60, 20 * 60)    # kendiliğinden baloncuk aralığı (sn, rastgele)
+BUBBLE_SHOW_MS = 25000               # kendiliğinden çıkan baloncuk dokunulmazsa kaybolur
+BUBBLE_W, BUBBLE_H, BUBBLE_TAIL = 290, 86, 16
+REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+TR_ASCII = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
+
+
+def chrome_path():
+    for env in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+        base = os.environ.get(env)
+        if base:
+            p = os.path.join(base, "Google", "Chrome", "Application", "chrome.exe")
+            if os.path.exists(p):
+                return p
+    return None
+
+
+def project_tools_ready():
+    """Chrome, GitHub Desktop (x-github-client:) ve Claude (claude:) kurulu mu?"""
+    try:
+        import winreg
+        for proto in ("x-github-client", "claude"):
+            winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, proto))
+    except OSError:
+        return False
+    return bool(chrome_path())
+
+
+def clean_repo_name(text):
+    """Türkçe harfleri sadeleştir, boşlukları tireye çevir; geçersizse None."""
+    name = re.sub(r"\s+", "-", text.strip().translate(TR_ASCII))
+    if not REPO_NAME_RE.match(name) or name in (".", ".."):
+        return None
+    return name
+
+
+class Bubble:
+    """Maskotun başının sağ üstündeki konuşma baloncuğu: repo adı yazılır, Enter ya da ➤ ile gider."""
+
+    def __init__(self, app, mascot, auto):
+        self.app, self.m = app, mascot
+        self.touched = not auto                  # elle açıldıysa ya da yazılmaya başlandıysa kaybolmaz
+        w = self.win = tk.Toplevel(app.root)
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        w.attributes("-transparentcolor", TRANSPARENT)
+        c = tk.Canvas(w, width=BUBBLE_W, height=BUBBLE_H, bg=TRANSPARENT, highlightthickness=0)
+        c.pack()
+        body_b = BUBBLE_H - BUBBLE_TAIL
+        c.create_rectangle(2, 2, BUBBLE_W - 2, body_b, fill="#fdfdfd", outline="#2b2b2b", width=3)
+        # kuyruk: sol alttan başa doğru
+        c.create_polygon(22, body_b - 2, 42, body_b - 2, 8, BUBBLE_H - 1,
+                         fill="#fdfdfd", outline="#2b2b2b", width=3)
+        c.create_line(24, body_b - 1, 41, body_b - 1, fill="#fdfdfd", width=3)
+        c.create_text(12, 9, anchor="nw", text="Yeni proje mi? Repo adını yaz:",
+                      font=("Segoe UI", 9, "bold"), fill="#2b2b2b")
+        close = c.create_text(BUBBLE_W - 12, 8, anchor="ne", text="✕", font=("Segoe UI", 9),
+                              fill="#888")
+        c.tag_bind(close, "<Button-1>", lambda e: self.close())
+        self.entry = tk.Entry(w, font=("Segoe UI", 10), relief="solid", bd=1, width=24)
+        c.create_window(12, 30, anchor="nw", window=self.entry, width=BUBBLE_W - 64, height=24)
+        send = tk.Label(w, text="➤", font=("Segoe UI", 13, "bold"), fg="#d97757", bg="#fdfdfd",
+                        cursor="hand2")
+        c.create_window(BUBBLE_W - 14, 42, anchor="e", window=send)
+        send.bind("<Button-1>", lambda e: self.send())
+        self.err = c.create_text(12, 57, anchor="nw", text="", font=("Segoe UI", 8), fill="#b00020")
+        self.canvas = c
+        self.entry.bind("<Return>", lambda e: self.send())
+        self.entry.bind("<Escape>", lambda e: self.close())
+        self.entry.bind("<Button-1>", lambda e: self.focus())
+        self.entry.bind("<Key>", lambda e: setattr(self, "touched", True))
+        self.place()
+        if auto:
+            mascot.blink_until = time.time() + 0.3
+            app.root.after(BUBBLE_SHOW_MS, self.expire)
+        else:
+            self.focus()
+
+    def focus(self):
+        self.touched = True
+        self.win.lift()
+        self.win.focus_force()
+        self.entry.focus_set()
+
+    def place(self):
+        m, a = self.m, self.app
+        x = m.x + SPRITE_W - 14
+        y = m.y - BUBBLE_H + 8
+        x = max(a.L, min(a.R - BUBBLE_W, x))
+        y = max(a.T, y)
+        self.win.geometry(f"{BUBBLE_W}x{BUBBLE_H}+{int(x)}+{int(y)}")
+
+    def expire(self):
+        if self.app.bubble is self and not self.touched:
+            self.close(force=True)
+
+    def close(self, force=False):
+        if (not force and self.entry.get().strip()
+                and not ask(self.win, "Yeni proje", "Yazdığın silinsin mi?", "Sil", "Vazgeç")):
+            self.focus()
+            return
+        if self.app.bubble is self:
+            self.app.bubble = None
+        self.win.destroy()
+
+    def send(self):
+        text = self.entry.get()
+        if not text.strip():
+            return
+        name = clean_repo_name(text)
+        if not name:
+            self.canvas.itemconfig(self.err, text="Sadece harf, rakam, - _ . (en çok 100 karakter)")
+            return
+        self.canvas.itemconfig(self.err, text="")
+        changed = "" if name == text.strip() else f"\n(GitHub'a uysun diye ad \"{name}\" olarak yazılacak.)"
+        if not ask(self.win, "Yeni proje",
+                   f"GitHub'da herkese açık \"{name}\" reposu oluşturulacak.{changed}\n\n"
+                   "Sonra GitHub Desktop ile bilgisayara indirilecek ve Claude Code'da açılacak.\n"
+                   "Bunu ekranda ben yapacağım; bu sırada klavyeye ve fareye dokunma.\n"
+                   "Durdurmak istersen bana tıkla.", "Başla", "Vazgeç"):
+            self.focus()
+            return
+        if self.app.start_project(name):
+            self.close(force=True)
+
+
+class Cancelled(Exception):
+    pass
+
+
+class StepFailed(Exception):
+    pass
+
+
+class ProjectRun:
+    """Yeni proje sahnesi: ayrı iş parçacığında adım adım ilerler, maskotu ana iş parçacığında
+    oynatır (app.inbox üzerinden). Bir adım olmazsa nerede kaldığını söyleyip durur."""
+
+    def __init__(self, app, name):
+        self.app, self.name = app, name
+        self.cancelled = False
+        threading.Thread(target=self.run, daemon=True).start()
+
+    # ---- ana iş parçacığıyla konuşma
+    def ui(self, fn, wait_done=False, timeout=30):
+        ev, box = threading.Event(), {}
+
+        def call():
+            try:
+                if wait_done:
+                    fn(ev.set)
+                else:
+                    box["v"] = fn()
+                    ev.set()
+            except Exception as e:
+                box["e"] = e
+                ev.set()
+        self.app.inbox.put({"type": "_call", "fn": call})
+        ev.wait(timeout)
+        if "e" in box:
+            raise box["e"]
+        self.check()
+        return box.get("v")
+
+    def check(self):
+        if self.cancelled:
+            raise Cancelled()
+
+    def say(self, text, ms=3500):
+        self.ui(lambda: self.app.toast(self.app.own, text, ms))
+
+    def hop(self, rect, sink=0):
+        """rect = (sol, üst, sağ, alt): maskot o öğenin üstüne zıplar."""
+        l, t, r, b = rect
+        x = (l + r) / 2 - SPRITE_W / 2
+        y = t - SPRITE_H + 2 * SCALE + sink
+        self.ui(lambda done: self.app.own.hop_to(x, y, done), wait_done=True)
+
+    def press(self):
+        self.ui(lambda done: self.app.own.press_anim(done), wait_done=True)
+
+    def wait_for(self, fn, timeout, what):
+        end = time.time() + timeout
+        while time.time() < end:
+            self.check()
+            try:
+                v = fn()
+                if v:
+                    return v
+            except Exception:
+                pass
+            time.sleep(0.4)
+        raise StepFailed(what)
+
+    @staticmethod
+    def rect(c):
+        r = c.BoundingRectangle
+        return r.left, r.top, r.right, r.bottom
+
+    def hop_press(self, c, sink=0):
+        self.hop(self.rect(c), sink)
+        self.press()
+
+    # ---- akış
+    def run(self):
+        try:
+            import uiautomation as auto
+        except ImportError:
+            self.finish("Bunun için uiautomation gerekli:  py -m pip install uiautomation")
+            return
+        try:
+            with auto.UIAutomationInitializerInThread():
+                self.steps(auto)
+        except Cancelled:
+            self.finish("Tamam, bıraktım.")
+        except StepFailed as e:
+            self.finish(f"Yapamadım: {e}", 8000)
+        except Exception as e:
+            self.finish(f"Bir şeyler ters gitti: {e}", 8000)
+
+    def finish(self, text, ms=4000):
+        def done():
+            self.app.project_finished()
+            self.app.toast(self.app.own, text, ms)
+        self.app.inbox.put({"type": "_call", "fn": done})   # iptal edilmiş olsa da çalışsın
+
+    def taskbar_button(self, auto, appid_part):
+        bar = auto.PaneControl(searchDepth=1, ClassName="Shell_TrayWnd")
+        if not bar.Exists(0):
+            return None
+        for c, _ in auto.WalkControl(bar, maxDepth=12):
+            if c.ControlTypeName == "ButtonControl" and appid_part.lower() in (c.AutomationId or "").lower():
+                return c
+        return None
+
+    @staticmethod
+    def find_window(auto, part, cls="Chrome_WidgetWin_1"):
+        for w in auto.GetRootControl().GetChildren():
+            if w.ClassName == cls and part in (w.Name or ""):
+                return w
+        return None
+
+    @staticmethod
+    def bring_front(w):
+        try:
+            if w.IsMinimize():
+                w.Restore()
+            w.SetActive()
+            w.SetTopmost(False)
+        except Exception:
+            pass
+
+    @staticmethod
+    def find_by_name(win, kinds, test):
+        import uiautomation as auto
+        for c, _ in auto.WalkControl(win, maxDepth=40):
+            if c.ControlTypeName in kinds and c.Name and test(c.Name):
+                return c
+        return None
+
+    @staticmethod
+    def repo_exists(owner, name):
+        req = urllib.request.Request(f"https://api.github.com/repos/{owner}/{name}",
+                                     headers={"User-Agent": "AgMaskotu"})
+        try:
+            with urllib.request.urlopen(req, timeout=10):
+                return True
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return False
+            raise
+
+    def steps(self, auto):
+        name = self.name
+
+        # 1) Chrome: görev çubuğundaki simgesine zıpla, yeni pencerede "yeni repo" sayfası
+        self.say("Önce Chrome'u açıyorum")
+        btn = self.taskbar_button(auto, "Chrome")
+        if btn:
+            self.hop_press(btn, sink=10)
+        subprocess.Popen([chrome_path(), "--new-window", "https://github.com/new"])
+        win = self.wait_for(lambda: self.find_window(auto, "New repository"), 30,
+                            "GitHub'ın yeni repo sayfası açılmadı (Chrome'da GitHub'a giriş yapılmış mı?)")
+        self.bring_front(win)
+        box = self.wait_for(
+            lambda: (e := win.EditControl(AutomationId="repository-name-input")).Exists(0) and e,
+            30, "Repo adı kutusu bulunamadı")
+        owner_btn = win.ButtonControl(AutomationId="owner-dropdown-header-button")
+        owner = owner_btn.Name.split(",")[0].strip() if owner_btn.Exists(3) else None
+        if owner and self.repo_exists(owner, name):
+            raise StepFailed(f"{owner}/{name} adında bir repo zaten var")
+
+        # 2) adı harf harf yaz
+        self.say("Adını yazıyorum")
+        self.hop(self.rect(box))
+        self.bring_front(win)
+        box.SetFocus()
+        self.ui(lambda: self.app.own.set_typing(True))
+        for ch in name:
+            self.check()
+            auto.SendKeys(ch, interval=0, waitTime=0)
+            time.sleep(0.12)
+        self.ui(lambda: self.app.own.set_typing(False))
+        time.sleep(0.3)
+        if box.GetValuePattern().Value != name:
+            raise StepFailed("adı yazamadım (yazarken başka bir pencereye geçildi mi?)")
+        vis = win.ButtonControl(AutomationId="visibility-anchor-button")
+        if vis.Exists(2) and "Public" not in vis.Name:
+            raise StepFailed("sayfada görünürlük 'Public' değil")
+        time.sleep(1.5)                          # GitHub adı denetlesin
+
+        # 3) Create repository
+        create = win.ButtonControl(Name="Create repository")
+        if not create.Exists(5):
+            raise StepFailed("'Create repository' düğmesi bulunamadı")
+        try:
+            create.GetScrollItemPattern().ScrollIntoView()
+        except Exception:
+            create.SetFocus()                    # odaklanınca da görünür alana kayar
+        time.sleep(0.5)
+        self.say("Oluşturuyorum!")
+        self.hop_press(create)
+        create.GetInvokePattern().Invoke()
+        if owner:
+            self.wait_for(lambda: self.repo_exists(owner, name), 30, "repo oluşmadı")
+        else:
+            self.wait_for(lambda: self.find_window(auto, f"/{name}"), 30, "repo oluşmadı")
+            owner = self.find_window(auto, f"/{name}").Name.split("/")[0].strip()
+        url = f"https://github.com/{owner}/{name}"
+
+        # 4) Set up in Desktop (Chrome "GitHub Desktop açılsın mı?" diye sorarsa onu da onayla)
+        try:
+            win = self.wait_for(lambda: self.find_window(auto, f"{owner}/{name}"), 20, "")
+        except StepFailed:
+            pass                                 # başlık farklıysa aynı pencereyle devam
+        self.bring_front(win)
+        link = None
+        try:
+            link = self.wait_for(lambda: self.find_by_name(
+                win, ("HyperlinkControl", "ButtonControl"), lambda n: "Set up in Desktop" in n), 15, "")
+        except StepFailed:
+            pass
+        opened_via_page = False
+        if link:
+            self.say("GitHub Desktop'ta kuruyorum")
+            self.hop_press(link)
+            try:
+                link.GetInvokePattern().Invoke()
+                opened_via_page = True
+            except Exception:
+                pass
+            if opened_via_page:
+                try:
+                    ok = self.wait_for(lambda: self.find_by_name(
+                        win, ("ButtonControl",),
+                        lambda n: "GitHub Desktop" in n and ("aç" in n.lower() or "open" in n.lower())
+                        and "Set up" not in n), 6, "")
+                    self.hop_press(ok)
+                    ok.GetInvokePattern().Invoke()
+                except StepFailed:
+                    pass                         # Chrome sormadıysa (önceden izin verilmiş) sorun yok
+
+        def desktop_dialog():
+            d = auto.WindowControl(searchDepth=1, Name="GitHub Desktop")
+            if d.Exists(0):
+                p = d.EditControl(AutomationId="__TextBox_Local_path")
+                if p.Exists(0):
+                    return d, p
+            return None
+        found = None
+        if opened_via_page:
+            try:
+                found = self.wait_for(desktop_dialog, 12, "")
+            except StepFailed:
+                pass
+        if not found:                            # sayfa yolu olmadıysa Desktop'u doğrudan çağır
+            os.startfile(f"x-github-client://openRepo/{url}")
+            found = self.wait_for(desktop_dialog, 30, "GitHub Desktop'ın klonlama penceresi açılmadı")
+        dwin, path_box = found
+
+        # 5) Desktop: önerdiği klasöre Clone
+        self.bring_front(dwin)
+        path = path_box.GetValuePattern().Value.strip()
+        clone = dwin.ButtonControl(Name="Clone")
+        if not path or not clone.Exists(3):
+            raise StepFailed("klonlama penceresi beklediğim gibi değil")
+        self.hop_press(clone)
+        clone.GetInvokePattern().Invoke()
+        self.say("İndiriliyor…")
+        self.wait_for(lambda: os.path.isdir(os.path.join(path, ".git")), 90,
+                      f"repo {path} klasörüne inmedi")
+
+        # 6) Claude: görev çubuğundan aç, Code sekmesi, yeni reponun klasörü
+        self.say("Şimdi Claude'u açıyorum")
+        btn = self.taskbar_button(auto, "Claude_")
+        if btn:
+            self.hop_press(btn, sink=10)
+        def claude_window():
+            return next((w for w in auto.GetRootControl().GetChildren()
+                         if w.ClassName == "Chrome_WidgetWin_1" and w.Name == "Claude"), None)
+        cwin = claude_window()
+        if not cwin:
+            os.startfile("claude://code/new")
+            cwin = self.wait_for(claude_window, 30, "Claude açılmadı")
+        self.bring_front(cwin)
+        code = cwin.RadioButtonControl(Name="Code")
+        if code.Exists(10):
+            self.hop_press(code)
+            try:
+                code.GetSelectionItemPattern().Select()
+            except Exception:
+                try:
+                    code.GetInvokePattern().Invoke()
+                except Exception:
+                    pass
+            new = cwin.HyperlinkControl(Name="New session")
+            if new.Exists(5):
+                self.hop_press(new)
+        os.startfile("claude://code/new?folder=" + urllib.parse.quote(path, safe=""))
+        self.finish(f"Hazır! \"{name}\" Claude Code'da açılıyor ({path})", 7000)
 
 
 # ---------------------------------------------------------------- başlat
