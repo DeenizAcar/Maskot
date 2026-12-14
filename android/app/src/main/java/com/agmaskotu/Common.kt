@@ -52,6 +52,10 @@ class Config(private val file: File) {
     var left: String? = null
     var contacts: List<Contact> = emptyList()
     var openLinks = true                    // gelen bağlantılar tarayıcıda hemen açılsın
+    var hat = DEFAULT_HAT                   // aksesuar
+    var name = ""                           // maskotun adı
+    var sounds = true                       // küçük sesler
+    val msgLog = mutableListOf<JSONObject>()   // son mesajlar: {"id", "dir": in/out, "who", "text", "t", "ok"}
     var token = ""                          // sunucuda bu kurulumun gizli anahtarı (paylaşılmaz)
     val unpairTodo = mutableListOf<String>()   // silinmiş ama sunucuya henüz bildirilememiş eşleşmeler
     private var raw = JSONObject()          // bilmediğimiz (gelecek sürüm) alanları korumak için
@@ -66,7 +70,12 @@ class Config(private val file: File) {
         id = raw.optString("id", "")
         token = raw.optString("token", "")
         openLinks = raw.optBoolean("open_links", true)
-        color = raw.optString("color", DEFAULT_COLOR).let { if (it in PALETTES) it else DEFAULT_COLOR }
+        color = raw.optString("color", DEFAULT_COLOR).let { if (validColor(it)) it else DEFAULT_COLOR }
+        hat = raw.optString("hat", DEFAULT_HAT).let { if (it in HATS) it else DEFAULT_HAT }
+        name = raw.optString("name", "").take(NAME_MAX)
+        sounds = raw.optBoolean("sounds", true)
+        msgLog.clear()
+        raw.optJSONArray("msg_log")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { msgLog.add(it) } }
         right = raw.optNullString("right")
         left = raw.optNullString("left")
         val list = mutableListOf<Contact>()
@@ -102,6 +111,9 @@ class Config(private val file: File) {
             }
         })
         raw.put("unpair_todo", JSONArray(unpairTodo))
+        raw.put("hat", hat).put("name", name).put("sounds", sounds)
+        while (msgLog.size > MSG_LOG_MAX) msgLog.removeAt(0)
+        raw.put("msg_log", JSONArray().apply { msgLog.forEach { put(it) } })
         // önce geçici dosyaya yaz, sonra tek hamlede değiştir: yarıda kalırsa eski ayar bozulmaz
         val tmp = File(file.path + ".tmp")
         tmp.writeText(raw.toString(2))
@@ -158,11 +170,14 @@ object AppState {
 
     /** Açık ayarlar ekranı: internet eşleşmesi değişince (kişi geldi/gitti, çevrimiçi oldu) haber alır. */
     var ui: CloudListener? = null
+    var bouncedDraft: Pair<String, String>? = null     // gitmeyen mesaj (kime, yazı): ayarlar açılınca kutuya geri konur
 
     interface CloudListener {
         fun cloudAdded(c: Contact, side: String?)
         fun cloudRemoved(id: String)
         fun cloudChanged()
+        fun messagesChanged() {}
+        fun messageBounced(name: String, text: String) {}
     }
 
     fun config(ctx: Context): Config =
@@ -179,6 +194,46 @@ val PALETTES: Map<String, Palette> = linkedMapOf(
     "mavi" to Palette("Mavi", 0xFF3D7FD9.toInt(), 0xFF1A1A1A.toInt(), 0xFF0D2650.toInt()),
     "siyah" to Palette("Siyah", 0xFF2E2E2E.toInt(), 0xFFF2F2F2.toInt(), 0xFFC0392B.toInt()),
 )
+private val HEX_COLOR = Regex("^#[0-9a-fA-F]{6}$")
+
+/** Hazır renk adı ya da serbest renk "#rrggbb" (PC ile aynı). */
+fun validColor(c: String?) = c != null && (c in PALETTES || HEX_COLOR.matches(c))
+
+fun paletteOf(c: String?): Palette {
+    PALETTES[c]?.let { return it }
+    if (!validColor(c)) return PALETTES.getValue(DEFAULT_COLOR)
+    val v = c!!.substring(1).toInt(16)
+    val r = (v shr 16) and 255; val g = (v shr 8) and 255; val b = v and 255
+    val dark = 0.299 * r + 0.587 * g + 0.114 * b < 70
+    val mouth = if (dark) 0xFFC0392B.toInt()
+                else (0xFF shl 24) or ((r * 35 / 100) shl 16) or ((g * 35 / 100) shl 8) or (b * 35 / 100)
+    return Palette("Özel", (0xFF shl 24) or v, if (dark) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt(), mouth)
+}
+
+/** Aksesuarlar (PC ile aynı): başladığı satır (eksi = başın üstü), satırlar, renkler. */
+class Hat(val label: String, val row: Int, val lines: List<String>, val colors: Map<Char, Int>)
+
+const val DEFAULT_HAT = "yok"
+val HATS: Map<String, Hat> = linkedMapOf(
+    "yok" to Hat("Yok", 0, emptyList(), emptyMap()),
+    "silindir" to Hat("Silindir şapka", -4, listOf("....KKKK....", "....KKKK....", "....RRRR....", "..KKKKKKKK.."),
+        mapOf('K' to 0xFF1F1F24.toInt(), 'R' to 0xFFC0392B.toInt())),
+    "kep" to Hat("Kep", -2, listOf("...BBBBBB...", "..BBBBBBDDDD"),
+        mapOf('B' to 0xFF3D7FD9.toInt(), 'D' to 0xFF22488A.toInt())),
+    "tac" to Hat("Taç", -3, listOf("..Y..YY..Y..", "..YYYYYYYY..", "..YYRYYRYY.."),
+        mapOf('Y' to 0xFFF2C230.toInt(), 'R' to 0xFFD63A3A.toInt())),
+    "parti" to Hat("Parti şapkası", -5, listOf(".....WW.....", ".....PP.....", "....PYPP....", "....PPYP....", "...PPPPPP..."),
+        mapOf('P' to 0xFFE0559B.toInt(), 'Y' to 0xFFFFD84A.toInt(), 'W' to 0xFFFFFFFF.toInt())),
+    "fiyonk" to Hat("Fiyonk", -3, listOf("......R...R.", "......RRDRR.", "......R...R."),
+        mapOf('R' to 0xFFE23B5B.toInt(), 'D' to 0xFF8A1C33.toInt())),
+    "gozluk" to Hat("Güneş gözlüğü", 2, listOf(".KKKKKKKKKK.", "..KKK..KKK.."), mapOf('K' to 0xFF141414.toInt())),
+)
+const val NAME_MAX = 20
+const val MSG_MAX = 500
+const val MSG_LOG_MAX = 60
+val ENVELOPE = listOf("GGGGGGG", "GGWWWGG", "GWGRGWG", "GWWWWWG", "GGGGGGG")
+val ENVELOPE_COLORS = mapOf('G' to 0xFF7D8591.toInt(), 'W' to 0xFFFDFDFD.toInt(), 'R' to 0xFFD63A3A.toInt())
+val DUST_COLOR = 0xFFB9B2A8.toInt()
 
 val SPRITE_BODY = listOf(
     "...XXXXXX...",

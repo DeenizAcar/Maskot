@@ -1,0 +1,181 @@
+package com.agmaskotu
+
+import android.annotation.SuppressLint
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlin.concurrent.thread
+import kotlin.math.PI
+import kotlin.math.max
+import kotlin.math.pow
+import kotlin.math.sign
+import kotlin.math.sin
+
+/** Mesaj götüren maskotun yükü. */
+class SayTo(val cloudId: String?, val addr: Pair<String, Int>?, val side: String, val name: String,
+            val text: String, val mid: String)
+
+/** Küçük 8-bit sesler (PC ile aynı), program içinde üretilir; kısık çalar. */
+object Sounds {
+    private val defs = mapOf(
+        "yut" to listOf(Triple(520.0, 170.0, 150)),
+        "firlat" to listOf(Triple(260.0, 950.0, 200)),
+        "geldi" to listOf(Triple(660.0, 660.0, 80), Triple(990.0, 990.0, 150)),
+        "mesaj" to listOf(Triple(880.0, 880.0, 100), Triple(1320.0, 1320.0, 200)),
+        "zipla" to listOf(Triple(240.0, 720.0, 130)),
+    )
+    private const val RATE = 22050
+    private val cache = HashMap<String, ShortArray>()
+
+    private fun pcm(name: String): ShortArray? = synchronized(cache) {
+        cache[name] ?: run {
+            val notes = defs[name] ?: return null
+            val out = ArrayList<Short>()
+            var phase = 0.0
+            for ((f0, f1, ms) in notes) {
+                val n = RATE * ms / 1000
+                for (i in 0 until n) {
+                    val t = i.toDouble() / n
+                    phase += 2 * PI * (f0 + (f1 - f0) * t) / RATE
+                    val env = minOf(1.0, i / (RATE * 0.004)) * (1 - t).pow(1.4)
+                    val s = (sin(phase) + 0.35 * sign(sin(phase))) / 1.35
+                    out.add((0.22 * env * s * 32767).toInt().toShort())
+                }
+            }
+            out.toShortArray().also { cache[name] = it }
+        }
+    }
+
+    fun play(name: String) {
+        thread {
+            try {
+                val data = pcm(name) ?: return@thread
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                    .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                    .setBufferSizeInBytes(data.size * 2).setTransferMode(AudioTrack.MODE_STATIC).build()
+                track.write(data, 0, data.size)
+                track.play()
+                Thread.sleep(data.size * 1000L / RATE + 100)
+                track.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+}
+
+/** Misafirin başının üstünde, getirdiği mesajı gösteren baloncuk. Dokununca kapanır; "cevap yaz" ayarlara gider. */
+@SuppressLint("ClickableViewAccessibility", "SetTextI18n")
+class SayBubble(private val s: MascotService, private val m: Mascot, sender: String, text: String,
+                ms: Long, private val onDone: () -> Unit) {
+    private val d = s.density
+    private val w = (260 * d).toInt()
+    private val view = LinearLayout(s).apply {
+        orientation = LinearLayout.VERTICAL
+        val p = (12 * d).toInt()
+        setPadding(p, (10 * d).toInt(), p, (10 * d).toInt())
+        background = GradientDrawable().apply {
+            setColor(0xFFFFFDF8.toInt()); cornerRadius = 16 * d; setStroke((2 * d).toInt(), 0xFF2B2B2B.toInt())
+        }
+        addView(TextView(s).apply {
+            this.text = sender + if (m.mname.isNotEmpty()) "  ·  ${m.mname}" else ""
+            setTextColor(0xFFA0522D.toInt()); textSize = 12f; setTypeface(typeface, Typeface.BOLD)
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        })
+        addView(TextView(s).apply {
+            this.text = text; setTextColor(0xFF1F1F1F.toInt()); textSize = 15f; maxLines = 8
+            ellipsize = TextUtils.TruncateAt.END; setPadding(0, (2 * d).toInt(), 0, (4 * d).toInt())
+        })
+        addView(LinearLayout(s).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(TextView(s).apply {
+                this.text = "↩ cevap yaz"; setTextColor(0xFF3D7FD9.toInt()); textSize = 13f
+                setPadding(0, (4 * d).toInt(), (16 * d).toInt(), (2 * d).toInt())
+                setOnClickListener { s.openSettings(replyTo = sender); close() }
+            })
+            addView(View(s), LinearLayout.LayoutParams(0, 1, 1f))
+            addView(TextView(s).apply {
+                this.text = "kapat ✕"; setTextColor(Color.GRAY); textSize = 13f; gravity = Gravity.END
+                setPadding((16 * d).toInt(), (4 * d).toInt(), 0, (2 * d).toInt())
+                setOnClickListener { close() }
+            })
+        })
+        setOnClickListener { close() }
+    }
+    private val lp = s.overlayParams(w, LinearLayout.LayoutParams.WRAP_CONTENT, touchable = true)
+    private var shown = false
+    private var closed = false
+
+    init {
+        place()
+        s.main.postDelayed({ close() }, ms)
+    }
+
+    fun place() {
+        if (closed) return
+        if (m.away || s.fsHidden) {
+            if (shown) { try { s.wm.removeView(view) } catch (_: Exception) {}; shown = false }
+            return
+        }
+        val h = if (view.height > 0) view.height else (110 * d).toInt()
+        lp.x = (m.x + s.spriteW / 2f - w / 2f).toInt().coerceIn(s.L, max(s.L, s.R - w))
+        lp.y = max(s.T, (m.y - s.canopyH * 0.6f - h).toInt())
+        try {
+            if (!shown) { s.wm.addView(view, lp); shown = true } else s.wm.updateViewLayout(view, lp)
+        } catch (_: Exception) {}
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true
+        if (shown) try { s.wm.removeView(view) } catch (_: Exception) {}
+        onDone()
+    }
+}
+
+/** Ayarlarda maskotun küçük resmi (renk, aksesuar, ad). */
+class SpritePreview(ctx: android.content.Context) : View(ctx) {
+    private var color = DEFAULT_COLOR
+    private var hat = DEFAULT_HAT
+    private var label: String? = null
+    private val p = android.graphics.Paint()
+
+    fun set(color: String, hat: String, label: String?) {
+        this.color = color; this.hat = hat; this.label = label
+        invalidate()
+    }
+
+    override fun onDraw(c: android.graphics.Canvas) {
+        val pal = paletteOf(color)
+        val h = HATS[hat]
+        val top = minOf(0, h?.takeIf { it.lines.isNotEmpty() }?.row ?: 0)
+        val rows = SPRITE_BODY.size + LEGS_A.size - top
+        val labelH = if (label != null) 18 * resources.displayMetrics.density else 0f
+        val s = minOf(width / 13f, (height - labelH) / rows).coerceAtLeast(1f)
+        val x0 = (width - 12 * s) / 2
+        val y0 = (height - labelH - rows * s) / 2 - top * s
+        fun px(r: Int, col: Int, v: Int) {
+            p.color = v
+            c.drawRect(x0 + col * s, y0 + r * s, x0 + (col + 1) * s + 0.5f, y0 + (r + 1) * s + 0.5f, p)
+        }
+        (SPRITE_BODY + LEGS_A).forEachIndexed { r, line ->
+            line.forEachIndexed { col, ch -> if (ch != '.') px(r, col, if (ch == 'E') pal.eye else pal.body) }
+        }
+        h?.let { for ((r, line) in it.lines.withIndex()) for ((col, ch) in line.withIndex()) it.colors[ch]?.let { v -> px(it.row + r, col, v) } }
+        label?.let {
+            p.color = 0xFF2B2B2B.toInt(); p.textSize = 14 * resources.displayMetrics.density
+            p.textAlign = android.graphics.Paint.Align.CENTER; p.isAntiAlias = true
+            c.drawText(it, width / 2f, height - 4 * resources.displayMetrics.density, p)
+        }
+    }
+}

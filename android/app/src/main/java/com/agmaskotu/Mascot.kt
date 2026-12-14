@@ -66,6 +66,15 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     var rocket = 0                                    // roket yönü: 0 yok, 1 sağa, -1 sola (eve dönüş)
     var rocketLit = false                             // motor ateşlendi mi
     var lastTouch = now()                             // misafir: son ilgilenilme (10 sn boşta kalırsa eve uçar)
+    var hat = DEFAULT_HAT                             // aksesuar (misafirse sahibininki)
+    var mname = ""                                    // maskotun adı
+    var sayTo: SayTo? = null                          // mesaj götürüyor
+    var sayText: String? = null                       // misafir: söyleyeceği mesaj
+    var sayFrom = ""
+    var sayBubble: SayBubble? = null
+    private var squash = 0f                           // + basık (yere çarpınca), − uzamış (zıplarken)
+    private val dust = mutableListOf<FloatArray>()    // [x, y (gövde altına göre), vx, vy, ömür]
+    private var glanceDir = 0; private var glanceUntil = 0L
 
     val view = MascotView(s, this)
     private val lp = s.overlayParams(s.winW, s.spriteH, touchable = true)
@@ -117,7 +126,8 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         if (s.fsHidden) { detach(); return }          // tam ekran uygulama var: görünme, dokunuşu da tutma
         if (!attached) attach()
         if (!attached) return
-        val top = chute || held.isNotEmpty() || files.isNotEmpty()   // paraşüt, başta dosya ya da ünlem: pencere yukarı uzar
+        // paraşüt, başta dosya, ünlem, zarf ya da şapka: pencere yukarı uzar
+        val top = chute || held.isNotEmpty() || files.isNotEmpty() || sayTo != null || (HATS[hat]?.row ?: 0) < 0
         lp.x = x.toInt() - s.pad
         lp.y = (if (top) y - s.canopyH else y).toInt()
         lp.width = s.winW
@@ -133,7 +143,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
 
     /** Misafir IDLE_RETURN_MS boyunca kendi hâlinde mi (dokunan yok, sahne yok)? */
     fun idleGuest() = !isOwn && (home != null || homeCloud != null) && !away && !busy && !dragging && !deliverPending &&
-        rocket == 0 && exitingSide == null && targetX == null && onGround() &&
+        rocket == 0 && exitingSide == null && targetX == null && onGround() && sayText == null && sayBubble == null &&
         now() - lastTouch > IDLE_RETURN_MS
 
     fun walkTo(tx: Float, then: (() -> Unit)? = null) {
@@ -208,7 +218,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
                 x += vx; y += vy
                 frame++
                 val out = x > s.R || x < s.L - s.spriteW || y + s.spriteH + ROCKET_EXTRA_ROWS * s.S < s.T
-                if (out) s.returnHome(this)
+                if (out) { if (sayTo != null) s.messageOut(this) else s.returnHome(this) }
             }
             return
         }
@@ -246,6 +256,11 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         x += vx; y += vy
 
         if (y > floor) {
+            val impact = vy / k
+            if (impact > 4f) {                              // yere çarptı: basıklaş, sert indiyse toz kalksın
+                squash = minOf(0.32f, impact / 26f)
+                if (impact > 9f) kickDust(minOf(10, (impact / 2).toInt()))
+            }
             if (chute) {
                 chute = false; vy = 0f; vx = 0f
                 blinkUntil = now() + 250; nextIdle = now() + 1000
@@ -280,18 +295,54 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
             nextIdle = t + Random.nextLong(1500, 4000)
             walkDir = listOf(-1, 0, 0, 1).random()
             if (Random.nextBoolean()) blinkUntil = t + 150
+            if (walkDir == 0 && Random.nextFloat() < 0.45f) {          // durunca etrafa bakınır
+                glanceDir = if (Random.nextBoolean()) 1 else -1
+                glanceUntil = t + Random.nextLong(600, 1600)
+            } else if (walkDir == 0 && Random.nextFloat() < 0.12f) vy = -7f * k   // keyfinden zıplar
         }
+    }
+
+    /** Her karede: zıplarken uzar, yere çarpınca basıklaşır; toz dağılır. */
+    fun animate() {
+        if (onGround() || rocket != 0 || chute || dragging) squash *= 0.78f
+        else squash += ((vy / s.k / 50f).coerceIn(-0.18f, 0f) - squash) * 0.35f
+        dust.forEach { it[0] += it[2]; it[1] += it[3]; it[3] += 0.04f * s.k; it[4] -= 1f }
+        dust.removeAll { it[4] <= 0f }
+    }
+
+    private fun kickDust(n: Int) {
+        repeat(n) {
+            val side = if (Random.nextBoolean()) 1 else -1
+            dust.add(floatArrayOf(s.winW / 2f + side * Random.nextFloat() * 20f * s.k + side * 6f * s.k,
+                -Random.nextFloat() * 4f * s.k, side * (0.4f + Random.nextFloat()) * s.k,
+                -(0.2f + Random.nextFloat() * 0.6f) * s.k, (10 + Random.nextInt(9)).toFloat()))
+        }
+    }
+
+    private fun lookDir(): Int = when {
+        walkDir != 0 -> walkDir
+        abs(vx) > 3f * s.k -> if (vx > 0) 1 else -1
+        now() < glanceUntil -> glanceDir
+        else -> 0
     }
 
     // ---------------------------------------------------- çizim
     fun draw(c: Canvas, p: Paint, top: Int) {
         val S = s.S
-        val pal = PALETTES[color] ?: PALETTES.getValue(DEFAULT_COLOR)
+        val pal = paletteOf(color)
+        val grounded = onGround() && !dragging
+        var sq = squash
+        if (grounded && walkDir == 0 && !busy && rocket == 0) sq += 0.035f * sin(frame * 0.07f)   // nefes alır
+        val rowsTotal = SPRITE_BODY.size + 2
+        val cw = S * (1 + sq * 0.6f); val chh = S * (1 - sq)          // basıkken yayvan, uzarken ince
+        val cx = s.pad + s.spriteW / 2f
+        val bottom = top + rowsTotal * S.toFloat()
+        val bob = if (walkDir != 0 && grounded && (frame / 8) % 2 == 1) S * 0.4f else 0f   // yürürken iner kalkar
         fun px(row: Int, col: Int, color: Int) {
             p.color = color
-            val x0 = s.pad + col * S.toFloat()
-            val y0 = top + row * S.toFloat()
-            c.drawRect(x0, y0, x0 + S, y0 + S, p)
+            val x0 = cx + (col - 6) * cw
+            val y0 = bottom - (rowsTotal - row) * chh - (if (row < SPRITE_BODY.size) bob else 0f)
+            c.drawRect(x0, y0, x0 + cw + 0.5f, y0 + chh + 0.5f, p)
         }
         val blinking = now() < blinkUntil
         val legs = when {
@@ -299,13 +350,26 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
             (frame / 8) % 2 == 0 || walkDir == 0 -> LEGS_A
             else -> LEGS_B
         }
+        val look = lookDir()
+        val eyes = mutableListOf<Pair<Int, Int>>()
         (SPRITE_BODY + legs).forEachIndexed { row, line ->
             line.forEachIndexed { col, ch ->
                 if (ch != '.') {
-                    val eye = ch == 'E' && !blinking && !(chute && row == 2)   // paraşütte kısık gözler
-                    px(row, col, if (eye) pal.eye else pal.body)
+                    px(row, col, pal.body)
+                    if (ch == 'E' && !blinking && !(chute && row == 2)) eyes.add(row to col + look)   // paraşütte kısık
                 }
             }
+        }
+        for ((r, col) in eyes) px(r, col, pal.eye)
+        HATS[hat]?.let { h ->
+            for ((r, line) in h.lines.withIndex()) for ((col, ch) in line.withIndex()) {
+                h.colors[ch]?.let { px(h.row + r, col, it) }
+            }
+        }
+        p.color = DUST_COLOR
+        for (d in dust) {
+            val sz = (2f + d[4] / 5f) * s.density
+            c.drawRect(d[0] - sz / 2, bottom + d[1] - sz / 2, d[0] + sz / 2, bottom + d[1] + sz / 2, p)
         }
         if (files.isNotEmpty()) for (r in CHEEK_ROWS) { px(r, -1, pal.body); px(r, 12, pal.body) }
         if (mouthOpen) for ((r, col) in MOUTH_PIXELS) px(r, col, pal.mouth)
@@ -323,16 +387,26 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         }
         if (chute) drawChute(c, p)
         else if (held.isNotEmpty()) drawDoc(c, p, top)
-        else if (files.isNotEmpty()) drawExcl(c, p, top)   // ağzında dosya var: başında ünlem
+        else if (files.isNotEmpty() || sayTo != null) {
+            // ağzında dosya: ünlem; mesaj götürüyor: zarf. Şapka varsa ünlem yana, zarf yukarı kayar.
+            val hatted = (HATS[hat]?.row ?: 0) < 0 && HATS[hat]?.lines?.isNotEmpty() == true
+            val ds = maxOf(2, (s.S * 0.8f).roundToInt())
+            val bob = if ((frame / 10) % 2 == 1) -2 * s.density else 0f
+            if (sayTo != null) {
+                val y0 = if (hatted) 2f * s.density else top - ENVELOPE.size * ds - s.S * 0.6f
+                drawArt(c, p, ENVELOPE, ENVELOPE_COLORS, s.winW / 2f - ENVELOPE[0].length * ds / 2f, y0 + bob, ds)
+            }
+            if (files.isNotEmpty()) {
+                val w = EXCL[0].length * ds
+                val x0 = if (hatted || sayTo != null) s.winW - w - s.density else s.winW / 2f - w / 2f
+                drawArt(c, p, EXCL, EXCL_COLORS, x0, top - EXCL.size * ds - s.S * 0.6f + bob, ds)
+            }
+        }
     }
 
-    private fun drawExcl(c: Canvas, p: Paint, top: Int) {
-        val ds = maxOf(2, (s.S * 0.8f).roundToInt())
-        val bob = if ((frame / 10) % 2 == 1) -2 * s.density else 0f
-        val x0 = s.winW / 2f - EXCL[0].length * ds / 2f
-        val y0 = top - EXCL.size * ds - s.S * 0.6f + bob
-        for ((r, line) in EXCL.withIndex()) for ((col, ch) in line.withIndex()) {
-            p.color = EXCL_COLORS[ch] ?: continue
+    private fun drawArt(c: Canvas, p: Paint, art: List<String>, colors: Map<Char, Int>, x0: Float, y0: Float, ds: Int) {
+        for ((r, line) in art.withIndex()) for ((col, ch) in line.withIndex()) {
+            p.color = colors[ch] ?: continue
             c.drawRect(x0 + col * ds, y0 + r * ds, x0 + (col + 1) * ds, y0 + (r + 1) * ds, p)
         }
     }

@@ -91,6 +91,65 @@ PALETTES = {
     "siyah":    ("Siyah",    "#2e2e2e", "#f2f2f2", "#c0392b"),  # siyahta gözler beyaz
 }
 DEFAULT_COLOR = "orijinal"
+HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")   # ayarlardan seçilen serbest renk
+
+
+def valid_color(c):
+    return isinstance(c, str) and (c in PALETTES or bool(HEX_COLOR_RE.match(c)))
+
+
+def palette_of(color):
+    """(ad, gövde, göz, ağız içi). Serbest renkte göz ve ağız gövdenin parlaklığına göre seçilir."""
+    if color in PALETTES:
+        return PALETTES[color]
+    if not valid_color(color):
+        return PALETTES[DEFAULT_COLOR]
+    r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    dark = (0.299 * r + 0.587 * g + 0.114 * b) < 70
+    mouth = "#c0392b" if dark else "#{:02x}{:02x}{:02x}".format(int(r * 0.35), int(g * 0.35), int(b * 0.35))
+    return ("Özel", color, "#f2f2f2" if dark else "#1a1a1a", mouth)
+
+
+# Aksesuarlar: ad → (ayarlarda görünen ad, başladığı satır (gövdeye göre; eksi = başın üstü),
+# satırlar, renkler). Arkadaşının ekranına gidince de takılı görünür.
+HATS = {
+    "yok": ("Yok", 0, [], {}),
+    "silindir": ("Silindir şapka", -4, [
+        "....KKKK....",
+        "....KKKK....",
+        "....RRRR....",
+        "..KKKKKKKK..",
+    ], {"K": "#1f1f24", "R": "#c0392b"}),
+    "kep": ("Kep", -2, [
+        "...BBBBBB...",
+        "..BBBBBBDDDD",
+    ], {"B": "#3d7fd9", "D": "#22488a"}),
+    "tac": ("Taç", -3, [
+        "..Y..YY..Y..",
+        "..YYYYYYYY..",
+        "..YYRYYRYY..",
+    ], {"Y": "#f2c230", "R": "#d63a3a"}),
+    "parti": ("Parti şapkası", -5, [
+        ".....WW.....",
+        ".....PP.....",
+        "....PYPP....",
+        "....PPYP....",
+        "...PPPPPP...",
+    ], {"P": "#e0559b", "Y": "#ffd84a", "W": "#ffffff"}),
+    "fiyonk": ("Fiyonk", -3, [
+        "......R...R.",
+        "......RRDRR.",
+        "......R...R.",
+    ], {"R": "#e23b5b", "D": "#8a1c33"}),
+    "gozluk": ("Güneş gözlüğü", 2, [
+        ".KKKKKKKKKK.",
+        "..KKK..KKK..",
+    ], {"K": "#141414"}),
+}
+DEFAULT_HAT = "yok"
+NAME_MAX = 20             # maskotun adı (arkadaşının ekranında da görünür)
+MSG_MAX = 500             # bir mesajın en çok uzunluğu
+MSG_LOG_MAX = 60          # ayarlarda saklanan son mesaj sayısı
 
 SPRITE_BODY = [
     "...XXXXXX...",
@@ -161,6 +220,15 @@ EXCL = [                   # dosya taşıyan maskotun başındaki ünlem
     "KKK",
 ]
 EXCL_COLORS = {"K": "#2b2b2b", "Y": "#ffcc00"}
+ENVELOPE = [               # mesaj götüren maskotun başındaki zarf
+    "GGGGGGG",
+    "GGWWWGG",
+    "GWGRGWG",
+    "GWWWWWG",
+    "GGGGGGG",
+]
+ENVELOPE_COLORS = {"G": "#7d8591", "W": "#fdfdfd", "R": "#d63a3a"}
+DUST_COLOR = "#b9b2a8"
 FOLDER = [
     "YYYY......",
     "YYYYYYYYYY",
@@ -317,6 +385,59 @@ def url_of(path):
     return None
 
 
+# ---------------------------------------------------------------- sesler
+# Küçük 8-bit sesler program içinde üretilir (ses dosyası gerekmez); kısık sesle çalar.
+SOUNDS = {                 # ad → [(başlangıç Hz, bitiş Hz, ms), ...]
+    "yut": [(520, 170, 150)],
+    "firlat": [(260, 950, 200)],
+    "geldi": [(660, 660, 80), (990, 990, 150)],
+    "mesaj": [(880, 880, 100), (1320, 1320, 200)],
+    "zipla": [(240, 720, 130)],
+}
+SOUND_VOLUME = 0.22
+SOUND_DIR = os.path.join(tempfile.gettempdir(), "maskot_sesler_1")
+try:
+    import winsound
+except ImportError:
+    winsound = None
+
+
+def sound_path(name):
+    """Sesi gerekirse .wav olarak üretir, yolunu döner."""
+    import struct
+    import wave
+    path = os.path.join(SOUND_DIR, name + ".wav")
+    if os.path.exists(path):
+        return path
+    os.makedirs(SOUND_DIR, exist_ok=True)
+    rate, data, phase = 22050, bytearray(), 0.0
+    for f0, f1, ms in SOUNDS[name]:
+        n = int(rate * ms / 1000)
+        for i in range(n):
+            t = i / n
+            phase += 2 * math.pi * (f0 + (f1 - f0) * t) / rate
+            env = min(1.0, i / (rate * 0.004)) * (1 - t) ** 1.4      # yumuşak başla, sön
+            s = (math.sin(phase) + 0.35 * math.copysign(1, math.sin(phase))) / 1.35
+            data += struct.pack("<h", int(SOUND_VOLUME * env * s * 32767))
+    tmp = path + f".{os.getpid()}.tmp"
+    with wave.open(tmp, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(data))
+    os.replace(tmp, path)
+    return path
+
+
+def play_sound(name):
+    if not winsound or name not in SOUNDS:
+        return
+    try:
+        winsound.PlaySound(sound_path(name), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+    except (OSError, RuntimeError):
+        pass
+
+
 # ---------------------------------------------------------------- yardımcılar
 def load_config(path):
     cfg = {}
@@ -330,8 +451,15 @@ def load_config(path):
     cfg.setdefault("bubble", False)       # "yeni proje" baloncuğu kendiliğinden çıksın mı (varsayılan: hayır)
     cfg.setdefault("claude_jump", True)   # ekranda "Claude" yazısı çıkınca üstüne zıplasın mı
     cfg.setdefault("open_links", True)    # gelen bağlantılar tarayıcıda kendiliğinden açılsın mı
-    if cfg.get("color") not in PALETTES:
+    cfg.setdefault("sounds", True)        # küçük sesler (kısık)
+    if not valid_color(cfg.get("color")):  # hazır renk adı ya da "#rrggbb"
         cfg["color"] = DEFAULT_COLOR
+    if cfg.get("hat") not in HATS:
+        cfg["hat"] = DEFAULT_HAT
+    if not isinstance(cfg.get("name"), str):
+        cfg["name"] = ""                  # maskotun adı
+    if not isinstance(cfg.get("msg_log"), list):
+        cfg["msg_log"] = []               # son mesajlar: {"dir": "in"/"out", "who", "text", "t", "ok"}
     changed = False
     if "id" not in cfg:                   # bu kurulumun maskotunu tanımak için
         cfg["id"] = uuid.uuid4().hex
@@ -646,6 +774,10 @@ class Network:
                     conn.sendall((json.dumps({"type": "pong", "v": PROTOCOL_VERSION,
                                               "app": APP_VERSION}) + "\n").encode("utf-8"))
                     return
+                if msg.get("type") == "show":     # bu bilgisayarda ikinci kez açılmaya çalışıldı
+                    if ip == "127.0.0.1":
+                        self.inbox.put({"type": "_show"})
+                    return
                 if msg.get("type") != "mascot":   # bilmediğimiz tür: yok say
                     return
                 sender = self.accept_from(ip, msg.get("port"))
@@ -916,6 +1048,15 @@ class Mascot:
         self.home = None              # misafirse: dönüş adresi
         self.came_from = "right"      # misafirse: hangi kenardan geldi
         self.color = app.cfg["color"] if is_own else DEFAULT_COLOR
+        self.hat = app.cfg["hat"] if is_own else DEFAULT_HAT
+        self.mname = app.cfg["name"] if is_own else ""       # maskotun adı
+        self.say_to = None            # mesaj götürüyor: {"addr", "side", "name", "text", "mid"}
+        self.say_text = None          # misafir: söyleyeceği mesaj
+        self.say_from = ""
+        self.say_bubble = None
+        self.squash = 0.0             # + basık (yere çarpınca), − uzamış (zıplarken)
+        self.dust = []                # yere inince kalkan toz: [x, y, vx, vy, ömür] (pencere içinde)
+        self.glance_dir, self.glance_until = 0, 0                # boştayken etrafa bakınma
 
         self.win = tk.Toplevel(app.root)
         self.win.overrideredirect(True)
@@ -1022,27 +1163,56 @@ class Mascot:
         self.target_x, self.on_arrive = x, then
 
     # ---------------------------------------------------- çizim
+    def look_dir(self):
+        """Gözlerin baktığı yön: yürüdüğü/uçtuğu taraf, boştaysa ara sıra etrafa bakınır."""
+        if self.walk_dir:
+            return self.walk_dir
+        if abs(self.vx) > 3:
+            return 1 if self.vx > 0 else -1
+        return self.glance_dir if time.time() < self.glance_until else 0
+
     def draw(self):
         c = self.canvas
         c.delete("all")
+        grounded = self.on_ground() and not self.dragging and not self.scripted
+        sq = self.squash
+        if grounded and not self.walk_dir and not self.busy and not self.rocket:
+            sq += 0.035 * math.sin(self.frame * 0.07)            # boştayken nefes alıp verir
+        rows_total = len(SPRITE_BODY) + 2
+        cw, chh = SCALE * (1 + sq * 0.6), SCALE * (1 - sq)        # basıkken yayvan, uzarken ince
+        cx, bottom = PAD + SPRITE_W / 2, CANOPY_H + SPRITE_H
+        walking = self.walk_dir and grounded
+        bob = SCALE * 0.4 if walking and (self.frame // 8) % 2 else 0   # yürürken gövde iner kalkar
 
         def px(row, col, color):
-            x0, y0 = PAD + col * SCALE, CANOPY_H + row * SCALE
-            c.create_rectangle(x0, y0, x0 + SCALE, y0 + SCALE, fill=color, width=0)
+            x0 = cx + (col - 6) * cw
+            y0 = bottom - (rows_total - row) * chh - (bob if row < len(SPRITE_BODY) else 0)
+            c.create_rectangle(x0, y0, x0 + cw + 0.4, y0 + chh + 0.4, fill=color, width=0)
 
-        _, body, eye, mouth = PALETTES.get(self.color, PALETTES[DEFAULT_COLOR])
+        _, body, eye, mouth = palette_of(self.color)
         blinking = time.time() < self.blink_until
         legs = LEGS_A if (self.frame // 8) % 2 == 0 or self.walk_dir == 0 else LEGS_B
         if self.rocket:
             legs = []                                    # rokete oturdu: bacaklar roketin içinde
+        look = self.look_dir()
+        eyes = []
         for row, line in enumerate(SPRITE_BODY + legs):
             for col, ch in enumerate(line):
                 if ch == ".":
                     continue
-                color = body
+                px(row, col, body)
                 if ch == "E" and not blinking and not (self.chute and row == 2):
-                    color = eye
-                px(row, col, color)
+                    eyes.append((row, col + look))
+        for row, col in eyes:
+            px(row, col, eye)
+        _, hat_row, hat_lines, hat_colors = HATS.get(self.hat, HATS[DEFAULT_HAT])
+        for r, line in enumerate(hat_lines):
+            for col, ch in enumerate(line):
+                if ch in hat_colors:
+                    px(hat_row + r, col, hat_colors[ch])
+        for d in self.dust:                              # yere inişte kalkan toz
+            s = 2 + d[4] / 5
+            c.create_rectangle(d[0] - s / 2, d[1] - s / 2, d[0] + s / 2, d[1] + s / 2, fill=DUST_COLOR, width=0)
         if self.rocket:
             flame = FLAME_COLORS[(self.frame // 3) % 2]
             for r, line in enumerate(ROCKET):
@@ -1063,16 +1233,18 @@ class Mascot:
                 px(row, col, mouth)
         if self.chute:
             self.draw_chute()
-        elif self.files and not self.held:               # ağzında dosya var: başının üstünde ünlem
+        elif (self.files or self.say_to) and not self.held:
+            # ağzında dosya: ünlem; mesaj götürüyor: zarf. Şapka varsa ünlem yana, zarf yukarı kayar.
+            hatted = bool(hat_lines) and hat_row < 0
             bob = -2 if (self.frame // 10) % 2 else 0
-            ew, eh = len(EXCL[0]) * DOC_SCALE, len(EXCL) * DOC_SCALE
-            x0, y0 = WIN_W / 2 - ew / 2, CANOPY_H - eh - 3 + bob
-            for r, line in enumerate(EXCL):
-                for col, ch in enumerate(line):
-                    if ch in EXCL_COLORS:
-                        c.create_rectangle(x0 + col * DOC_SCALE, y0 + r * DOC_SCALE,
-                                           x0 + (col + 1) * DOC_SCALE, y0 + (r + 1) * DOC_SCALE,
-                                           fill=EXCL_COLORS[ch], width=0)
+            if self.say_to:
+                ew, eh = len(ENVELOPE[0]) * DOC_SCALE, len(ENVELOPE) * DOC_SCALE
+                y0 = 2 if hatted else CANOPY_H - eh - 4
+                self.draw_art(ENVELOPE, ENVELOPE_COLORS, WIN_W / 2 - ew / 2, y0 + bob)
+            if self.files:
+                ew, eh = len(EXCL[0]) * DOC_SCALE, len(EXCL) * DOC_SCALE
+                x0 = WIN_W - ew - 1 if (hatted or self.say_to) else WIN_W / 2 - ew / 2
+                self.draw_art(EXCL, EXCL_COLORS, x0, CANOPY_H - eh - 3 + bob)
         elif self.held:                                  # başının üstünde dosya
             bob = 2 if (self.frame // 10) % 2 else 0
             dw, dh = len(DOC[0]) * DOC_SCALE, len(DOC) * DOC_SCALE
@@ -1083,6 +1255,13 @@ class Mascot:
                         c.create_rectangle(x0 + col * DOC_SCALE, y0 + r * DOC_SCALE,
                                            x0 + (col + 1) * DOC_SCALE, y0 + (r + 1) * DOC_SCALE,
                                            fill=DOC_COLORS[ch], width=0)
+
+    def draw_art(self, art, colors, x0, y0, s=DOC_SCALE):
+        for r, line in enumerate(art):
+            for col, ch in enumerate(line):
+                if ch in colors:
+                    self.canvas.create_rectangle(x0 + col * s, y0 + r * s, x0 + (col + 1) * s, y0 + (r + 1) * s,
+                                                 fill=colors[ch], width=0)
 
     def draw_chute(self):
         c = self.canvas
@@ -1183,6 +1362,7 @@ class Mascot:
 
         def swallowed(paths):
             self.files.extend(paths)
+            self.app.sound("yut")
             self.mouth_open = False
             self.blink_until = time.time() + 0.3
             self.vy = -6                              # yutunca küçük bir zıplama
@@ -1284,6 +1464,18 @@ class Mascot:
         self.frame += 1
         if self.typing:                                # klavyede yazıyor: ağzı açılıp kapanır
             self.mouth_open = (self.frame // 5) % 2 == 0
+        # zıplarken biraz uzar, yere çarpınca basıklaşır, sonra eski hâline döner
+        if self.on_ground() or self.scripted or self.rocket or self.chute or self.dragging:
+            self.squash *= 0.78
+        else:
+            target = max(-0.18, min(0.0, self.vy / 50))
+            self.squash += (target - self.squash) * 0.35
+        for d in self.dust:
+            d[0] += d[2]
+            d[1] += d[3]
+            d[3] += 0.04
+            d[4] -= 1
+        self.dust = [d for d in self.dust if d[4] > 0]
         self.win.geometry(f"{WIN_W}x{WIN_H}+{int(self.x) - PAD}+{int(self.y) - CANOPY_H}")
         self.draw()
 
@@ -1302,7 +1494,7 @@ class Mascot:
                 self.y += self.vy
                 out = (self.x > a.R or self.x < a.L - SPRITE_W or self.y + SPRITE_H + ROCKET_H < a.T)
                 if out:
-                    a.return_home(self)
+                    a.message_out(self) if self.say_to else a.return_home(self)
             return
 
         # sahne yürüyüşü: hedefe git, varınca haber ver
@@ -1349,11 +1541,16 @@ class Mascot:
             top, floor = ntop, nbottom - SPRITE_H
 
         if self.y > floor:
+            impact = self.vy
             if self.chute:
                 self.chute = False
                 self.vy = self.vx = 0
                 self.blink_until = time.time() + 0.25
                 self.next_idle = time.time() + 1
+            if impact > 4:                                # yere çarptı: basıklaş, sert indiyse toz kalksın
+                self.squash = min(0.32, impact / 26)
+                if impact > 9:
+                    self.kick_dust(int(min(10, impact / 2)))
             self.y = floor
             self.vy = -self.vy * BOUNCE if abs(self.vy) > 3 else 0
             if not self.walk_dir:
@@ -1391,151 +1588,527 @@ class Mascot:
             self.walk_dir = random.choice([-1, 0, 0, 1])
             if random.random() < 0.5:
                 self.blink_until = now + 0.15
+            if not self.walk_dir and random.random() < 0.45:      # durunca etrafa bakınır
+                self.glance_dir, self.glance_until = random.choice([-1, 1]), now + random.uniform(0.6, 1.6)
+            elif not self.walk_dir and random.random() < 0.12:    # ara sıra keyfinden zıplar
+                self.vy = -7
+
+    def kick_dust(self, n):
+        bottom = CANOPY_H + SPRITE_H - 2
+        for _ in range(n):
+            side = random.choice([-1, 1])
+            self.dust.append([WIN_W / 2 + side * random.uniform(8, 28), bottom - random.uniform(0, 4),
+                              side * random.uniform(0.4, 1.4), -random.uniform(0.2, 0.8), random.randint(10, 18)])
 
 
 # ---------------------------------------------------------------- ayarlar penceresi
+UI_BG = "#faf8f5"          # içerik
+UI_SIDE = "#efe9e2"        # sol menü ve başlık
+UI_CARD = "#ffffff"
+UI_LINE = "#e3dcd3"
+UI_TEXT = "#2b2b2b"
+UI_MUTED = "#8a8178"
+UI_ACCENT = "#d97757"
+UI_ACCENT_DARK = "#b85c3e"
+UI_DANGER = "#b00020"
+UI_OK = "#2e7d32"
+UI_FONT = ("Segoe UI", 10)
+UI_BOLD = ("Segoe UI", 10, "bold")
+UI_TITLE = ("Segoe UI", 15, "bold")
+UI_H2 = ("Segoe UI", 11, "bold")
+UI_SMALL = ("Segoe UI", 9)
+
+
+def ui_button(parent, text, command, kind="normal", width=None):
+    """Düz, modern düğme. kind: normal / accent (turuncu) / danger (kırmızı yazı) / link."""
+    bg, fg, hover = {"normal": (UI_CARD, UI_TEXT, "#f1ece6"),
+                     "accent": (UI_ACCENT, "#ffffff", UI_ACCENT_DARK),
+                     "danger": (UI_BG, UI_DANGER, "#f6e3e3"),
+                     "link": (parent["bg"], "#3d7fd9", parent["bg"])}[kind]
+    b = tk.Label(parent, text=text, bg=bg, fg=fg, font=UI_BOLD if kind == "accent" else UI_FONT,
+                 padx=12, pady=5, cursor="hand2", highlightthickness=1 if kind == "normal" else 0,
+                 highlightbackground=UI_LINE)
+    if width:
+        b.config(width=width)
+    b.bind("<Enter>", lambda e: b.config(bg=hover))
+    b.bind("<Leave>", lambda e: b.config(bg=bg))
+    b.bind("<ButtonRelease-1>", lambda e: command() if b.winfo_containing(e.x_root, e.y_root) is b else None)
+    return b
+
+
+def paint_sprite(c, s, left, bottom, color, hat):
+    """Maskotun hareketsiz bir resmi (ayarlardaki önizleme için)."""
+    _, body, eye, _ = palette_of(color)
+    rows = SPRITE_BODY + LEGS_A
+    top = bottom - len(rows) * s
+
+    def px(r, col, fill):
+        c.create_rectangle(left + col * s, top + r * s, left + (col + 1) * s, top + (r + 1) * s, fill=fill, width=0)
+    for r, line in enumerate(rows):
+        for col, ch in enumerate(line):
+            if ch != ".":
+                px(r, col, eye if ch == "E" else body)
+    _, hr, lines, colors = HATS.get(hat, HATS[DEFAULT_HAT])
+    for r, line in enumerate(lines):
+        for col, ch in enumerate(line):
+            if ch in colors:
+                px(hr + r, col, colors[ch])
+
+
 class Settings:
     NOBODY = "(kimse)"
+    TABS = ("Kişiler", "Mesaj", "Görünüm", "Genel")
+    STATE_KEYS = ("right", "left", "color", "hat", "name", "bubble", "claude_jump", "open_links", "sounds")
 
-    def __init__(self, app, mascot):
+    def __init__(self, app, mascot, tab=None, to=None):
         self.app = app
         self.mascot = mascot
         cfg = app.cfg
         self.contacts = copy.deepcopy(cfg["contacts"])
-        self.saved = self.snapshot_of(self.contacts, cfg["right"], cfg["left"], cfg["color"], cfg["bubble"],
-                                      cfg["claude_jump"], cfg["open_links"])
+        self.saved = self.snapshot_of(self.state_of(cfg, self.contacts))
 
         w = self.win = tk.Toplevel(app.root)
         w.title("Maskot Ayarları")
         w.attributes("-topmost", True)
         w.resizable(False, False)
+        w.configure(bg=UI_BG)
         w.protocol("WM_DELETE_WINDOW", self.cancel)
         w.bind("<Escape>", lambda e: self.cancel())
-        body = tk.Frame(w, padx=14, pady=12)
-        body.pack(fill="both")
 
-        me = f"{local_ip()}:{app.port}"
-        r = tk.Frame(body)
-        r.pack(fill="x")
-        tk.Label(r, text=f"Benim adresim:  {me}", font=("Segoe UI", 10, "bold")).pack(side="left")
-        tk.Button(r, text="Kopyala", command=lambda: self.copy(me)).pack(side="right")
-        tk.Label(body, text="(aynı ağdakiler için; farklı ağdan eşleşmek için aşağıdaki kodu kullan)",
-                 fg="#888", anchor="w").pack(fill="x")
+        head = tk.Frame(w, bg=UI_SIDE)
+        head.pack(fill="x")
+        self.head_canvas = tk.Canvas(head, width=40, height=40, bg=UI_SIDE, highlightthickness=0)
+        self.head_canvas.pack(side="left", padx=(16, 8), pady=8)
+        tk.Label(head, text="Ağ Maskotu", font=UI_TITLE, bg=UI_SIDE, fg=UI_TEXT).pack(side="left")
+        tk.Label(head, text=f"sürüm {APP_VERSION}", font=UI_SMALL, bg=UI_SIDE, fg=UI_MUTED).pack(
+            side="left", padx=10, pady=(7, 0))
 
-        r = tk.Frame(body)
-        r.pack(fill="x", pady=(10, 0))
-        tk.Label(r, text="İnternetten eşleş:", font=("Segoe UI", 10, "bold")).pack(side="left")
-        tk.Button(r, text="Kod gir", command=self.enter_code).pack(side="right")
-        tk.Button(r, text="Kod oluştur", command=self.create_code).pack(side="right", padx=6)
-        self.cloud_label = tk.Label(body, text="", fg="#888", anchor="w")
-        self.cloud_label.pack(fill="x")
+        mid = tk.Frame(w, bg=UI_BG)
+        mid.pack(fill="both", expand=True)
+        nav = tk.Frame(mid, bg=UI_SIDE, width=128)
+        nav.pack(side="left", fill="y")
+        nav.pack_propagate(False)
+        self.content = tk.Frame(mid, bg=UI_BG, width=500, height=470)
+        self.content.pack(side="left", fill="both")
+        self.content.pack_propagate(False)
+        self.pages, self.nav_items, self.current_tab = {}, {}, None
+        tk.Frame(nav, bg=UI_SIDE, height=8).pack()
+        for name in self.TABS:
+            item = tk.Frame(nav, bg=UI_SIDE, cursor="hand2")
+            item.pack(fill="x")
+            bar = tk.Frame(item, bg=UI_SIDE, width=4)
+            bar.pack(side="left", fill="y")
+            lbl = tk.Label(item, text=name, bg=UI_SIDE, fg=UI_TEXT, font=UI_FONT, anchor="w", padx=14, pady=10)
+            lbl.pack(side="left", fill="x", expand=True)
+            for wd in (item, lbl):
+                wd.bind("<Button-1>", lambda e, n=name: self.show(n))
+            self.nav_items[name] = (item, bar, lbl)
+            self.pages[name] = tk.Frame(self.content, bg=UI_BG, padx=22, pady=16)
 
-        tk.Label(body, text="Kişiler", anchor="w").pack(fill="x", pady=(12, 2))
-        lf = tk.Frame(body)
-        lf.pack(fill="x")
-        self.listbox = tk.Listbox(lf, height=5, width=42, activestyle="none")
-        self.listbox.pack(side="left")
-        self.listbox.bind("<Double-Button-1>", lambda e: self.edit())
-        bf = tk.Frame(lf)
-        bf.pack(side="left", padx=(8, 0), anchor="n")
-        tk.Button(bf, text="Ekle", width=9, command=self.add).pack(pady=1)
-        tk.Button(bf, text="Düzenle", width=9, command=self.edit).pack(pady=1)
-        tk.Button(bf, text="Sil", width=9, command=self.delete).pack(pady=1)
+        self.build_contacts(self.pages["Kişiler"])
+        self.build_message(self.pages["Mesaj"], to)
+        self.build_look(self.pages["Görünüm"])
+        self.build_general(self.pages["Genel"])
 
-        sf = tk.Frame(body)
-        sf.pack(fill="x", pady=(12, 0))
-        self.side_vars = {}
-        for i, (side, label) in enumerate((("left", "◀ Sola atınca:"), ("right", "Sağa atınca: ▶"))):
-            tk.Label(sf, text=label).grid(row=i, column=0, sticky="w", pady=2)
-            var = tk.StringVar(value=cfg[side] or self.NOBODY)
-            cb = ttk.Combobox(sf, textvariable=var, state="readonly", width=28)
-            cb.grid(row=i, column=1, sticky="w", padx=8, pady=2)
-            self.side_vars[side] = (var, cb)
+        tk.Frame(w, bg=UI_LINE, height=1).pack(fill="x")
+        foot = tk.Frame(w, bg=UI_BG, padx=16, pady=10)
+        foot.pack(fill="x")
+        ui_button(foot, "Maskotu kapat", self.app.quit, "danger").pack(side="left")
+        ui_button(foot, "Kaydet", self.save, "accent", width=8).pack(side="right")
+        ui_button(foot, "İptal", self.cancel, width=8).pack(side="right", padx=8)
+        self.dirty_label = tk.Label(foot, text="", bg=UI_BG, fg=UI_ACCENT_DARK, font=UI_SMALL)
+        self.dirty_label.pack(side="right", padx=4)
 
-        cf = tk.Frame(body)
-        cf.pack(fill="x", pady=(12, 0))
-        tk.Label(cf, text="Maskot rengi:").pack(side="left")
-        self.color_var = tk.StringVar(value=cfg["color"])
-        for key, (label, swatch, _, _) in PALETTES.items():
-            tk.Label(cf, bg=swatch, width=2, relief="groove").pack(side="left", padx=(10, 2))
-            tk.Radiobutton(cf, text=label, variable=self.color_var, value=key,
-                           command=self.preview_color).pack(side="left")
-
-        self.bubble_var = tk.BooleanVar(value=cfg["bubble"])
-        tk.Checkbutton(body, text="\"Yeni proje\" baloncuğu kendiliğinden çıksın "
-                                  "(kapalıyken de \"Yeni proje…\" ile açılır)",
-                       variable=self.bubble_var, anchor="w").pack(fill="x", pady=(10, 0))
-        self.claude_var = tk.BooleanVar(value=cfg["claude_jump"])
-        tk.Checkbutton(body, text="Ekranda \"Claude\" yazısı çıkınca üstüne zıplasın"
-                                  + ("" if CLAUDE_OCR else "  (bu bilgisayarda yazı tanıma yok)"),
-                       variable=self.claude_var, anchor="w",
-                       state="normal" if CLAUDE_OCR else "disabled").pack(fill="x")
-        self.links_var = tk.BooleanVar(value=cfg["open_links"])
-        tk.Checkbutton(body, text="Gelen bağlantıları tarayıcıda hemen aç",
-                       variable=self.links_var, anchor="w").pack(fill="x")
-
-        if mascot.files:
-            ff = tk.Frame(body)
-            ff.pack(fill="x", pady=(12, 0))
-            names = ", ".join(os.path.basename(p) for p in mascot.files)
-            self.files_label = tk.Label(ff, text=f"Ağzındaki dosyalar: {names}", anchor="w",
-                                        wraplength=300, justify="left")
-            self.files_label.pack(side="left")
-            tk.Button(ff, text="Geri ver", command=self.give_back).pack(side="right")
-
-        bottom = tk.Frame(body)
-        bottom.pack(fill="x", pady=(16, 0))
-        tk.Button(bottom, text="Maskotu kapat", fg="#b00020", command=self.app.quit).pack(side="left")
-        tk.Button(bottom, text="Yeni proje…", command=self.new_project).pack(side="left", padx=(6, 0))
-        tk.Label(bottom, text=f"sürüm {APP_VERSION}", fg="#888").pack(side="left", padx=(10, 2))
-        tk.Button(bottom, text="Güncellemeleri denetle",
-                  command=lambda: self.app.check_updates(manual=True)).pack(side="left")
-        tk.Button(bottom, text="Kaydet", width=10, command=self.save).pack(side="right")
-        tk.Button(bottom, text="İptal", width=10, command=self.cancel).pack(side="right", padx=6)
-
+        self.show(tab if tab in self.TABS else "Kişiler")
         self.refresh()
+        self.refresh_messages()
+        self.on_look_change()
+        self.watch_dirty()
         w.update_idletasks()
         w.geometry(f"+{w.winfo_screenwidth() // 2 - w.winfo_width() // 2}"
                    f"+{w.winfo_screenheight() // 2 - w.winfo_height() // 2}")
         w.focus_force()
 
-    @staticmethod
-    def snapshot_of(contacts, right, left, color, bubble, claude, links):
-        return json.dumps([contacts, right, left, color, bubble, claude, links], sort_keys=True)
+    # ---------------------------------------------------- küçük parçalar
+    def section(self, parent, title, sub=None, top=14):
+        tk.Label(parent, text=title, font=UI_H2, bg=UI_BG, fg=UI_TEXT, anchor="w").pack(fill="x", pady=(top, 0))
+        if sub:
+            tk.Label(parent, text=sub, font=UI_SMALL, bg=UI_BG, fg=UI_MUTED, anchor="w", justify="left",
+                     wraplength=450).pack(fill="x")
 
-    def snapshot(self):
+    def card(self, parent, pady=(8, 0)):
+        f = tk.Frame(parent, bg=UI_CARD, highlightthickness=1, highlightbackground=UI_LINE, padx=12, pady=10)
+        f.pack(fill="x", pady=pady)
+        return f
+
+    def check(self, parent, var, text, hint=None, state="normal"):
+        tk.Checkbutton(parent, text=text, variable=var, bg=UI_BG, activebackground=UI_BG, fg=UI_TEXT,
+                       font=UI_FONT, anchor="w", selectcolor=UI_CARD, state=state,
+                       highlightthickness=0, bd=0).pack(fill="x", pady=(8, 0))
+        if hint:
+            tk.Label(parent, text=hint, font=UI_SMALL, bg=UI_BG, fg=UI_MUTED, anchor="w", justify="left",
+                     wraplength=440).pack(fill="x", padx=(24, 0))
+
+    def show(self, name):
+        for n, page in self.pages.items():
+            page.pack_forget()
+            item, bar, lbl = self.nav_items[n]
+            on = n == name
+            for wd in (item, lbl):
+                wd.config(bg=UI_BG if on else UI_SIDE)
+            bar.config(bg=UI_ACCENT if on else UI_SIDE)
+            lbl.config(font=UI_BOLD if on else UI_FONT)
+        self.pages[name].pack(fill="both", expand=True)
+        self.current_tab = name
+        if name == "Mesaj":
+            self.msg_text.focus_set()
+
+    def watch_dirty(self):
+        if not self.win.winfo_exists():
+            return
+        self.dirty_label.config(text="● kaydedilmemiş değişiklik" if self.snapshot() != self.saved else "")
+        self.win.after(400, self.watch_dirty)
+
+    # ---------------------------------------------------- sekmeler
+    def build_contacts(self, p):
+        me = f"{local_ip()}:{self.app.port}"
+        c = self.card(p, pady=(0, 0))
+        tk.Label(c, text="ADRESİM", font=("Segoe UI", 8, "bold"), bg=UI_CARD, fg=UI_MUTED).pack(anchor="w")
+        row = tk.Frame(c, bg=UI_CARD)
+        row.pack(fill="x")
+        tk.Label(row, text=me, font=("Consolas", 12, "bold"), bg=UI_CARD, fg=UI_TEXT).pack(side="left")
+        ui_button(row, "Kopyala", lambda: self.copy(me)).pack(side="right")
+        tk.Label(c, text="Aynı ağdakiler seni bu adresle ekler. Farklı ağdaysanız kodla eşleşin.",
+                 font=UI_SMALL, bg=UI_CARD, fg=UI_MUTED).pack(anchor="w", pady=(4, 0))
+
+        c = self.card(p)
+        row = tk.Frame(c, bg=UI_CARD)
+        row.pack(fill="x")
+        left = tk.Frame(row, bg=UI_CARD)
+        left.pack(side="left", fill="x", expand=True)
+        tk.Label(left, text="İnternetten eşleş", font=UI_BOLD, bg=UI_CARD, fg=UI_TEXT).pack(anchor="w")
+        self.cloud_label = tk.Label(left, text="", font=UI_SMALL, bg=UI_CARD, fg=UI_MUTED)
+        self.cloud_label.pack(anchor="w")
+        ui_button(row, "Kod gir", self.enter_code).pack(side="right")
+        ui_button(row, "Kod oluştur", self.create_code).pack(side="right", padx=6)
+
+        self.section(p, "Kişiler")
+        lf = tk.Frame(p, bg=UI_BG)
+        lf.pack(fill="x", pady=(6, 0))
+        self.listbox = tk.Listbox(lf, height=6, width=44, activestyle="none", relief="flat", bd=0,
+                                  highlightthickness=1, highlightbackground=UI_LINE, highlightcolor=UI_ACCENT,
+                                  selectbackground=UI_ACCENT, selectforeground="#ffffff", font=UI_FONT)
+        self.listbox.pack(side="left")
+        self.listbox.bind("<Double-Button-1>", lambda e: self.edit())
+        bf = tk.Frame(lf, bg=UI_BG)
+        bf.pack(side="left", padx=(10, 0), anchor="n")
+        for text, cmd in (("Ekle", self.add), ("Düzenle", self.edit), ("Sil", self.delete)):
+            ui_button(bf, text, cmd, width=8).pack(pady=(0, 6))
+
+        sf = tk.Frame(p, bg=UI_BG)
+        sf.pack(fill="x", pady=(12, 0))
+        self.side_vars = {}
+        for i, (side, label) in enumerate((("left", "◀  Sola atınca"), ("right", "Sağa atınca  ▶"))):
+            tk.Label(sf, text=label, bg=UI_BG, fg=UI_TEXT, font=UI_FONT).grid(row=i, column=0, sticky="w", pady=3)
+            var = tk.StringVar(value=self.app.cfg[side] or self.NOBODY)
+            cb = ttk.Combobox(sf, textvariable=var, state="readonly", width=30, font=UI_FONT)
+            cb.grid(row=i, column=1, sticky="w", padx=10, pady=3)
+            self.side_vars[side] = (var, cb)
+
+    def build_message(self, p, to):
+        self.section(p, "Mesaj gönder", "Maskotun zarfı alır, roketle arkadaşına uçar, mesajı onun ekranında "
+                                        "söyler ve geri gelir. Arkadaşın çevrimdışıysa geri seker.", top=0)
+        row = tk.Frame(p, bg=UI_BG)
+        row.pack(fill="x", pady=(10, 6))
+        tk.Label(row, text="Kime", bg=UI_BG, fg=UI_TEXT, font=UI_FONT).pack(side="left")
+        self.to_var = tk.StringVar()
+        self.to_combo = ttk.Combobox(row, textvariable=self.to_var, state="readonly", width=30, font=UI_FONT)
+        self.to_combo.pack(side="left", padx=10)
+        self.initial_to = to
+        self.msg_text = tk.Text(p, height=4, width=52, wrap="word", font=("Segoe UI", 11), relief="flat",
+                                highlightthickness=1, highlightbackground=UI_LINE, highlightcolor=UI_ACCENT,
+                                padx=8, pady=6, undo=True, bg=UI_CARD, fg=UI_TEXT, insertbackground=UI_TEXT)
+        self.msg_text.pack(fill="x")
+        self.msg_text.bind("<KeyRelease>", lambda e: self.update_count())
+        self.msg_text.bind("<Control-Return>", lambda e: (self.send_msg(), "break")[1])
+        row = tk.Frame(p, bg=UI_BG)
+        row.pack(fill="x", pady=(6, 0))
+        self.count_label = tk.Label(row, text=f"0/{MSG_MAX}", bg=UI_BG, fg=UI_MUTED, font=UI_SMALL)
+        self.count_label.pack(side="left")
+        tk.Label(row, text="  ·  Ctrl+Enter ile gönder", bg=UI_BG, fg=UI_MUTED, font=UI_SMALL).pack(side="left")
+        ui_button(row, "Gönder  ➤", self.send_msg, "accent").pack(side="right")
+        self.msg_status = tk.Label(p, text="", bg=UI_BG, fg=UI_MUTED, font=UI_SMALL, anchor="w")
+        self.msg_status.pack(fill="x", pady=(4, 0))
+
+        row = tk.Frame(p, bg=UI_BG)
+        row.pack(fill="x", pady=(10, 0))
+        tk.Label(row, text="Son mesajlar", font=UI_H2, bg=UI_BG, fg=UI_TEXT).pack(side="left")
+        ui_button(row, "Geçmişi temizle", self.clear_log, "link").pack(side="right")
+        self.log_text = tk.Text(p, height=9, width=52, wrap="word", state="disabled", relief="flat", bg=UI_CARD,
+                                highlightthickness=1, highlightbackground=UI_LINE, font=UI_FONT, padx=10, pady=8,
+                                cursor="arrow")
+        self.log_text.pack(fill="both", expand=True, pady=(6, 0))
+        lt = self.log_text
+        lt.tag_configure("meta_out", justify="right", foreground=UI_MUTED, font=UI_SMALL)
+        lt.tag_configure("body_out", justify="right", foreground=UI_ACCENT_DARK, spacing3=8)
+        lt.tag_configure("meta_in", justify="left", foreground=UI_MUTED, font=UI_SMALL)
+        lt.tag_configure("body_in", justify="left", foreground=UI_TEXT, spacing3=8)
+        lt.tag_configure("empty", justify="center", foreground=UI_MUTED)
+
+    def build_look(self, p):
+        top = tk.Frame(p, bg=UI_BG)
+        top.pack(fill="x")
+        prev = tk.Frame(top, bg=UI_CARD, highlightthickness=1, highlightbackground=UI_LINE)
+        prev.pack(side="left", anchor="n")
+        self.preview = tk.Canvas(prev, width=150, height=150, bg=UI_CARD, highlightthickness=0)
+        self.preview.pack(padx=8, pady=(8, 0))
+        self.preview_name = tk.Label(prev, text="", font=UI_BOLD, bg=UI_CARD, fg=UI_TEXT)
+        self.preview_name.pack(pady=(0, 8))
+
+        right = tk.Frame(top, bg=UI_BG)
+        right.pack(side="left", fill="both", expand=True, padx=(18, 0))
+        tk.Label(right, text="Renk", font=UI_H2, bg=UI_BG, fg=UI_TEXT, anchor="w").pack(fill="x")
+        self.color_var = tk.StringVar(value=self.app.cfg["color"])
+        sw = tk.Frame(right, bg=UI_BG)
+        sw.pack(fill="x", pady=(6, 0))
+        self.swatches = {}
+        for key, (label, body, _, _) in PALETTES.items():
+            self.swatches[key] = self.swatch(sw, body, label, lambda k=key: self.pick_color(k))
+        self.custom_swatch = self.swatch(sw, "#ffffff", "Özel renk", self.custom_color, plus=True)
+        self.color_name = tk.Label(right, text="", font=UI_SMALL, bg=UI_BG, fg=UI_MUTED, anchor="w")
+        self.color_name.pack(fill="x", pady=(4, 0))
+
+        tk.Label(right, text="Adı", font=UI_H2, bg=UI_BG, fg=UI_TEXT, anchor="w").pack(fill="x", pady=(14, 0))
+        self.name_var = tk.StringVar(value=self.app.cfg["name"])
+        e = tk.Entry(right, textvariable=self.name_var, font=("Segoe UI", 11), relief="flat", width=22,
+                     highlightthickness=1, highlightbackground=UI_LINE, highlightcolor=UI_ACCENT, bg=UI_CARD)
+        e.pack(anchor="w", pady=(6, 0), ipady=3)
+        self.name_var.trace_add("write", lambda *a: self.on_name_change())
+        tk.Label(right, text=f"Mesaj baloncuklarında arkadaşının ekranında görünür (en çok {NAME_MAX} harf).",
+                 font=UI_SMALL, bg=UI_BG, fg=UI_MUTED, anchor="w", justify="left", wraplength=280).pack(fill="x")
+
+        self.section(p, "Aksesuar", "Arkadaşının ekranına gidince de takılı olur.", top=16)
+        self.hat_var = tk.StringVar(value=self.app.cfg["hat"])
+        grid = tk.Frame(p, bg=UI_BG)
+        grid.pack(fill="x", pady=(8, 0))
+        self.hat_items = {}
+        for i, (key, (label, *_)) in enumerate(HATS.items()):
+            b = tk.Label(grid, text=label, font=UI_FONT, bg=UI_CARD, fg=UI_TEXT, padx=10, pady=6, width=14,
+                         cursor="hand2", highlightthickness=1, highlightbackground=UI_LINE)
+            b.grid(row=i // 3, column=i % 3, padx=(0, 8), pady=(0, 8), sticky="w")
+            b.bind("<Button-1>", lambda e, k=key: (self.hat_var.set(k), self.on_look_change()))
+            self.hat_items[key] = b
+
+    def swatch(self, parent, fill, tip, command, plus=False):
+        c = tk.Canvas(parent, width=34, height=34, bg=UI_BG, highlightthickness=0, cursor="hand2")
+        c.pack(side="left", padx=(0, 6))
+        c.create_oval(3, 3, 31, 31, fill=fill, outline=UI_LINE, width=1, tags="dot")
+        c.create_oval(1, 1, 33, 33, outline="", width=3, tags="ring")
+        if plus:
+            c.create_text(17, 17, text="+", font=("Segoe UI", 13, "bold"), fill=UI_MUTED, tags="plus")
+        c.bind("<Button-1>", lambda e: command())
+        c.tip = tip
+        return c
+
+    def build_general(self, p):
+        self.section(p, "Davranış", top=0)
+        cfg = self.app.cfg
+        self.sounds_var = tk.BooleanVar(value=cfg["sounds"])
+        self.check(p, self.sounds_var, "Sesler", "Yutunca, fırlatınca, misafir ve mesaj gelince kısa, kısık sesler.")
+        self.links_var = tk.BooleanVar(value=cfg["open_links"])
+        self.check(p, self.links_var, "Gelen bağlantıları tarayıcıda hemen aç",
+                   "Kapalıysa bağlantı İndirilenler'e kısayol olarak kaydedilir.")
+        self.claude_var = tk.BooleanVar(value=cfg["claude_jump"])
+        self.check(p, self.claude_var, "Ekranda \"Claude\" yazısı çıkınca üstüne zıplasın",
+                   "Ekran Windows'un yazı tanımasıyla sadece bu bilgisayarda okunur, hiçbir yere gönderilmez."
+                   if CLAUDE_OCR else "Bu bilgisayarda yazı tanıma yok.", state="normal" if CLAUDE_OCR else "disabled")
+        self.bubble_var = tk.BooleanVar(value=cfg["bubble"])
+        self.check(p, self.bubble_var, "\"Yeni proje\" baloncuğu kendiliğinden çıksın",
+                   "Kapalıyken de aşağıdaki \"Yeni proje…\" ya da maskota orta tıkla açılır.")
+
+        self.section(p, "Diğer")
+        row = tk.Frame(p, bg=UI_BG)
+        row.pack(fill="x", pady=(8, 0))
+        ui_button(row, "Yeni proje…", self.new_project).pack(side="left")
+        ui_button(row, "Güncellemeleri denetle", lambda: self.app.check_updates(manual=True)).pack(side="left", padx=8)
+
+        self.files_label = None
+        if self.mascot.files:
+            c = self.card(p, pady=(14, 0))
+            names = ", ".join(os.path.basename(f) for f in self.mascot.files)
+            self.files_label = tk.Label(c, text=f"Ağzındaki dosyalar: {names}", bg=UI_CARD, fg=UI_TEXT,
+                                        font=UI_FONT, anchor="w", justify="left", wraplength=320)
+            self.files_label.pack(side="left")
+            ui_button(c, "Geri ver", self.give_back).pack(side="right")
+
+    # ---------------------------------------------------- görünüm
+    def pick_color(self, key):
+        self.color_var.set(key)
+        self.on_look_change()
+
+    def custom_color(self):
+        from tkinter import colorchooser
+        cur = palette_of(self.color_var.get())[1]
+        rgb, hexcode = colorchooser.askcolor(color=cur, parent=self.win, title="Maskotun rengi")
+        if hexcode:
+            self.color_var.set(hexcode.lower())
+            self.on_look_change()
+
+    def on_name_change(self):
+        v = self.name_var.get()
+        if len(v) > NAME_MAX:
+            self.name_var.set(v[:NAME_MAX])
+            return
+        self.update_preview()
+
+    def on_look_change(self):
+        """Seçilen renk ve aksesuar maskotta hemen görünür; İptal edilirse eski hâline döner."""
+        color, hat = self.color_var.get(), self.hat_var.get()
+        self.app.own.color, self.app.own.hat = color, hat
+        for key, c in self.swatches.items():
+            c.itemconfig("ring", outline=UI_ACCENT if key == color else "")
+        custom = color not in PALETTES
+        self.custom_swatch.itemconfig("dot", fill=color if custom else "#ffffff")
+        self.custom_swatch.itemconfig("plus", state="hidden" if custom else "normal")
+        self.custom_swatch.itemconfig("ring", outline=UI_ACCENT if custom else "")
+        self.color_name.config(text=f"Özel renk {color}" if custom else palette_of(color)[0])
+        for key, b in self.hat_items.items():
+            on = key == hat
+            b.config(bg="#fbe9e2" if on else UI_CARD, highlightbackground=UI_ACCENT if on else UI_LINE,
+                     font=UI_BOLD if on else UI_FONT)
+        self.update_preview()
+
+    def update_preview(self):
+        color, hat = self.color_var.get(), self.hat_var.get()
+        self.preview.delete("all")
+        paint_sprite(self.preview, 9, 75 - 6 * 9, 140, color, hat)
+        self.preview_name.config(text=self.name_var.get().strip() or "(adsız)")
+        self.head_canvas.delete("all")
+        paint_sprite(self.head_canvas, 3, 2, 38, color, hat)
+
+    # ---------------------------------------------------- mesaj
+    def update_count(self):
+        n = len(self.msg_text.get("1.0", "end").strip())
+        self.count_label.config(text=f"{n}/{MSG_MAX}", fg=UI_DANGER if n > MSG_MAX else UI_MUTED)
+
+    def draft(self):
+        return self.msg_text.get("1.0", "end").strip()
+
+    def set_status(self, text, kind="muted"):
+        self.msg_status.config(text=text, fg={"muted": UI_MUTED, "bad": UI_DANGER, "ok": UI_OK}[kind])
+
+    def send_msg(self):
+        text, name = self.draft(), self.to_var.get()
+        if not self.app.cfg["contacts"]:
+            self.set_status("Önce Kişiler sekmesinden bir arkadaş ekle (ve kaydet).", "bad")
+            return
+        if not self.app.contact_by_name(name):
+            self.set_status("Kime gideceğini seç.", "bad")
+            return
+        if not text:
+            self.set_status("Önce bir şey yaz.", "bad")
+            return
+        if len(text) > MSG_MAX:
+            self.set_status(f"Mesaj çok uzun ({len(text)}/{MSG_MAX}).", "bad")
+            return
+        m = self.app.own
+        if m.files and not m.away and not ask(
+                self.win, "Mesaj", f"Maskotunun ağzında {len(m.files)} dosya var; mesajla birlikte onlar da "
+                                   f"{name} kişisine gidecek. Gönderilsin mi?", "Birlikte gönder", "Vazgeç"):
+            return
+        err = self.app.send_message(name, text)
+        if err:
+            self.set_status(err, "bad")
+            return
+        self.msg_text.delete("1.0", "end")
+        self.update_count()
+        self.set_status(f"Maskotun mesajı {name} kişisine götürüyor…")
+
+    def message_bounced(self, name, text):
+        if not self.draft():                     # mesaj kaybolmasın: kutuya geri koy
+            self.msg_text.insert("1.0", text)
+            self.update_count()
+        self.set_status(f"Mesaj {name} kişisine gitmedi; yazdığın kutuda duruyor.", "bad")
+
+    def refresh_messages(self):
+        lt = self.log_text
+        lt.config(state="normal")
+        lt.delete("1.0", "end")
+        log = self.app.cfg["msg_log"]
+        if not log:
+            lt.insert("end", "\nHenüz mesaj yok.", "empty")
+        for e in log:
+            when = time.strftime("%d.%m %H:%M", time.localtime(e.get("t", 0)))
+            if e.get("dir") == "out":
+                state = {True: "✓ iletildi", False: "✗ gitmedi"}.get(e.get("ok"), "gidiyor…")
+                lt.insert("end", f"Sen → {e.get('who', '?')}  ·  {when}  ·  {state}\n", "meta_out")
+                lt.insert("end", f"{e.get('text', '')}\n", "body_out")
+                if e.get("ok") is True and self.msg_status.cget("text").startswith("Maskotun mesajı"):
+                    self.set_status(f"Mesaj {e.get('who')} kişisine iletildi ✓", "ok")
+            else:
+                lt.insert("end", f"{e.get('who', '?')}  ·  {when}\n", "meta_in")
+                lt.insert("end", f"{e.get('text', '')}\n", "body_in")
+        lt.config(state="disabled")
+        lt.see("end")
+
+    def clear_log(self):
+        n = len(self.app.cfg["msg_log"])
+        if not n:
+            return
+        if ask(self.win, "Mesaj geçmişi", f"{n} mesajlık geçmiş silinsin mi?\nBu geri alınamaz.", "Sil", "Vazgeç"):
+            self.app.cfg["msg_log"] = []
+            save_config(self.app.cfg_path, self.app.cfg)
+            self.refresh_messages()
+
+    # ---------------------------------------------------- durum
+    @classmethod
+    def state_of(cls, cfg, contacts):
+        d = {k: cfg[k] for k in cls.STATE_KEYS}
+        d["contacts"] = contacts
+        return d
+
+    @staticmethod
+    def snapshot_of(state):
+        return json.dumps(state, sort_keys=True)
+
+    def current(self):
         def val(side):
             v = self.side_vars[side][0].get()
             return None if v == self.NOBODY else v
-        return self.snapshot_of(self.contacts, val("right"), val("left"), self.color_var.get(),
-                                self.bubble_var.get(), self.claude_var.get(), self.links_var.get())
+        return {"contacts": self.contacts, "right": val("right"), "left": val("left"),
+                "color": self.color_var.get(), "hat": self.hat_var.get(),
+                "name": self.name_var.get().strip()[:NAME_MAX], "bubble": self.bubble_var.get(),
+                "claude_jump": self.claude_var.get(), "open_links": self.links_var.get(),
+                "sounds": self.sounds_var.get()}
 
-    def preview_color(self):
-        """Seçince maskot hemen o renge boyanır; İptal edilirse eski rengine döner."""
-        self.app.own.color = self.color_var.get()
+    def snapshot(self):
+        return self.snapshot_of(self.current())
 
     def refresh(self):
         cloud = self.app.cloud
         if not websocket:
             state = "internet bağlantısı yok: websocket-client kurulu değil"
         else:
-            state = "sunucuya bağlı" if cloud.connected else "sunucuya bağlanılıyor…"
-        self.cloud_label.config(text=f"({state})")
+            state = "● sunucuya bağlı" if cloud.connected else "sunucuya bağlanılıyor…"
+        self.cloud_label.config(text=state, fg=UI_OK if websocket and cloud.connected else UI_MUTED)
         sel = self.selected()
         self.listbox.delete(0, "end")
+        if not self.contacts:
+            self.listbox.insert("end", "  Henüz kimse yok — Ekle'ye bas ya da kodla eşleş.")
+            self.listbox.itemconfig(0, fg=UI_MUTED, selectbackground=UI_CARD, selectforeground=UI_MUTED)
         for c in self.contacts:
             if c.get("cloud"):
                 cid = c["cloud"]
-                where = ("çevrimiçi" + (", aynı ağda" if cloud.lan.get(cid) else "")
-                         if cloud.online.get(cid) else "çevrimdışı")
-                self.listbox.insert("end", f"{c['name']}  —  internet ({where})")
+                on = cloud.online.get(cid)
+                where = ("çevrimiçi" + (", aynı ağda" if cloud.lan.get(cid) else "")) if on else "çevrimdışı"
+                self.listbox.insert("end", f"  {'●' if on else '○'}  {c['name']}  —  internet ({where})")
                 continue
             try:
                 ver = self.app.net.peer_version.get(parse_addr(c["addr"]))
             except ValueError:
                 ver = None
             extra = f"  (sürüm {ver})" if ver else ""
-            self.listbox.insert("end", f"{c['name']}  —  {c['addr']}{extra}")
+            self.listbox.insert("end", f"  ⌂  {c['name']}  —  {c['addr']}{extra}")
         if sel is not None and sel < len(self.contacts):
             self.listbox.selection_set(sel)
         names = [self.NOBODY] + [c["name"] for c in self.contacts]
@@ -1543,10 +2116,20 @@ class Settings:
             cb["values"] = names
             if var.get() not in names:
                 var.set(self.NOBODY)
+        saved = [c["name"] for c in self.app.cfg["contacts"]]   # mesaj sadece kayıtlı kişilere
+        self.to_combo["values"] = saved
+        if self.to_var.get() not in saved:
+            cfg = self.app.cfg
+            pick = next((n for n in (self.initial_to, cfg["right"], cfg["left"]) if n in saved),
+                        saved[0] if saved else "")
+            self.to_var.set(pick)
+        if self.initial_to in saved:
+            self.to_var.set(self.initial_to)
+            self.initial_to = None
 
     def selected(self):
         sel = self.listbox.curselection()
-        return sel[0] if sel else None
+        return sel[0] if sel and self.contacts else None
 
     def copy(self, text):
         self.win.clipboard_clear()
@@ -1706,40 +2289,36 @@ class Settings:
         self.win.wait_window(d)
         return result["v"]
 
-    def _saved_parts(self):
-        return json.loads(self.saved)        # [kişiler, sağ, sol, renk]
-
     def external_add(self, c, side):
         """Pencere açıkken eşleşme oldu: kişiyi hem listeye hem 'kayıtlı' hâle ekle."""
         if any(x.get("cloud") == c["cloud"] for x in self.contacts):
             return
         c["name"] = self.app.unique_name(c["name"], self.contacts)
         self.contacts.append(c)
-        parts = self._saved_parts()
-        parts[0].append(c)
+        saved = json.loads(self.saved)
+        saved["contacts"].append(c)
         if side:
             var = self.side_vars[side][0]
             if var.get() == self.NOBODY:
                 var.set(c["name"])
-            parts[1 if side == "right" else 2] = c["name"]
-        self.saved = self.snapshot_of(*parts)
+            saved[side] = c["name"]
+        self.saved = self.snapshot_of(saved)
         self.refresh()
 
     def external_remove(self, cid):
         gone = [c["name"] for c in self.contacts if c.get("cloud") == cid]
         self.contacts = [c for c in self.contacts if c.get("cloud") != cid]
-        parts = self._saved_parts()
-        parts[0] = [c for c in parts[0] if c.get("cloud") != cid]
-        for i in (1, 2):
-            if parts[i] in gone:
-                parts[i] = None
-        self.saved = self.snapshot_of(*parts)
+        saved = json.loads(self.saved)
+        saved["contacts"] = [c for c in saved["contacts"] if c.get("cloud") != cid]
+        for side in ("left", "right"):
+            if saved[side] in gone:
+                saved[side] = None
+        self.saved = self.snapshot_of(saved)
         self.refresh()
 
     def new_project(self):
         """Ayarları (değişiklik varsa sorarak) kapatıp maskotun baloncuğunu açar."""
-        if self.snapshot() != self.saved and not ask(
-                self.win, "Ayarlar", "Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç"):
+        if not self.may_close():
             return
         self.close()
         self.app.open_bubble(auto=False)
@@ -1747,22 +2326,35 @@ class Settings:
     def give_back(self):
         forget_made(self.mascot.files)
         self.mascot.files = []
-        self.files_label.config(text="Ağzındaki dosyalar geri verildi (dosyaların yerinde duruyor).")
+        if self.files_label:
+            self.files_label.config(text="Ağzındaki dosyalar geri verildi (dosyaların yerinde duruyor).")
+
+    def may_close(self, saving=False):
+        """Kaydedilmemiş değişiklik ya da gönderilmemiş mesaj varsa sorar."""
+        if not saving and self.snapshot() != self.saved and not ask(
+                self.win, "Ayarlar", "Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç"):
+            return False
+        if self.draft() and not ask(self.win, "Mesaj", "Yazdığın mesaj gönderilmedi. Yine de kapatılsın mı?",
+                                    "Kapat", "Vazgeç"):
+            self.show("Mesaj")
+            return False
+        return True
 
     def save(self):
+        if not self.may_close(saving=True):
+            return
         cfg = self.app.cfg
+        cur = self.current()
         kept = {c.get("cloud") for c in self.contacts}
         removed = [c["cloud"] for c in cfg["contacts"] if c.get("cloud") and c["cloud"] not in kept]
-        cfg["contacts"] = self.contacts
-        for side, (var, _) in self.side_vars.items():
-            cfg[side] = None if var.get() == self.NOBODY else var.get()
-        cfg["color"] = self.color_var.get()
         bubble_was = cfg["bubble"]
-        cfg["bubble"] = self.bubble_var.get()
-        cfg["claude_jump"] = self.claude_var.get()
-        cfg["open_links"] = self.links_var.get()
-        if not cfg["claude_jump"] and self.app.own.perched:
-            self.app.unperch(self.app.own)
+        cfg["contacts"] = self.contacts
+        for k in self.STATE_KEYS:
+            cfg[k] = cur[k]
+        own = self.app.own
+        own.color, own.hat, own.mname = cfg["color"], cfg["hat"], cfg["name"]
+        if not cfg["claude_jump"] and own.perched:
+            self.app.unperch(own)
         save_config(self.app.cfg_path, cfg)
         self.app.apply_peers()
         if removed:
@@ -1772,15 +2364,15 @@ class Settings:
             self.app.bubble_setting_changed()
 
     def cancel(self):
-        if self.snapshot() != self.saved and not ask(
-                self.win, "Ayarlar", "Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç"):
-            return
-        self.close()
+        if self.may_close():
+            self.close()
 
     def close(self):
-        self.app.own.color = self.app.cfg["color"]    # kaydedilmediyse önizlemeyi geri al
+        own = self.app.own                         # kaydedilmediyse önizlemeyi geri al
+        own.color, own.hat = self.app.cfg["color"], self.app.cfg["hat"]
         self.win.destroy()
         self.app.settings = None
+
 
 
 # ---------------------------------------------------------------- uygulama
@@ -2021,6 +2613,7 @@ class App:
         env = os.environ.copy()
         env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"  # yeni exe kendi geçici klasörünü açsın
         env.pop("_MEIPASS2", None)
+        env["MASKOT_UPDATED"] = "1"                 # yeni kopya, bu kapanana kadar beklesin
         subprocess.Popen([exe] + sys.argv[1:], env=env, close_fds=True)
         self.root.destroy()
 
@@ -2173,11 +2766,18 @@ class App:
                 return side
         return "right"
 
-    def open_settings(self, mascot):
+    def open_settings(self, mascot, tab=None, to=None):
         if self.settings:
-            self.settings.win.lift()
+            s = self.settings
+            s.win.deiconify()
+            s.win.lift()
+            s.win.focus_force()
+            if tab:
+                s.show(tab)
+            if to and to in s.to_combo["values"]:
+                s.to_var.set(to)
             return
-        self.settings = Settings(self, mascot)
+        self.settings = Settings(self, mascot, tab, to)
 
     def quit(self):
         parent = self.settings.win if self.settings else self.root
@@ -2195,9 +2795,14 @@ class App:
             c.configure(bg=color)
         for m in list(self.mascots):
             m.update()
+            if m.say_bubble:
+                m.say_bubble.place()
             if m.deliver_pending and not m.away and m.on_ground() and not m.dragging:
                 m.deliver_pending = False
                 self.start_delivery(m)
+            elif (m.say_text and not m.say_bubble and not m.away and m.on_ground() and not m.dragging
+                  and not m.busy and not m.deliver_pending):
+                self.start_say(m)
             elif self.idle_guest(m):
                 self.fly_home(m)                 # misafirle kimse ilgilenmedi: evine uçar
         if self.bubble:
@@ -2269,6 +2874,7 @@ class App:
                 o.perched, o.perched_at = b, time.time()
                 o.vy = 0
                 self.toast(o, "Claude! ♥", 1500)
+        self.sound("zipla")
         o.hop_to(tx, ty, landed)
 
     def unperch(self, m):
@@ -2351,6 +2957,7 @@ class App:
         """Misafir maskot IDLE_RETURN saniyedir kendi hâlinde mi (dokunan, dosya bırakan yok)?"""
         return (not m.is_own and m.home and not m.away and not m.busy and not m.dragging
                 and not m.deliver_pending and not m.rocket and m.exiting_side is None
+                and not m.say_text and not m.say_bubble
                 and m.target_x is None and m.on_ground()
                 and time.time() - m.last_touch > IDLE_RETURN)
 
@@ -2370,6 +2977,10 @@ class App:
                     self.on_cloud_event(msg["ev"])
                 elif t == "_cloud_mascot":
                     self.on_cloud_mascot(msg["ev"], msg["paths"], msg["tmp"])
+                elif t == "_show":                # "zaten açık": ayarları öne getir
+                    if not self.own.away:
+                        self.toast(self.own, "Buradayım! Zaten açığım :)", 3000)
+                    self.open_settings(self.own)
                 elif t == "_error":
                     messagebox.showerror("Ağ hatası", msg["text"], parent=self.root)
                 # güncelleme pencereleri döngünün dışında açılsın (açıkken maskotlar donmasın)
@@ -2385,7 +2996,7 @@ class App:
                 print("mesaj işlenemedi:", e, file=sys.stderr)
 
     # ---------------------------------------------------- gönderme / alma
-    def _launch(self, m, addr, side, y_ratio, vx, vy, returning):
+    def _launch(self, m, addr, side, y_ratio, vx, vy, returning, extra=None):
         m.hide()
         token = uuid.uuid4().hex
         self.pending[token] = (m, side, y_ratio, vx, vy, returning)
@@ -2393,7 +3004,9 @@ class App:
         msg = {"type": "mascot", "owner": m.owner, "port": self.port,
                "y": y_ratio, "vx": vx, "vy": vy,
                "v": PROTOCOL_VERSION, "app": APP_VERSION, "color": m.color,
+               "hat": m.hat, "mname": m.mname,      # 0.8: aksesuar ve ad (karşıda da görünür)
                "cloud": self.cfg["id"]}           # internet kişisiysem dönüş adresim
+        msg.update(extra or {})
         if isinstance(addr, str):                # internetten eşleşmiş kişi (kimliği)
             self.cloud.send(addr, msg, list(m.files), token)
         else:
@@ -2406,6 +3019,7 @@ class App:
 
     def send_away(self, m, side):
         """Maskot fırlatılıp kenardan çıktı."""
+        self.sound("firlat")
         target = self.peer_cloud[side] or self.net.peers[side]
         self._launch(m, target, side, self.y_ratio(m), abs(m.vx), m.vy, False)
 
@@ -2419,9 +3033,15 @@ class App:
         if ok:
             forget_made(m.files)                 # bizim yaptığımız zip/.txt/.url kopyaları
             m.files = []
+            if m.say_to:                         # mesaj teslim edildi
+                self.set_message_ok(m.say_to["mid"], True)
+                m.say_to = None
             if m.is_own:
                 return                      # benim maskotum gezmeye gitti, dönünce geri gelir
             m.destroy()                     # misafir gitti
+            return
+        if m.say_to:
+            self.message_failed(m, "ulaşamadım")
             return
         # ulaşılamadı ya da karşı taraf kabul etmedi: geri sek
         m.arrive(side, y, vx, vy)
@@ -2438,13 +3058,28 @@ class App:
                 return default
         side = self.side_of(msg.get("_sender"))
         owner = msg.get("owner") or uuid.uuid4().hex   # çok eski sürüm göndermeyebilir
-        if owner == self.cfg["id"] and self.own.away:
+        if owner == self.cfg["id"] and not self.own.away:
+            # maskotum dışarıdayken program yeniden açılmış: dönen, kendisinin ikizi olmasın
+            self.own.files = list(self.own.files) + msg.get("_paths", [])
+            if msg.get("_paths"):
+                self.own.deliver_pending = True
+            self.sound("geldi")
+            return
+        if owner == self.cfg["id"]:
             m = self.own                         # benim maskotum eve döndü (kendi rengiyle)
         else:
             m = Mascot(self, owner, is_own=False)
             color = msg.get("color")             # 0.2 renk göndermez → orijinal
-            m.color = color if color in PALETTES else DEFAULT_COLOR
+            m.color = color if valid_color(color) else DEFAULT_COLOR
+            m.hat = msg.get("hat") if msg.get("hat") in HATS else DEFAULT_HAT
+            m.mname = str(msg.get("mname") or "").strip()[:NAME_MAX]
+            say = msg.get("say")
+            if isinstance(say, str) and say.strip():
+                m.say_text = say.strip()[:MSG_MAX]
+                m.say_from = msg.get("_sender") or "?"
+                self.log_message("in", m.say_from, m.say_text, True)
             self.mascots.append(m)
+        self.sound("geldi")
         if msg.get("_home"):                     # internetten geldi
             m.home = msg["_home"]
         elif self.contact_by_cloud(msg.get("cloud")):
@@ -2516,10 +3151,118 @@ class App:
         self.root.after(400, up)
 
     def after_delivery(self, carrier):
-        if carrier.is_own:
+        if carrier.is_own or carrier.say_text:   # mesajı da varsa önce onu söyler (tick başlatır)
             carrier.busy = False
             return
         self.fly_home(carrier)
+
+    # ---------------------------------------------------- mesajlar
+    def sound(self, name):
+        if self.cfg.get("sounds") and not self.fs_hidden:
+            play_sound(name)
+
+    def log_message(self, direction, who, text, ok=None):
+        log = self.cfg["msg_log"]
+        e = {"id": uuid.uuid4().hex[:12], "dir": direction, "who": who, "text": text,
+             "t": int(time.time()), "ok": ok}
+        log.append(e)
+        del log[:-MSG_LOG_MAX]
+        save_config(self.cfg_path, self.cfg)
+        if self.settings:
+            self.settings.refresh_messages()
+        return e["id"]
+
+    def set_message_ok(self, mid, ok):
+        for e in self.cfg["msg_log"]:
+            if e.get("id") == mid:
+                e["ok"] = ok
+        save_config(self.cfg_path, self.cfg)
+        if self.settings:
+            self.settings.refresh_messages()
+
+    def contact_online(self, c):
+        """True/False; aynı ağdaki ama hiçbir tarafa atanmamış kişide bilinmez (None: dener)."""
+        if c.get("cloud"):
+            return bool(self.cloud.online.get(c["cloud"]))
+        for side in ("left", "right"):
+            if self.cfg[side] == c["name"]:
+                return self.net.online[side]
+        return None
+
+    def send_message(self, name, text):
+        """Mesaj sekmesinden: maskot zarfı alır, roketle arkadaşına uçar, orada söyler, döner.
+        Olmazsa hata metni döner."""
+        c = self.contact_by_name(name)
+        m = self.own
+        if not c:
+            return "Bu kişi kayıtlı değil (önce Kaydet'e bas)"
+        if m.away:
+            return "Maskotun şu an başka yerde; dönünce tekrar dene"
+        if m.perched:
+            self.unperch(m)
+        if m.busy or m.scripted or m.rocket or m.dragging or self.project or m.say_to:
+            return "Maskot şu an meşgul, birazdan tekrar dene"
+        try:
+            addr = c["cloud"] if c.get("cloud") else parse_addr(c["addr"])
+        except (ValueError, KeyError):
+            return "Kişinin adresi geçersiz"
+        side = self.side_of(name)
+        mid = self.log_message("out", name, text)
+        m.say_to = {"addr": addr, "side": side, "name": name, "text": text, "mid": mid}
+        m.walk_dir, m.target_x, m.on_arrive = 0, None, None
+        self.rocket_off(m, side)
+        return None
+
+    def rocket_off(self, m, side):
+        """Zıplar, rokete biner, o tarafa doğru uçar (ekrandan çıkınca message_out)."""
+        m.busy = True
+        m.vy = -9
+
+        def board():
+            m.rocket = 1 if side == "right" else -1
+            m.vx = m.vy = 0
+            m.y -= ROCKET_H
+            m.blink_until = time.time() + 0.3
+            self.root.after(500, ignite)
+
+        def ignite():
+            m.rocket_lit = True
+            m.vy = -2
+            self.sound("firlat")
+        self.root.after(700, board)
+
+    def message_out(self, m):
+        st = m.say_to
+        c = self.contact_by_name(st["name"])
+        if not c or self.contact_online(c) is False:      # çevrimdışı: gidemez, geri seker
+            m.hide()
+            self.root.after(900, lambda: self.message_failed(m, "çevrimdışı"))
+            return
+        self._launch(m, st["addr"], st["side"], 0.3, 12, 0, False, extra={"say": st["text"]})
+
+    def message_failed(self, m, why):
+        st, m.say_to = m.say_to, None
+        m.arrive(st["side"], 0.3, 10, -4)               # geri sekip döner
+        self.set_message_ok(st["mid"], False)
+        self.toast(m, f"{st['name']} {why}, mesaj gitmedi", 4000)
+        if self.settings:
+            self.settings.message_bounced(st["name"], st["text"])
+
+    def start_say(self, m):
+        """Misafir yere indi: mesajı baloncukla söyler, sonra evine uçar."""
+        m.busy = True
+        m.vy = -6
+        self.sound("mesaj")
+        ms = int(min(30, 7 + len(m.say_text) / 14) * 1000)
+
+        def done():
+            m.say_text = None
+            m.say_bubble = None
+            m.busy = False
+            m.last_touch = time.time()
+            if not m.is_own and not m.away:
+                self.fly_home(m)
+        m.say_bubble = SayBubble(self, m, m.say_from, m.say_text, ms, done)
 
     def fly_home(self, carrier):
         """Misafir el sallar gibi zıplar, yere inince rokete biner, geldiği tarafa doğru uçar."""
@@ -2689,6 +3432,70 @@ class App:
         y = max(t, int(bottom - th - 6))
         w.geometry(f"+{x}+{y}")
         self.root.after(ms, w.destroy)
+
+
+# ---------------------------------------------------------------- mesaj baloncuğu
+class SayBubble:
+    """Misafir maskotun başının üstünde, getirdiği mesajı gösteren konuşma baloncuğu.
+    Tıklayınca kapanır; "cevap yaz" ayarların Mesaj sekmesini o kişiye açar."""
+    W, PADX, TAIL = 250, 12, 12
+
+    def __init__(self, app, m, sender, text, ms, on_done):
+        self.app, self.m, self.on_done, self.closed = app, m, on_done, False
+        w = self.win = tk.Toplevel(app.root)
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        w.attributes("-transparentcolor", TRANSPARENT)
+        c = self.canvas = tk.Canvas(w, width=self.W, height=400, bg=TRANSPARENT, highlightthickness=0)
+        c.pack()
+        x, y = self.PADX, 10
+        who = sender + (f"  ·  {m.mname}" if m.mname else "")
+        t1 = c.create_text(x, y, text=who, anchor="nw", font=("Segoe UI", 9, "bold"), fill="#a0522d")
+        y = c.bbox(t1)[3] + 4
+        t2 = c.create_text(x, y, text=text, anchor="nw", width=self.W - 2 * self.PADX,
+                           font=("Segoe UI", 11), fill="#1f1f1f")
+        y = c.bbox(t2)[3] + 6
+        reply = c.create_text(x, y, text="↩ cevap yaz", anchor="nw", font=("Segoe UI", 9, "underline"),
+                              fill="#3d7fd9", activefill="#1f4f99")
+        c.create_text(self.W - self.PADX, y, text="kapat ✕", anchor="ne", font=("Segoe UI", 9), fill="#888")
+        body_b = c.bbox(reply)[3] + 8
+        self.H = body_b + self.TAIL + 2
+        c.config(height=self.H)
+        r, x0, y0, x1, y1 = 14, 2, 2, self.W - 2, body_b
+        pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1,
+               self.W / 2 + 10, y1, self.W / 2, y1 + self.TAIL, self.W / 2 - 10, y1,
+               x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+        bg = c.create_polygon(pts, smooth=True, fill="#fffdf8", outline="#2b2b2b", width=2)
+        c.tag_lower(bg)
+        c.tag_bind(reply, "<Button-1>", lambda e: self.reply(sender))
+        c.bind("<Button-1>", lambda e: None if c.find_withtag("current") == (reply,) else self.close())
+        c.configure(cursor="hand2")
+        self.place()
+        app.root.after(ms, self.close)
+
+    def place(self):
+        if self.closed:
+            return
+        m = self.m
+        if m.away or self.app.fs_hidden:
+            self.win.withdraw()
+            return
+        self.win.deiconify()
+        l, t, r, _ = self.app.area_of(m.x + SPRITE_W / 2, m.y)
+        x = max(l, min(r - self.W, int(m.x + SPRITE_W / 2 - self.W / 2)))
+        y = max(t, int(m.y - CANOPY_H + 10 - self.H))
+        self.win.geometry(f"{self.W}x{self.H}+{x}+{y}")
+
+    def reply(self, sender):
+        self.app.open_settings(self.app.own, tab="Mesaj", to=sender)
+        self.close()
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.win.destroy()
+        self.on_done()
 
 
 # ---------------------------------------------------------------- yeni proje
@@ -3125,6 +3932,30 @@ class ProjectRun:
 
 
 # ---------------------------------------------------------------- başlat
+_INSTANCE_LOCK = []
+
+
+def single_instance(cfg_path):
+    """Aynı ayar dosyasıyla tek kopya çalışsın (--config ile ayrı kopyalar serbest).
+    Güncellemeden sonra açılan yeni kopya, eskisi kapanana kadar biraz bekler."""
+    import hashlib
+    key = "Local\\AgMaskotu_" + hashlib.md5(os.path.normcase(os.path.abspath(cfg_path)).encode()).hexdigest()
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = ctypes.c_void_p
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    deadline = time.time() + (20 if os.environ.pop("MASKOT_UPDATED", None) else 0)
+    while True:
+        h = k32.CreateMutexW(None, False, key)
+        if h and ctypes.get_last_error() != 183:          # 183: zaten var
+            _INSTANCE_LOCK.append(h)                      # program kapanınca kendiliğinden bırakılır
+            return True
+        if h:
+            k32.CloseHandle(h)
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.5)
+
+
 def main():
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -3142,6 +3973,18 @@ def main():
         cfg_path = default_config_path()
     if args.port and not os.path.exists(cfg_path):
         save_config(cfg_path, {"port": args.port})
+
+    if not single_instance(cfg_path):            # zaten açık: onu öne getir, bu kopya kapansın
+        try:
+            port = load_config(cfg_path)["port"]
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
+                s.sendall(b'{"type": "show"}\n')
+        except (OSError, ValueError):
+            r = tk.Tk()
+            r.withdraw()
+            messagebox.showinfo("Ağ Maskotu", "Maskot zaten açık.", parent=r)
+            r.destroy()
+        return
 
     root = TkinterDnD.Tk() if TkinterDnD else tk.Tk()
     root.withdraw()

@@ -81,16 +81,36 @@ Kenar şeridi arkadaş çevrimiçiyse yeşildir. Silince eşleşme iki taraftan 
 
 Eski yol da duruyor: aynı ağdaysanız IP adresiyle kişi eklemek yine çalışır.
 
-## Ayarlar (sağ tık)
+## Mesaj gönderme
+Ayarlarda **Mesaj** bölümünde kişiyi seç, mesajını yaz (en çok 500 harf), **Gönder ➤**'e bas (PC'de Ctrl+Enter da olur).
+Maskotun başında bir zarfla zıplar, roketle o tarafa uçar, arkadaşının ekranında yere inip mesajı bir
+konuşma baloncuğunda söyler, sonra evine döner. Baloncuktaki **↩ cevap yaz** cevap ekranını o kişiyle açar.
+Arkadaşın çevrimdışıysa ya da ulaşılamazsa maskot **geri seker**; mesajın kaybolmaz, yazdığın kutuya geri konur.
+**Son mesajlar** listesinde gidenler (✓ iletildi / ✗ gitmedi) ve gelenler görünür; **Geçmişi temizle** onay ister.
+Ağzında dosya varken mesaj gönderirsen önce sorar: dosyalar da mesajla birlikte gider.
+
+## Görünüm: renk, aksesuar, ad, ses
+- **Renk**: hazır renkler ya da **+** ile istediğin renk (gözler koyu renklerde açık olur).
+- **Aksesuar**: silindir şapka, kep, taç, parti şapkası, fiyonk, güneş gözlüğü.
+- **Ad**: maskotunun adı (en çok 20 harf), mesaj baloncuğunda görünür.
+- Renk, aksesuar ve ad arkadaşının ekranında da görünür (eski sürümler görmezden gelir).
+- **Sesler**: yutma, fırlatma, gelme, mesaj ve zıplamada kısa, kısık 8-bit sesler (ayardan kapatılır).
+- Hareketler: yere inince basıklaşır, zıplarken uzar, sert inişte toz kalkar, dururken nefes alır, etrafına bakınır.
+
+## Ayarlar (sağ tık / çift dokun)
+PC'de sekmeli pencere (**Kişiler, Mesaj, Görünüm, Genel**), telefonda kartlar halinde tek ekran:
 - Benim adresim (Kopyala düğmesiyle arkadaşına gönder; aynı ağ için)
 - **Kod oluştur / Kod gir**: internetten eşleşme
-- **"Yeni proje" baloncuğu kendiliğinden çıksın** (varsayılan kapalı)
-- **"Claude" yazısına zıplasın** (varsayılan açık)
-- **Gelen bağlantıları tarayıcıda hemen aç** (varsayılan açık)
-- Kişiler: ekle / düzenle / sil
-- **Sola atınca** ve **Sağa atınca**: kime gideceği
+- Kişiler: ekle / düzenle / sil; **Sola atınca** ve **Sağa atınca**: kime gideceği
+- Mesaj gönderme ve son mesajlar
+- Renk, aksesuar, ad (önizlemeyle; İptal edersen eski haline döner)
+- **Sesler**, **Gelen bağlantıları tarayıcıda hemen aç** (varsayılan açık)
+- PC: **"Claude" yazısına zıplasın** (açık), **"Yeni proje" baloncuğu kendiliğinden çıksın** (kapalı)
 - Maskotun ağzındaki dosyaları geri verme (dosyalar yerinde kalır, sadece gönderilmez)
 - **Maskotu kapat**
+
+Kaydedilmemiş değişiklik ya da gönderilmemiş mesaj varken kapatırsan önce sorar.
+Program zaten açıkken bir daha açılırsa ikinci kopya başlamaz, açık olan öne gelip ayarları gösterir.
 
 **Güvenlik:** sadece kişilerinde ekli adreslerden maskot ve dosya kabul edilir. Arkadaşın da seni
 eklemeli; eklemezse maskotun "beni almadı" deyip geri seker.
