@@ -87,12 +87,30 @@ class MascotService : Service() {
         AppState.service = this
         running = true
         Choreographer.getInstance().postFrameCallback(frame)
+        main.postDelayed(updateCheck, 5000)
+    }
+
+    /** GitHub'da yeni sürüm var mı: açılışta ve 6 saatte bir. Varsa bildirim çıkar. */
+    private val updateCheck = object : Runnable {
+        override fun run() {
+            if (!running) return
+            Updater.check(this@MascotService) { info, _ -> if (info != null && running) Updater.notify(this@MascotService, info) }
+            main.postDelayed(this, 6 * 3600 * 1000L)
+        }
+    }
+
+    /** Güncelleme kurulurken servis yeniden başlar: maskot evde, sahne yokken kurulmalı. */
+    fun updateBlocker(): String? = when {
+        own.away -> "Maskotun şu an arkadaşında; dönünce tekrar dene"
+        mascots.any { it.busy || it.deliverPending } -> "Maskot şu an meşgul, birazdan tekrar dene"
+        else -> null
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
 
     override fun onDestroy() {
         running = false
+        main.removeCallbacks(updateCheck)
         if (AppState.service === this) AppState.service = null
         if (::net.isInitialized) net.stop()
         mascots.toList().forEach { it.detach(); FileUtil.deleteAll(it.files + it.held) }
@@ -214,6 +232,8 @@ class MascotService : Service() {
             if (m.deliverPending && !m.away && m.onGround() && !m.dragging) {
                 m.deliverPending = false
                 startDelivery(m)
+            } else if (m.idleGuest()) {
+                flyHome(m)                                   // misafirle kimse ilgilenmedi: evine uçar
             }
         }
     }
@@ -287,6 +307,7 @@ class MascotService : Service() {
                 if (!m.isOwn) { m.detach(); mascots.remove(m) }   // misafir gitti
             } else {
                 m.arrive(side, yr, vx, vy)           // ulaşılamadı: geri sek, dosyalar ağzında kalır
+                if (returning) m.lastTouch = now() + RETRY_HOME_AFTER_MS   // sonra tekrar dener
                 toast(if (returning) "Evime dönemedim, burada bekliyorum"
                       else "Karşı taraf beni almadı (kişilerinde ekli mi?)")
             }
@@ -363,6 +384,12 @@ class MascotService : Service() {
 
     private fun afterDelivery(c: Mascot) {
         if (c.isOwn) { c.busy = false; return }
+        flyHome(c)
+    }
+
+    /** Misafir el sallar gibi zıplar, yere inince rokete biner, geldiği tarafa doğru uçar. */
+    private fun flyHome(c: Mascot) {
+        c.busy = true
         c.vy = -9 * k                                         // el sallar gibi zıplar
         main.postDelayed({                                    // yere inince rokete biner
             c.exitingSide = c.cameFrom

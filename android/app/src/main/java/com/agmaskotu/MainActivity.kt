@@ -71,6 +71,7 @@ class MainActivity : Activity() {
             }
         }
         if (intent?.getBooleanExtra("ask_exit", false) == true) exitFlow()
+        else if (intent?.getBooleanExtra("check_update", false) == true) checkUpdate(manual = true)
     }
 
     @Deprecated("Android 12 ve öncesi için")
@@ -80,6 +81,53 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra("ask_exit", false)) exitFlow()
+        else if (intent.getBooleanExtra("check_update", false)) checkUpdate(manual = true)
+    }
+
+    // ---------------------------------------------------- güncelleme
+    private fun checkUpdate(manual: Boolean) {
+        Updater.cancelNotification(this)
+        if (manual) Toast.makeText(this, "Güncellemeler denetleniyor…", Toast.LENGTH_SHORT).show()
+        Updater.check(this) { info, err ->
+            if (isFinishing || isDestroyed) return@check
+            when {
+                err != null -> if (manual) Toast.makeText(this, "GitHub'a ulaşılamadı: $err", Toast.LENGTH_LONG).show()
+                info == null -> if (manual) Toast.makeText(this, "En güncel sürümü kullanıyorsun (${Ver.APP})", Toast.LENGTH_SHORT).show()
+                !manual && info.version in Updater.declined -> {}
+                else -> askUpdate(info)
+            }
+        }
+    }
+
+    /** Kurmadan önce özet göster, onay al. */
+    private fun askUpdate(info: Updater.Info) {
+        val notes = info.notes.take(700) + if (info.notes.length > 700) "…" else ""
+        AlertDialog.Builder(this)
+            .setTitle("Yeni sürüm: ${info.version}")
+            .setMessage("Şu an ${Ver.APP} kullanıyorsun.\n\n" + (if (notes.isNotEmpty()) "$notes\n\n" else "") +
+                "Güncellersen ${humanSize(info.size)} indirilir, uygulama yenisiyle değiştirilir ve maskot " +
+                "yeniden başlar. Kişilerin, IP'ler ve renk korunur.")
+            .setPositiveButton("Güncelle") { _, _ -> startUpdate(info) }
+            .setNegativeButton("Sonra") { _, _ -> Updater.declined.add(info.version) }
+            .show()
+    }
+
+    private fun startUpdate(info: Updater.Info) {
+        AppState.service?.takeIf { it.isNetReady() }?.updateBlocker()?.let {
+            Toast.makeText(this, it, Toast.LENGTH_LONG).show(); return
+        }
+        if (!Updater.canInstall(this)) {
+            AlertDialog.Builder(this)
+                .setMessage("Güncellemeyi kurabilmek için Ağ Maskotu'na \"Bilinmeyen uygulamaları yükle\" izni " +
+                    "vermelisin. İzni verip geri dönünce \"Güncellemeleri denetle\"ye tekrar dokun.")
+                .setPositiveButton("İzin ver") { _, _ -> startActivity(Updater.installPermissionIntent(this)) }
+                .setNegativeButton("Vazgeç", null)
+                .show()
+            return
+        }
+        Updater.downloadAndInstall(this, info) { err ->
+            Toast.makeText(this, "Güncellenemedi: $err", Toast.LENGTH_LONG).show()
+        }
     }
 
     override fun onResume() {
@@ -142,6 +190,7 @@ class MainActivity : Activity() {
         }
         col.addView(tv("Ağ Maskotu", 22f, true))
         col.addView(tv("sürüm ${Ver.APP} · çift dokun: ayarlar · Paylaş > \"Maskota yedir\": dosya ver", 12f))
+        col.addView(btn("Güncellemeleri denetle") { checkUpdate(manual = true) })
 
         permBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(permBox)

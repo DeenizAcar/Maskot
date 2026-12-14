@@ -20,6 +20,18 @@ Görev çubuğunda gezen küçük bir yaratık. Dosyayı yutar, arkadaşının e
 
 Onun maskotu ekranda değilse (o da bir yere gitmişse) senin maskotun dosyayı klasöre kendisi koyar.
 
+Dosyasız giden (ya da teslimatı biten) maskot karşı ekranda **10 saniye** kimse ona dokunmazsa
+(sürükleme, tıklama, dosya bırakma) rokete binip evine uçar. Eve ulaşamazsa 20 saniye sonra tekrar dener.
+
+## Otomatik güncelleme
+Program açılışta ve 6 saatte bir GitHub'daki [son sürüme](https://github.com/DeenizAcar/Maskot/releases/latest)
+bakar. Daha yeni bir sürüm varsa notlarını gösterip sorar; "Güncelle" denirse:
+- **PC**: `Maskot.exe` indirilir, eskisi `Maskot.exe.old` yapılıp yenisi yerine konur, program yeniden başlar.
+- **Android**: `.apk` indirilir, Android'in yükleyicisi açılır (aynı imza → ayarlar silinmez), sonra maskot kendiliğinden açılır.
+
+Maskot arkadaşındayken ya da teslimat sürerken güncelleme beklenir. Yeni sürüm yayınlamak için:
+GitHub'da `v0.6` gibi bir etiketle Release açıp `Maskot.exe` ve `AgMaskotu-x.y.apk` eklemek yeterli.
+
 ## Ayarlar (sağ tık)
 - Benim adresim (Kopyala düğmesiyle arkadaşına gönder)
 - Kişiler: ekle / düzenle / sil

@@ -64,6 +64,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     var deliverPending = false
     var rocket = 0                                    // roket yönü: 0 yok, 1 sağa, -1 sola (eve dönüş)
     var rocketLit = false                             // motor ateşlendi mi
+    var lastTouch = now()                             // misafir: son ilgilenilme (10 sn boşta kalırsa eve uçar)
 
     val view = MascotView(s, this)
     private val lp = s.overlayParams(s.winW, s.spriteH, touchable = true)
@@ -105,6 +106,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         walkDir = 0; chute = false; busy = false
         targetX = null; onArrive = null; exitingSide = null
         rocket = 0; rocketLit = false
+        lastTouch = now()
         attach()
         render()
     }
@@ -125,6 +127,11 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     fun headPos() = (x + s.spriteW / 2f) to (y - 4f * s.S)
     fun onGround() = y >= s.B - s.spriteH - 0.5f && abs(vy) < s.k && !chute
 
+    /** Misafir IDLE_RETURN_MS boyunca kendi hâlinde mi (dokunan yok, sahne yok)? */
+    fun idleGuest() = !isOwn && home != null && !away && !busy && !dragging && !deliverPending &&
+        rocket == 0 && exitingSide == null && targetX == null && onGround() &&
+        now() - lastTouch > IDLE_RETURN_MS
+
     fun walkTo(tx: Float, then: (() -> Unit)? = null) {
         targetX = if (exitingSide == null) tx.coerceIn(s.L.toFloat(), (s.R - s.spriteW).toFloat()) else tx
         onArrive = then
@@ -135,6 +142,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (busy) return true
+                lastTouch = now()
                 dragging = true; walkDir = 0; chute = false
                 offX = e.rawX - x; offY = e.rawY - y
                 downX = e.rawX; downY = e.rawY

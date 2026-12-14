@@ -34,6 +34,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import urllib.request
 import uuid
 from tkinter import messagebox, ttk
 
@@ -50,8 +51,13 @@ except ImportError:                       # sürükle-bırak olmadan da çalış
 #  3. Bilinmeyen alanlar ve bilinmeyen mesaj türleri sessizce yok sayılır, program çökmez.
 #  4. Ping'e "pong" + sürüm döneriz; cevap gelmezse karşı taraf 0.2 ya da öncesidir.
 #  5. Ayar dosyasına da yalnızca yeni alan eklenir; eksik alan varsayılanla doldurulur.
-APP_VERSION = "0.4"
-PROTOCOL_VERSION = 3          # 1: ilk deneme, 2: dosya + ok yanıtı, 3: renk + sürüm + pong (0.4: aynı protokol)
+APP_VERSION = "0.5"
+PROTOCOL_VERSION = 3          # 1: ilk deneme, 2: dosya + ok yanıtı, 3: renk + sürüm + pong (0.4, 0.5: aynı protokol)
+
+# Otomatik güncelleme: GitHub'daki son sürüm (Releases) denetlenir; "Maskot.exe" eki indirilir.
+UPDATE_REPO = "DeenizAcar/Maskot"
+UPDATE_ASSET = "maskot.exe"
+UPDATE_EVERY_MS = 6 * 3600 * 1000
 
 # ---------------------------------------------------------------- ayarlar
 APP_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
@@ -120,6 +126,9 @@ ROCKET_H = (ROCKET_ROW + len(ROCKET) - len(SPRITE_BODY) - 2) * SCALE   # gövden
 ROCKET_PUSH = 0.55        # roketin ivmesi (kare başına)
 WIN_H = CANOPY_H + SPRITE_H + ROCKET_H
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff"}
+
+IDLE_RETURN = 10          # misafir maskota bu kadar saniye kimse dokunmazsa roketle evine döner
+RETRY_HOME_AFTER = 20     # eve ulaşamadıysa tekrar denemeden önce ek bekleme (sn)
 
 CHUTE_MIN_HEIGHT = 120
 CHUTE_FALL_SPEED = 2.2
@@ -301,6 +310,38 @@ def ask(parent, title, text, yes, no):
     return result["v"]
 
 
+def version_tuple(text):
+    """"v0.10" → (0, 10): sürümleri sayı olarak karşılaştırmak için."""
+    parts = []
+    for p in str(text).strip().lstrip("vV").split("."):
+        digits = "".join(ch for ch in p if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
+
+
+def fetch_latest_release():
+    """GitHub'daki son sürümün bilgisi: {"version", "notes", "url", "size"} (exe eki yoksa url None)."""
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest",
+        headers={"User-Agent": "AgMaskotu-Updater", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        data = json.load(r)
+    asset = next((a for a in data.get("assets", [])
+                  if str(a.get("name", "")).lower() == UPDATE_ASSET), None)
+    return {"version": str(data.get("tag_name", "")).lstrip("vV"),
+            "notes": (data.get("body") or "").strip(),
+            "url": asset.get("browser_download_url") if asset else None,
+            "size": int(asset.get("size", 0)) if asset else 0}
+
+
+def download(url, dest, expected_size):
+    req = urllib.request.Request(url, headers={"User-Agent": "AgMaskotu-Updater"})
+    with urllib.request.urlopen(req, timeout=30) as r, open(dest, "wb") as out:
+        shutil.copyfileobj(r, out, 65536)
+    if expected_size and os.path.getsize(dest) != expected_size:
+        raise OSError("indirilen dosya eksik")
+
+
 def sprite_window(root, rows, colors, scale):
     """Şeffaf, kenarlıksız, hep üstte küçük bir piksel resim penceresi."""
     w = tk.Toplevel(root)
@@ -335,11 +376,15 @@ class Network:
     # --- alma
     def _serve(self):
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            srv.bind(("0.0.0.0", self.port))
-        except OSError as e:
-            self.inbox.put({"type": "_error", "text": f"Port {self.port} açılamadı: {e}"})
-            return
+        for attempt in range(15):   # güncellemeden sonra eski kopya portu bırakana dek bekle
+            try:
+                srv.bind(("0.0.0.0", self.port))
+                break
+            except OSError as e:
+                if attempt == 14:
+                    self.inbox.put({"type": "_error", "text": f"Port {self.port} açılamadı: {e}"})
+                    return
+                time.sleep(1)
         srv.listen()
         while True:
             conn, addr = srv.accept()
@@ -478,6 +523,7 @@ class Mascot:
         self.deliver_pending = False  # yere inince dosyayı teslim etmeye başla
         self.rocket = 0               # roket yönü: 0 yok, 1 sağa, -1 sola (eve dönüş)
         self.rocket_lit = False       # motor ateşlendi mi
+        self.last_touch = time.time() # misafir: son ilgilenilme anı (10 sn boşta kalırsa eve uçar)
 
     # ---------------------------------------------------- yaşam döngüsü
     def hide(self):
@@ -505,6 +551,7 @@ class Mascot:
         self.busy = False
         self.target_x = self.on_arrive = self.exiting_side = None
         self.rocket, self.rocket_lit = 0, False
+        self.last_touch = time.time()
         self.win.deiconify()
 
     def mouth_pos(self):
@@ -598,6 +645,7 @@ class Mascot:
     def on_press(self, e):
         if self.busy:
             return
+        self.last_touch = time.time()
         self.dragging = True
         self.walk_dir = 0
         self.chute = False
@@ -635,6 +683,7 @@ class Mascot:
 
     # ---------------------------------------------------- dosya sürükle-bırak
     def on_drop_enter(self, e):
+        self.last_touch = time.time()
         if not self.busy:
             self.mouth_open = True                    # dosya üstüne gelince ağzını açar
         return e.action
@@ -644,6 +693,7 @@ class Mascot:
         return e.action
 
     def on_drop(self, e):
+        self.last_touch = time.time()
         if self.busy:
             return e.action
         paths = [p for p in self.app.root.tk.splitlist(e.data) if os.path.isfile(p)]
@@ -842,7 +892,9 @@ class Settings:
         bottom = tk.Frame(body)
         bottom.pack(fill="x", pady=(16, 0))
         tk.Button(bottom, text="Maskotu kapat", fg="#b00020", command=self.app.quit).pack(side="left")
-        tk.Label(bottom, text=f"sürüm {APP_VERSION}", fg="#888").pack(side="left", padx=10)
+        tk.Label(bottom, text=f"sürüm {APP_VERSION}", fg="#888").pack(side="left", padx=(10, 2))
+        tk.Button(bottom, text="Güncellemeleri denetle",
+                  command=lambda: self.app.check_updates(manual=True)).pack(side="left")
         tk.Button(bottom, text="Kaydet", width=10, command=self.save).pack(side="right")
         tk.Button(bottom, text="İptal", width=10, command=self.cancel).pack(side="right", padx=6)
 
@@ -1038,7 +1090,127 @@ class App:
         self.apply_peers()
         if not self.cfg["contacts"]:
             root.after(500, lambda: self.open_settings(self.own))
+        self.update_declined = set()    # bu oturumda "Sonra" denen sürümler (bir daha sorma)
+        self.update_running = False
+        self.cleanup_old_exe()
+        root.after(5000, self.auto_check_updates)
         self.tick()
+
+    # ---------------------------------------------------- otomatik güncelleme
+    @staticmethod
+    def can_self_update():
+        return getattr(sys, "frozen", False)      # sadece exe kendini değiştirebilir
+
+    def cleanup_old_exe(self, tries=10):
+        """Güncellemeden kalan eski exe'yi sil (eski kopya henüz kapanmadıysa sonra tekrar dene)."""
+        if not self.can_self_update():
+            return
+        old = sys.executable + ".old"
+        if os.path.exists(old):
+            try:
+                os.remove(old)
+            except OSError:
+                if tries:
+                    self.root.after(3000, lambda: self.cleanup_old_exe(tries - 1))
+
+    def auto_check_updates(self):
+        self.check_updates(manual=False)
+        self.root.after(UPDATE_EVERY_MS, self.auto_check_updates)
+
+    def check_updates(self, manual):
+        if self.update_running:
+            if manual:
+                self.toast(self.own, "Güncelleme zaten sürüyor…")
+            return
+
+        def run():
+            try:
+                self.inbox.put({"type": "_update", "info": fetch_latest_release(), "manual": manual})
+            except Exception as e:
+                self.inbox.put({"type": "_update", "error": str(e), "manual": manual})
+        threading.Thread(target=run, daemon=True).start()
+
+    def on_update_info(self, msg):
+        manual = msg.get("manual")
+        parent = self.settings.win if self.settings else self.root
+        if "error" in msg:
+            if manual:
+                messagebox.showerror("Güncelleme", f"GitHub'a ulaşılamadı:\n{msg['error']}", parent=parent)
+            return
+        info = msg["info"]
+        if version_tuple(info["version"]) <= version_tuple(APP_VERSION):
+            if manual:
+                messagebox.showinfo("Güncelleme", f"En güncel sürümü kullanıyorsun ({APP_VERSION}).",
+                                    parent=parent)
+            return
+        if not manual and info["version"] in self.update_declined:
+            return
+        if not self.can_self_update() or not info["url"]:
+            if manual:
+                messagebox.showinfo("Güncelleme", f"Yeni sürüm var: {info['version']}\n"
+                                    f"https://github.com/{UPDATE_REPO}/releases/latest", parent=parent)
+            return
+        notes = info["notes"][:700] + ("…" if len(info["notes"]) > 700 else "")
+        text = (f"Yeni sürüm var: {info['version']}  (şu an {APP_VERSION})\n\n"
+                + (f"{notes}\n\n" if notes else "")
+                + f"Güncellersen Maskot.exe yenisiyle değiştirilir ({human_size(info['size'])} indirilir) "
+                  "ve maskot yeniden başlar. Kişilerin, IP'ler ve renk korunur.")
+        if ask(parent, "Güncelleme", text, "Güncelle", "Sonra"):
+            self.start_update(info)
+        else:
+            self.update_declined.add(info["version"])
+
+    def update_ready(self):
+        """Maskot evde ve hiçbir sahne/gönderim yokken yeniden başlatmak güvenli."""
+        return (not self.own.away and not self.pending
+                and not any(m.busy or m.deliver_pending for m in self.mascots))
+
+    def start_update(self, info):
+        self.update_running = True
+        exe = sys.executable
+        new = exe + ".new"
+        self.toast(self.own, f"{info['version']} indiriliyor…", 4000)
+
+        def run():
+            try:
+                download(info["url"], new, info["size"])
+                self.inbox.put({"type": "_update_downloaded", "path": new})
+            except Exception as e:
+                try:
+                    os.remove(new)
+                except OSError:
+                    pass
+                self.inbox.put({"type": "_update_failed", "text": str(e)})
+        threading.Thread(target=run, daemon=True).start()
+
+    def install_update(self, new):
+        if not self.update_ready():                 # maskot gezmede ya da teslimat sürüyor: bekle
+            self.root.after(2000, lambda: self.install_update(new))
+            return
+        exe = sys.executable
+        old = exe + ".old"
+        try:
+            if os.path.exists(old):
+                os.remove(old)
+            os.rename(exe, old)                     # çalışan exe'nin adı değiştirilebilir
+            try:
+                os.rename(new, exe)
+            except OSError:
+                os.rename(old, exe)                 # geri al: eski sürüm yerinde kalsın
+                raise
+        except OSError as e:
+            self.on_update_failed(f"Exe değiştirilemedi: {e}")
+            return
+        env = os.environ.copy()
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"  # yeni exe kendi geçici klasörünü açsın
+        env.pop("_MEIPASS2", None)
+        subprocess.Popen([exe] + sys.argv[1:], env=env, close_fds=True)
+        self.root.destroy()
+
+    def on_update_failed(self, text):
+        self.update_running = False
+        messagebox.showerror("Güncelleme", f"Güncellenemedi; eski sürümle devam ediliyor.\n{text}",
+                             parent=self.root)
 
     # ---------------------------------------------------- kişiler
     def contact_by_name(self, name):
@@ -1093,7 +1265,17 @@ class App:
             if m.deliver_pending and not m.away and m.on_ground() and not m.dragging:
                 m.deliver_pending = False
                 self.start_delivery(m)
+            elif self.idle_guest(m):
+                self.fly_home(m)                 # misafirle kimse ilgilenmedi: evine uçar
         self.root.after(16, self.tick)
+
+    @staticmethod
+    def idle_guest(m):
+        """Misafir maskot IDLE_RETURN saniyedir kendi hâlinde mi (dokunan, dosya bırakan yok)?"""
+        return (not m.is_own and m.home and not m.away and not m.busy and not m.dragging
+                and not m.deliver_pending and not m.rocket and m.exiting_side is None
+                and m.target_x is None and m.on_ground()
+                and time.time() - m.last_touch > IDLE_RETURN)
 
     def handle_messages(self):
         while True:
@@ -1109,6 +1291,13 @@ class App:
                     self.on_sent(msg["token"], msg["ok"])
                 elif t == "_error":
                     messagebox.showerror("Ağ hatası", msg["text"], parent=self.root)
+                # güncelleme pencereleri döngünün dışında açılsın (açıkken maskotlar donmasın)
+                elif t == "_update":
+                    self.root.after(0, lambda m=msg: self.on_update_info(m))
+                elif t == "_update_downloaded":
+                    self.root.after(0, lambda p=msg["path"]: self.install_update(p))
+                elif t == "_update_failed":
+                    self.root.after(0, lambda s=msg["text"]: self.on_update_failed(s))
             except Exception as e:
                 print("mesaj işlenemedi:", e, file=sys.stderr)
 
@@ -1146,6 +1335,8 @@ class App:
             return
         # ulaşılamadı ya da karşı taraf kabul etmedi: geri sek
         m.arrive(side, y, vx, vy)
+        if returning:                        # bir sonraki deneme için biraz daha bekle
+            m.last_touch = time.time() + RETRY_HOME_AFTER
         self.toast(m, "Evime dönemedim, burada bekliyorum" if returning
                    else "Karşı taraf beni almadı (kişilerinde ekli mi?)")
 
@@ -1231,7 +1422,11 @@ class App:
         if carrier.is_own:
             carrier.busy = False
             return
-        # misafir: el sallar gibi zıplar, yere inince rokete biner, geldiği tarafa doğru uçar
+        self.fly_home(carrier)
+
+    def fly_home(self, carrier):
+        """Misafir el sallar gibi zıplar, yere inince rokete biner, geldiği tarafa doğru uçar."""
+        carrier.busy = True
         def board():
             carrier.exiting_side = carrier.came_from
             carrier.rocket = 1 if carrier.came_from == "right" else -1

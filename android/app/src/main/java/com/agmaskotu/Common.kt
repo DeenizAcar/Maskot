@@ -20,10 +20,13 @@ import java.util.UUID
  * Telefonda ekran ölçeği farklı olduğu için gönderirken k'ya bölünür, alırken k ile çarpılır.
  */
 object Ver {
-    const val APP = "0.4"
+    const val APP = "0.5"
     const val PROTOCOL = 3
     const val DEFAULT_PORT = 5050
 }
+
+const val IDLE_RETURN_MS = 10_000L       // misafir maskota bu kadar kimse dokunmazsa roketle evine döner
+const val RETRY_HOME_AFTER_MS = 20_000L  // eve ulaşamadıysa tekrar denemeden önce ek bekleme
 
 data class Contact(var name: String, var addr: String)
 
