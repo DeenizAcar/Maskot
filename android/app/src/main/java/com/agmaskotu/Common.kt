@@ -20,15 +20,17 @@ import java.util.UUID
  * Telefonda ekran ölçeği farklı olduğu için gönderirken k'ya bölünür, alırken k ile çarpılır.
  */
 object Ver {
-    const val APP = "0.6"
+    const val APP = "0.7"
     const val PROTOCOL = 3
     const val DEFAULT_PORT = 5050
+    const val CLOUD_URL = "https://maskot-bulut.debateastranger.workers.dev"   // server/ klasöründeki sunucu
 }
 
 const val IDLE_RETURN_MS = 10_000L       // misafir maskota bu kadar kimse dokunmazsa roketle evine döner
 const val RETRY_HOME_AFTER_MS = 20_000L  // eve ulaşamadıysa tekrar denemeden önce ek bekleme
 
-data class Contact(var name: String, var addr: String)
+/** addr: aynı ağdaki IP:port (eski yol). cloud: internetten kodla eşleştiğimiz kişinin kimliği. */
+data class Contact(var name: String, var addr: String, val cloud: String? = null)
 
 fun parseAddr(text: String): Pair<String, Int>? {
     val t = text.trim()
@@ -49,6 +51,8 @@ class Config(private val file: File) {
     var right: String? = null
     var left: String? = null
     var contacts: List<Contact> = emptyList()
+    var token = ""                          // sunucuda bu kurulumun gizli anahtarı (paylaşılmaz)
+    val unpairTodo = mutableListOf<String>()   // silinmiş ama sunucuya henüz bildirilememiş eşleşmeler
     private var raw = JSONObject()          // bilmediğimiz (gelecek sürüm) alanları korumak için
 
     fun load() {
@@ -59,6 +63,7 @@ class Config(private val file: File) {
         }
         port = raw.optInt("port", Ver.DEFAULT_PORT)
         id = raw.optString("id", "")
+        token = raw.optString("token", "")
         color = raw.optString("color", DEFAULT_COLOR).let { if (it in PALETTES) it else DEFAULT_COLOR }
         right = raw.optNullString("right")
         left = raw.optNullString("left")
@@ -66,22 +71,35 @@ class Config(private val file: File) {
         raw.optJSONArray("contacts")?.let { a ->
             for (i in 0 until a.length()) {
                 val o = a.optJSONObject(i) ?: continue
-                list.add(Contact(o.optString("name"), o.optString("addr")))
+                list.add(Contact(o.optString("name"), o.optString("addr"), o.optNullString("cloud")))
             }
         }
         contacts = list
+        unpairTodo.clear()
+        raw.optJSONArray("unpair_todo")?.let { a -> for (i in 0 until a.length()) unpairTodo.add(a.optString(i)) }
+        var changed = false
         if (id.isEmpty()) {
             id = UUID.randomUUID().toString().replace("-", "")
-            save()
+            changed = true
         }
+        if (token.isEmpty()) {
+            token = UUID.randomUUID().toString().replace("-", "") + UUID.randomUUID().toString().replace("-", "")
+            changed = true
+        }
+        if (changed) save()
     }
 
     fun save() {
-        raw.put("port", port).put("id", id).put("color", color)
+        raw.put("port", port).put("id", id).put("token", token).put("color", color)
         raw.put("right", right ?: JSONObject.NULL).put("left", left ?: JSONObject.NULL)
         raw.put("contacts", JSONArray().apply {
-            contacts.forEach { put(JSONObject().put("name", it.name).put("addr", it.addr)) }
+            contacts.forEach {
+                val o = JSONObject().put("name", it.name)
+                if (it.cloud != null) o.put("cloud", it.cloud) else o.put("addr", it.addr)
+                put(o)
+            }
         })
+        raw.put("unpair_todo", JSONArray(unpairTodo))
         // önce geçici dosyaya yaz, sonra tek hamlede değiştir: yarıda kalırsa eski ayar bozulmaz
         val tmp = File(file.path + ".tmp")
         tmp.writeText(raw.toString(2))
@@ -93,14 +111,28 @@ class Config(private val file: File) {
 
     fun contactByName(n: String?) = if (n == null) null else contacts.firstOrNull { it.name == n }
 
+    fun contactBySide(side: String) = contactByName(if (side == "right") right else left)
+
     fun peerFor(side: String): Pair<String, Int>? =
-        contactByName(if (side == "right") right else left)?.let { parseAddr(it.addr) }
+        contactBySide(side)?.takeIf { it.cloud == null }?.let { parseAddr(it.addr) }
+
+    fun cloudFor(side: String): String? = contactBySide(side)?.cloud
+
+    fun contactByCloud(id: String?) = if (id.isNullOrEmpty()) null else contacts.firstOrNull { it.cloud == id }
 
     /** Gelen bağlantı tanıdık birinden mi? Önce IP+port, sonra sadece IP. */
     fun contactFor(ip: String, port: Int?): String? {
-        val list = contacts
+        val list = contacts.filter { it.cloud == null }
         list.firstOrNull { parseAddr(it.addr) == (ip to port) }?.let { return it.name }
         return list.firstOrNull { parseAddr(it.addr)?.first == ip }?.name
+    }
+
+    fun uniqueName(name: String?, among: List<Contact> = contacts): String {
+        val base = (name ?: "").trim().take(40).ifEmpty { "Arkadaş" }
+        var n = base
+        var i = 2
+        while (among.any { it.name == n }) n = "$base ${i++}"
+        return n
     }
 
     fun sideOf(name: String?): String = when {
@@ -118,6 +150,15 @@ object AppState {
     @Volatile
     var service: MascotService? = null
     private var cfg: Config? = null
+
+    /** Açık ayarlar ekranı: internet eşleşmesi değişince (kişi geldi/gitti, çevrimiçi oldu) haber alır. */
+    var ui: CloudListener? = null
+
+    interface CloudListener {
+        fun cloudAdded(c: Contact, side: String?)
+        fun cloudRemoved(id: String)
+        fun cloudChanged()
+    }
 
     fun config(ctx: Context): Config =
         cfg ?: Config(File(ctx.applicationContext.filesDir, "config.json")).also { it.load(); cfg = it }

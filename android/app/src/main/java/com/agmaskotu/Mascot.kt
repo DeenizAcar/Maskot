@@ -42,6 +42,7 @@ class MascotView(ctx: Context, private val m: Mascot) : View(ctx) {
 class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean) {
     var color = DEFAULT_COLOR
     var home: Pair<String, Int>? = null      // misafirse: dönüş adresi
+    var homeCloud: String? = null            // misafir internetten eşleştiğimiz biriyse: kimliği
     var cameFrom = "right"                    // misafirse: hangi kenardan geldi
 
     var x = 0f; var y = 0f; var vx = 0f; var vy = 0f
@@ -131,7 +132,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     fun onGround() = y >= s.B - s.spriteH - 0.5f && abs(vy) < s.k && !chute
 
     /** Misafir IDLE_RETURN_MS boyunca kendi hâlinde mi (dokunan yok, sahne yok)? */
-    fun idleGuest() = !isOwn && home != null && !away && !busy && !dragging && !deliverPending &&
+    fun idleGuest() = !isOwn && (home != null || homeCloud != null) && !away && !busy && !dragging && !deliverPending &&
         rocket == 0 && exitingSide == null && targetX == null && onGround() &&
         now() - lastTouch > IDLE_RETURN_MS
 
@@ -263,7 +264,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
                 if (fullyOut) { s.returnHome(this); return }
                 continue
             }
-            val portalOpen = s.net.isOnline(side) && walkDir == 0 && !busy
+            val portalOpen = s.sideOnline(side) && walkDir == 0 && !busy
             if (portalOpen) {
                 if (fullyOut) { s.sendAway(this, side); return }
             } else {

@@ -1,0 +1,19 @@
+# Ağ Maskotu bulut sunucusu: eşleşme kodları, maskot mesajları, dosya aktarımı, çevrimiçi bilgisi.
+# Kurulum:  cd server ;  npx wrangler deploy
+name = "maskot-bulut"
+main = "src/index.js"
+compatibility_date = "2026-06-01"
+
+# Her kurulumun kendi "posta kutusu" (User) ve eşleşme kodları için tek bir nesne (Pairs).
+# SQLite tabanlı Durable Object'ler ücretsiz planda kullanılabiliyor.
+[[durable_objects.bindings]]
+name = "USER"
+class_name = "User"
+
+[[durable_objects.bindings]]
+name = "PAIRS"
+class_name = "Pairs"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["User", "Pairs"]

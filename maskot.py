@@ -42,6 +42,11 @@ import uuid
 from tkinter import messagebox, ttk
 
 try:
+    import websocket                  # websocket-client: internetten eşleşme için
+except ImportError:
+    websocket = None
+
+try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
 except ImportError:                       # sürükle-bırak olmadan da çalışsın
     TkinterDnD = None
@@ -54,13 +59,15 @@ except ImportError:                       # sürükle-bırak olmadan da çalış
 #  3. Bilinmeyen alanlar ve bilinmeyen mesaj türleri sessizce yok sayılır, program çökmez.
 #  4. Ping'e "pong" + sürüm döneriz; cevap gelmezse karşı taraf 0.2 ya da öncesidir.
 #  5. Ayar dosyasına da yalnızca yeni alan eklenir; eksik alan varsayılanla doldurulur.
-APP_VERSION = "0.6.1"
+APP_VERSION = "0.7"
 PROTOCOL_VERSION = 3          # 1: ilk deneme, 2: dosya + ok yanıtı, 3: renk + sürüm + pong (0.4, 0.5: aynı protokol)
 
 # Otomatik güncelleme: GitHub'daki son sürüm (Releases) denetlenir; "Maskot.exe" eki indirilir.
 UPDATE_REPO = "DeenizAcar/Maskot"
 UPDATE_ASSET = "maskot.exe"
 UPDATE_EVERY_MS = 6 * 3600 * 1000
+CLOUD_URL = "https://maskot-bulut.debateastranger.workers.dev"   # server/ klasöründeki sunucu
+CLOUD_SEND_TIMEOUT = 300      # internetten giden maskot bu kadar sn içinde teslim alınmazsa geri döner
 
 # ---------------------------------------------------------------- ayarlar
 APP_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
@@ -164,10 +171,18 @@ def load_config(path):
     cfg.setdefault("contacts", [])        # [{"name": "Ali", "addr": "192.168.1.20:5050"}]
     cfg.setdefault("right", None)         # sağa atınca giden kişinin adı
     cfg.setdefault("left", None)
+    cfg.setdefault("bubble", False)       # "yeni proje" baloncuğu kendiliğinden çıksın mı (varsayılan: hayır)
     if cfg.get("color") not in PALETTES:
         cfg["color"] = DEFAULT_COLOR
+    changed = False
     if "id" not in cfg:                   # bu kurulumun maskotunu tanımak için
         cfg["id"] = uuid.uuid4().hex
+        changed = True
+    if "token" not in cfg:                # sunucuda bu kurulumun gizli anahtarı (paylaşılmaz)
+        cfg["token"] = uuid.uuid4().hex + uuid.uuid4().hex
+        changed = True
+    cfg.setdefault("unpair_todo", [])     # silinmiş ama sunucuya henüz bildirilememiş eşleşmeler
+    if changed:
         save_config(path, cfg)
     return cfg
 
@@ -474,23 +489,25 @@ class Network:
                 pass
 
     # --- gönderme
+    @staticmethod
+    def send_direct(addr, msg, paths, connect_timeout=3):
+        """Aynı ağdaki maskota doğrudan TCP ile gönder (eski yol). Alındıysa True."""
+        try:
+            msg = dict(msg, files=[{"name": os.path.basename(p), "size": os.path.getsize(p)} for p in paths])
+            with socket.create_connection(addr, timeout=connect_timeout) as s:
+                s.settimeout(30)
+                s.sendall((json.dumps(msg) + "\n").encode("utf-8"))
+                for p in paths:
+                    with open(p, "rb") as fh:
+                        while chunk := fh.read(65536):
+                            s.sendall(chunk)
+                return s.makefile("rb").readline().strip() == b"ok"
+        except OSError:
+            return False
+
     def send_mascot(self, addr, msg, paths, token):
         def run():
-            ok = False
-            try:
-                files = [{"name": os.path.basename(p), "size": os.path.getsize(p)} for p in paths]
-                msg["files"] = files
-                with socket.create_connection(addr, timeout=3) as s:
-                    s.settimeout(30)
-                    s.sendall((json.dumps(msg) + "\n").encode("utf-8"))
-                    for p in paths:
-                        with open(p, "rb") as fh:
-                            while chunk := fh.read(65536):
-                                s.sendall(chunk)
-                    ok = s.makefile("rb").readline().strip() == b"ok"
-            except OSError:
-                ok = False
-            self.inbox.put({"type": "_sent", "token": token, "ok": ok})
+            self.inbox.put({"type": "_sent", "token": token, "ok": self.send_direct(addr, msg, paths)})
         threading.Thread(target=run, daemon=True).start()
 
     def _ping_loop(self):
@@ -512,6 +529,194 @@ class Network:
                 except OSError:
                     self.online[side] = False
             time.sleep(2)
+
+
+class Cloud:
+    """İnternet üzerinden eşleşme ve gönderim (IP gerekmez, farklı ağlar arasında çalışır).
+
+    Sunucuya (server/ klasörü, Cloudflare) WebSocket ile bağlı kalır; olaylar oradan gelir.
+    Arkadaş aynı ağdaysa (sunucu ikimizi aynı genel IP'den görürse) maskot yine eski yoldan,
+    doğrudan gider; sunucu sadece aracı olur."""
+
+    def __init__(self, cfg, port, inbox):
+        self.url = (cfg.get("server") or CLOUD_URL).rstrip("/")
+        self.id, self.token = cfg["id"], cfg["token"]
+        self.port, self.inbox = port, inbox
+        self.name = (cfg.get("my_name") or os.environ.get("USERNAME") or socket.gethostname())[:40]
+        self.connected = False
+        self.online = {}              # arkadaş kimliği → çevrimiçi mi
+        self.lan = {}                 # aynı ağdaysak arkadaşın yerel adresi → (ip, port)
+        self.waiting = {}             # msgId → token: karşı taraf teslim alınca "_sent" olur
+        self.lock = threading.Lock()
+        if websocket:
+            threading.Thread(target=self._loop, daemon=True).start()
+
+    # --- HTTP
+    def headers(self):
+        return {"X-Id": self.id, "X-Token": self.token, "User-Agent": f"AgMaskotu/{APP_VERSION}"}
+
+    def request(self, method, path, body=None, data=None, length=None, timeout=20):
+        """(durum kodu, JSON yanıt) döner; ağ hatasında durum 0."""
+        h = self.headers()
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            h["Content-Type"] = "application/json"
+        if length is not None:
+            h["Content-Type"] = "application/octet-stream"
+            h["Content-Length"] = str(length)
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers=h)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status, json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read() or b"{}")
+            except ValueError:
+                return e.code, {"error": f"HTTP {e.code}"}
+        except (OSError, ValueError) as e:
+            return 0, {"error": f"sunucuya ulaşılamadı ({e})"}
+
+    def post_async(self, path, body):
+        threading.Thread(target=lambda: self.request("POST", path, body), daemon=True).start()
+
+    # --- olay bağlantısı
+    def _loop(self):
+        delay = 2
+        while True:
+            started = time.time()
+            ws = None
+            try:
+                lan = f"{local_ip()}:{self.port}"
+                ws = websocket.create_connection(
+                    self.url.replace("http", "ws", 1) + "/ws", timeout=15,
+                    header=[f"{k}: {v}" for k, v in self.headers().items()]
+                    + [f"X-Name: {urllib.parse.quote(self.name)}", f"X-Lan: {lan}"])
+                asked = time.time()
+                status, r = self.request("GET", "/friends")
+                if status == 200:
+                    self.inbox.put({"type": "_cloud", "ev": {"type": "friends", "friends": r["friends"],
+                                                             "at": asked}})
+                self.connected = True
+                self.inbox.put({"type": "_cloud", "ev": {"type": "connected"}})
+                ws.settimeout(10)
+                last_rx = last_ping = time.time()
+                while True:
+                    now = time.time()
+                    if now - last_ping >= 30:       # sunucu "pong" der (nesneyi uyandırmadan)
+                        ws.send("ping")
+                        last_ping = now
+                    if now - last_rx > 75:
+                        raise OSError("sunucu yanıt vermiyor")
+                    try:
+                        text = ws.recv()
+                    except websocket.WebSocketTimeoutException:
+                        continue
+                    last_rx = time.time()
+                    if text and text != "pong":
+                        self._event(json.loads(text))
+            except Exception:
+                pass
+            finally:
+                if ws:
+                    try:
+                        ws.close()
+                    except Exception:
+                        pass
+                was = self.connected
+                self.connected = False
+                self.online.clear()
+                self.lan.clear()
+                if was:
+                    self.inbox.put({"type": "_cloud", "ev": {"type": "disconnected"}})
+            if time.time() - started > 60:
+                delay = 2
+            time.sleep(delay)
+            delay = min(delay * 2, 60)
+
+    def _event(self, ev):
+        t = ev.get("type")
+        if t == "presence":
+            fid = ev.get("id")
+            self.online[fid] = bool(ev.get("online"))
+            try:
+                self.lan[fid] = parse_addr(ev["lan"]) if ev.get("same_net") and ev.get("lan") else None
+            except ValueError:
+                self.lan[fid] = None
+            self.inbox.put({"type": "_cloud", "ev": ev})
+        elif t == "sent":
+            with self.lock:
+                token = self.waiting.pop(ev.get("msgId"), None)
+            if token:
+                self.inbox.put({"type": "_sent", "token": token, "ok": bool(ev.get("ok"))})
+        elif t == "mascot":
+            threading.Thread(target=self._download, args=(ev,), daemon=True).start()
+        elif t in ("paired", "unpaired"):
+            self.inbox.put({"type": "_cloud", "ev": ev})
+
+    # --- alma
+    def _download(self, ev):
+        tmp = tempfile.mkdtemp(prefix="maskot_")
+        paths = []
+        try:
+            for i, info in enumerate((ev.get("msg") or {}).get("files") or []):
+                path = unique_path(tmp, os.path.basename(str(info.get("name", ""))) or "dosya")
+                req = urllib.request.Request(f"{self.url}/file/{ev['msgId']}/{i}", headers=self.headers())
+                with urllib.request.urlopen(req, timeout=60) as r, open(path, "wb") as out:
+                    shutil.copyfileobj(r, out, 65536)
+                paths.append(path)
+        except (OSError, KeyError):
+            shutil.rmtree(tmp, ignore_errors=True)
+            self.ack(ev.get("msgId"), False)
+            return
+        self.inbox.put({"type": "_cloud_mascot", "ev": ev, "paths": paths, "tmp": tmp})
+
+    def ack(self, msg_id, ok):
+        self.post_async("/ack", {"msgId": msg_id, "ok": ok})
+
+    # --- gönderme
+    def send(self, to, msg, paths, token):
+        def run():
+            lan = self.lan.get(to)       # aynı ağdaysak önce doğrudan dene (hızlı, sunucusuz)
+            if lan and Network.send_direct(lan, msg, paths, connect_timeout=1.5):
+                self.inbox.put({"type": "_sent", "token": token, "ok": True})
+            elif not self._send_cloud(to, msg, paths, token):
+                self.inbox.put({"type": "_sent", "token": token, "ok": False})
+        threading.Thread(target=run, daemon=True).start()
+
+    def _send_cloud(self, to, msg, paths, token):
+        if not self.connected:
+            return False
+        try:
+            files = [{"name": os.path.basename(p), "size": os.path.getsize(p)} for p in paths]
+        except OSError:
+            return False
+        status, r = self.request("POST", "/send/begin", {"to": to, "msg": dict(msg, files=files)})
+        if status != 200:
+            return False
+        mid = r["msgId"]
+        for i, p in enumerate(paths):
+            try:
+                with open(p, "rb") as fh:
+                    status, _ = self.request("PUT", f"/send/file/{mid}/{i}", data=fh,
+                                             length=files[i]["size"], timeout=300)
+            except OSError:
+                status = 0
+            if status != 200:
+                return False
+        with self.lock:
+            self.waiting[mid] = token
+        status, _ = self.request("POST", "/send/commit", {"msgId": mid})
+        if status != 200:
+            with self.lock:
+                self.waiting.pop(mid, None)
+            return False
+
+        def give_up():                    # karşı taraf hiç teslim almadıysa maskot geri gelsin
+            with self.lock:
+                if self.waiting.pop(mid, None):
+                    self.inbox.put({"type": "_sent", "token": token, "ok": False})
+        threading.Timer(CLOUD_SEND_TIMEOUT, give_up).start()
+        return True
 
 
 # ---------------------------------------------------------------- maskot
@@ -906,7 +1111,7 @@ class Mascot:
                     a.return_home(self)
                     return
                 continue
-            portal_open = a.net.online[side] and not self.walk_dir and not self.busy
+            portal_open = a.side_online(side) and not self.walk_dir and not self.busy
             if portal_open:
                 if fully_out:
                     a.send_away(self, side)
@@ -936,7 +1141,7 @@ class Settings:
         self.mascot = mascot
         cfg = app.cfg
         self.contacts = copy.deepcopy(cfg["contacts"])
-        self.saved = self.snapshot_of(self.contacts, cfg["right"], cfg["left"], cfg["color"])
+        self.saved = self.snapshot_of(self.contacts, cfg["right"], cfg["left"], cfg["color"], cfg["bubble"])
 
         w = self.win = tk.Toplevel(app.root)
         w.title("Maskot Ayarları")
@@ -952,6 +1157,16 @@ class Settings:
         r.pack(fill="x")
         tk.Label(r, text=f"Benim adresim:  {me}", font=("Segoe UI", 10, "bold")).pack(side="left")
         tk.Button(r, text="Kopyala", command=lambda: self.copy(me)).pack(side="right")
+        tk.Label(body, text="(aynı ağdakiler için; farklı ağdan eşleşmek için aşağıdaki kodu kullan)",
+                 fg="#888", anchor="w").pack(fill="x")
+
+        r = tk.Frame(body)
+        r.pack(fill="x", pady=(10, 0))
+        tk.Label(r, text="İnternetten eşleş:", font=("Segoe UI", 10, "bold")).pack(side="left")
+        tk.Button(r, text="Kod gir", command=self.enter_code).pack(side="right")
+        tk.Button(r, text="Kod oluştur", command=self.create_code).pack(side="right", padx=6)
+        self.cloud_label = tk.Label(body, text="", fg="#888", anchor="w")
+        self.cloud_label.pack(fill="x")
 
         tk.Label(body, text="Kişiler", anchor="w").pack(fill="x", pady=(12, 2))
         lf = tk.Frame(body)
@@ -984,6 +1199,11 @@ class Settings:
             tk.Radiobutton(cf, text=label, variable=self.color_var, value=key,
                            command=self.preview_color).pack(side="left")
 
+        self.bubble_var = tk.BooleanVar(value=cfg["bubble"])
+        tk.Checkbutton(body, text="\"Yeni proje\" baloncuğu kendiliğinden çıksın "
+                                  "(kapalıyken de \"Yeni proje…\" ile açılır)",
+                       variable=self.bubble_var, anchor="w").pack(fill="x", pady=(10, 0))
+
         if mascot.files:
             ff = tk.Frame(body)
             ff.pack(fill="x", pady=(12, 0))
@@ -1010,28 +1230,44 @@ class Settings:
         w.focus_force()
 
     @staticmethod
-    def snapshot_of(contacts, right, left, color):
-        return json.dumps([contacts, right, left, color], sort_keys=True)
+    def snapshot_of(contacts, right, left, color, bubble):
+        return json.dumps([contacts, right, left, color, bubble], sort_keys=True)
 
     def snapshot(self):
         def val(side):
             v = self.side_vars[side][0].get()
             return None if v == self.NOBODY else v
-        return self.snapshot_of(self.contacts, val("right"), val("left"), self.color_var.get())
+        return self.snapshot_of(self.contacts, val("right"), val("left"), self.color_var.get(),
+                                self.bubble_var.get())
 
     def preview_color(self):
         """Seçince maskot hemen o renge boyanır; İptal edilirse eski rengine döner."""
         self.app.own.color = self.color_var.get()
 
     def refresh(self):
+        cloud = self.app.cloud
+        if not websocket:
+            state = "internet bağlantısı yok: websocket-client kurulu değil"
+        else:
+            state = "sunucuya bağlı" if cloud.connected else "sunucuya bağlanılıyor…"
+        self.cloud_label.config(text=f"({state})")
+        sel = self.selected()
         self.listbox.delete(0, "end")
         for c in self.contacts:
+            if c.get("cloud"):
+                cid = c["cloud"]
+                where = ("çevrimiçi" + (", aynı ağda" if cloud.lan.get(cid) else "")
+                         if cloud.online.get(cid) else "çevrimdışı")
+                self.listbox.insert("end", f"{c['name']}  —  internet ({where})")
+                continue
             try:
                 ver = self.app.net.peer_version.get(parse_addr(c["addr"]))
             except ValueError:
                 ver = None
             extra = f"  (sürüm {ver})" if ver else ""
             self.listbox.insert("end", f"{c['name']}  —  {c['addr']}{extra}")
+        if sel is not None and sel < len(self.contacts):
+            self.listbox.selection_set(sel)
         names = [self.NOBODY] + [c["name"] for c in self.contacts]
         for var, cb in self.side_vars.values():
             cb["values"] = names
@@ -1047,7 +1283,9 @@ class Settings:
         self.win.clipboard_append(text)
 
     def contact_form(self, name="", addr=""):
-        """Kişi ekle/düzenle formu. (ad, adres) ya da None döner."""
+        """Kişi ekle/düzenle formu. (ad, adres) ya da None döner. addr None ise internet
+        kişisidir: sadece adı değişir."""
+        cloud = addr is None
         d = tk.Toplevel(self.win)
         d.title("Kişi")
         d.attributes("-topmost", True)
@@ -1055,24 +1293,29 @@ class Settings:
         f = tk.Frame(d, padx=14, pady=12)
         f.pack()
         tk.Label(f, text="Ad:").grid(row=0, column=0, sticky="w")
-        tk.Label(f, text="Adres (IP veya IP:port):").grid(row=1, column=0, sticky="w")
         ne, ae = tk.Entry(f, width=26), tk.Entry(f, width=26)
         ne.insert(0, name)
-        ae.insert(0, addr)
         ne.grid(row=0, column=1, padx=6, pady=3)
-        ae.grid(row=1, column=1, padx=6, pady=3)
+        if cloud:
+            tk.Label(f, text="Bağlantı:").grid(row=1, column=0, sticky="w")
+            tk.Label(f, text="internet (kodla eşleşti)").grid(row=1, column=1, sticky="w", padx=6)
+        else:
+            tk.Label(f, text="Adres (IP veya IP:port):").grid(row=1, column=0, sticky="w")
+            ae.insert(0, addr)
+            ae.grid(row=1, column=1, padx=6, pady=3)
         err = tk.Label(f, text="", fg="#b00020")
         err.grid(row=2, column=0, columnspan=2)
         result = {"v": None}
 
         def ok():
-            n, ad = ne.get().strip(), ae.get().strip()
-            try:
-                parse_addr(ad)
-            except ValueError:
-                err.config(text="Adres geçersiz (ör. 192.168.1.20 veya 192.168.1.20:5050)")
-                return
-            if not n or not ad:
+            n, ad = ne.get().strip(), (None if cloud else ae.get().strip())
+            if not cloud:
+                try:
+                    parse_addr(ad)
+                except ValueError:
+                    err.config(text="Adres geçersiz (ör. 192.168.1.20 veya 192.168.1.20:5050)")
+                    return
+            if not n or ad == "":
                 err.config(text="Ad ve adres boş olamaz")
                 return
             if n != name and any(c["name"] == n for c in self.contacts):
@@ -1082,7 +1325,7 @@ class Settings:
             d.destroy()
 
         def cancel():
-            changed = ne.get().strip() != name or ae.get().strip() != addr
+            changed = ne.get().strip() != name or (not cloud and ae.get().strip() != addr)
             if changed and not ask(d, "Kişi", "Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç"):
                 return
             d.destroy()
@@ -1109,10 +1352,12 @@ class Settings:
         if i is None:
             return
         c = self.contacts[i]
-        r = self.contact_form(c["name"], c["addr"])
+        r = self.contact_form(c["name"], None if c.get("cloud") else c["addr"])
         if r:
             old = c["name"]
-            c["name"], c["addr"] = r
+            c["name"] = r[0]
+            if not c.get("cloud"):
+                c["addr"] = r[1]
             for var, _ in self.side_vars.values():      # ad değiştiyse sağ/sol seçimini taşı
                 if var.get() == old:
                     var.set(r[0])
@@ -1123,10 +1368,103 @@ class Settings:
         if i is None:
             return
         c = self.contacts[i]
-        if ask(self.win, "Kişiyi sil", f"\"{c['name']}\" ({c['addr']}) kişilerden silinsin mi?\n"
-               "Bu kişiden artık maskot ve dosya kabul edilmez.", "Sil", "Vazgeç"):
+        if c.get("cloud"):
+            text = (f"\"{c['name']}\" (internet) kişilerden silinsin mi?\n"
+                    "Kaydedince eşleşme iki taraftan da kalkar; yeniden eklemek için yeni kod gerekir.")
+        else:
+            text = (f"\"{c['name']}\" ({c['addr']}) kişilerden silinsin mi?\n"
+                    "Bu kişiden artık maskot ve dosya kabul edilmez.")
+        if ask(self.win, "Kişiyi sil", text, "Sil", "Vazgeç"):
             del self.contacts[i]
             self.refresh()
+
+    # --- internetten eşleşme (sunucuda hemen olur; kişi hemen kaydedilir)
+    def create_code(self):
+        status, r = self.app.cloud.request("POST", "/pair/create", {"name": self.app.cloud.name})
+        if status != 200:
+            messagebox.showerror("Eşleşme", f"Kod alınamadı: {r.get('error', '')}", parent=self.win)
+            return
+        self.copy(r["code"])
+        messagebox.showinfo(
+            "Eşleşme kodu",
+            f"Arkadaşına bu kodu söyle:\n\n        {r['code']}\n\n"
+            f"(panoya kopyalandı)\n{r.get('minutes', 10)} dakika geçerli, tek kullanımlık. Arkadaşın "
+            "Ayarlar → Kod gir ile yazınca ikiniz de birbirinizin kişilerine eklenirsiniz; "
+            "aynı ağda olmanıza gerek yok.", parent=self.win)
+
+    def enter_code(self):
+        code = self.code_form()
+        if not code:
+            return
+        status, r = self.app.cloud.request("POST", "/pair/join", {"code": code, "name": self.app.cloud.name})
+        if status != 200:
+            messagebox.showerror("Eşleşme", r.get("error") or "Eşleşilemedi", parent=self.win)
+            return
+        name = self.app.add_cloud_contact(r["id"], r.get("name"))
+        messagebox.showinfo("Eşleşme", f"\"{name}\" kişilerine eklendi.", parent=self.win)
+
+    def code_form(self):
+        d = tk.Toplevel(self.win)
+        d.title("Kod gir")
+        d.attributes("-topmost", True)
+        d.resizable(False, False)
+        f = tk.Frame(d, padx=14, pady=12)
+        f.pack()
+        tk.Label(f, text="Arkadaşının verdiği kod (ör. mavi-kedi-42):").pack(anchor="w")
+        e = tk.Entry(f, width=30)
+        e.pack(pady=6)
+        result = {"v": None}
+
+        def ok():
+            if e.get().strip():
+                result["v"] = e.get().strip()
+                d.destroy()
+
+        def cancel():
+            if e.get().strip() and not ask(d, "Kod gir", "Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç"):
+                return
+            d.destroy()
+        b = tk.Frame(f)
+        b.pack(fill="x")
+        tk.Button(b, text="İptal", width=9, command=cancel).pack(side="right", padx=4)
+        tk.Button(b, text="Eşleş", width=9, command=ok).pack(side="right")
+        d.protocol("WM_DELETE_WINDOW", cancel)
+        d.bind("<Escape>", lambda ev: cancel())
+        d.bind("<Return>", lambda ev: ok())
+        e.focus_set()
+        d.grab_set()
+        self.win.wait_window(d)
+        return result["v"]
+
+    def _saved_parts(self):
+        return json.loads(self.saved)        # [kişiler, sağ, sol, renk]
+
+    def external_add(self, c, side):
+        """Pencere açıkken eşleşme oldu: kişiyi hem listeye hem 'kayıtlı' hâle ekle."""
+        if any(x.get("cloud") == c["cloud"] for x in self.contacts):
+            return
+        c["name"] = self.app.unique_name(c["name"], self.contacts)
+        self.contacts.append(c)
+        parts = self._saved_parts()
+        parts[0].append(c)
+        if side:
+            var = self.side_vars[side][0]
+            if var.get() == self.NOBODY:
+                var.set(c["name"])
+            parts[1 if side == "right" else 2] = c["name"]
+        self.saved = self.snapshot_of(*parts)
+        self.refresh()
+
+    def external_remove(self, cid):
+        gone = [c["name"] for c in self.contacts if c.get("cloud") == cid]
+        self.contacts = [c for c in self.contacts if c.get("cloud") != cid]
+        parts = self._saved_parts()
+        parts[0] = [c for c in parts[0] if c.get("cloud") != cid]
+        for i in (1, 2):
+            if parts[i] in gone:
+                parts[i] = None
+        self.saved = self.snapshot_of(*parts)
+        self.refresh()
 
     def new_project(self):
         """Ayarları (değişiklik varsa sorarak) kapatıp maskotun baloncuğunu açar."""
@@ -1142,13 +1480,21 @@ class Settings:
 
     def save(self):
         cfg = self.app.cfg
+        kept = {c.get("cloud") for c in self.contacts}
+        removed = [c["cloud"] for c in cfg["contacts"] if c.get("cloud") and c["cloud"] not in kept]
         cfg["contacts"] = self.contacts
         for side, (var, _) in self.side_vars.items():
             cfg[side] = None if var.get() == self.NOBODY else var.get()
         cfg["color"] = self.color_var.get()
+        bubble_was = cfg["bubble"]
+        cfg["bubble"] = self.bubble_var.get()
         save_config(self.app.cfg_path, cfg)
         self.app.apply_peers()
+        if removed:
+            self.app.unpair(removed)
         self.close()
+        if cfg["bubble"] != bubble_was:
+            self.app.bubble_setting_changed()
 
     def cancel(self):
         if self.snapshot() != self.saved and not ask(
@@ -1176,6 +1522,9 @@ class App:
         self.fs_hidden = False        # önde tam ekran bir pencere var: maskotlar ve şeritler gizli
         self.inbox = queue.Queue()
         self.net = Network(self.port, self.inbox, self.contact_for)
+        self.cloud = Cloud(self.cfg, self.port, self.inbox)
+        self.peer_cloud = {"left": None, "right": None}   # kenardaki kişi internetten eşleştiyse kimliği
+        self.cloud_added_at = {}                           # bu oturumda eklenen internet kişileri → zaman
         self.mascots = []
         self.pending = {}             # gönderilmekte olan maskotlar: token → (maskot, kenar)
         self.settings = None
@@ -1208,7 +1557,7 @@ class App:
         self.project = None             # süren yeni proje sahnesi (ProjectRun)
         self.tools_ready = project_tools_ready()
         self.bubble_timer = None
-        if self.tools_ready:
+        if self.tools_ready and self.cfg["bubble"]:
             self.schedule_bubble(BUBBLE_FIRST_MS)
         self.update_declined = set()    # bu oturumda "Sonra" denen sürümler (bir daha sorma)
         self.update_running = False
@@ -1363,20 +1712,136 @@ class App:
     def apply_peers(self):
         for side in ("left", "right"):
             c = self.contact_by_name(self.cfg[side]) if self.cfg[side] else None
-            self.net.peers[side] = parse_addr(c["addr"]) if c else None
-            if not c:
+            self.peer_cloud[side] = c.get("cloud") if c else None
+            self.net.peers[side] = parse_addr(c["addr"]) if c and c.get("addr") else None
+            if not self.net.peers[side]:
                 self.net.online[side] = False
 
+    def side_online(self, side):
+        cid = self.peer_cloud[side]
+        return bool(self.cloud.online.get(cid)) if cid else self.net.online[side]
+
     def contact_for(self, ip, port):
-        """Gelen bağlantı tanıdık birinden mi? Önce IP+port, sonra sadece IP eşleşmesi."""
+        """Gelen doğrudan bağlantı tanıdık birinden mi? Önce IP+port, sonra sadece IP; en son
+        internetten eşleştiğimiz ve sunucunun aynı ağda dediği arkadaşın yerel adresi."""
         contacts = list(self.cfg["contacts"])
-        for c in contacts:
+        lan = [c for c in contacts if c.get("addr")]
+        for c in lan:
             if parse_addr(c["addr"]) == (ip, port):
                 return c["name"]
-        for c in contacts:
+        for c in lan:
             if parse_addr(c["addr"])[0] == ip:
                 return c["name"]
+        for c in contacts:
+            addr = self.cloud.lan.get(c.get("cloud"))
+            if addr and addr[0] == ip:
+                return c["name"]
         return None
+
+    def contact_by_cloud(self, cid):
+        return next((c for c in self.cfg["contacts"] if cid and c.get("cloud") == cid), None)
+
+    def unique_name(self, name, contacts=None):
+        names = {c["name"] for c in (contacts if contacts is not None else self.cfg["contacts"])}
+        base, n = (name or "Arkadaş").strip()[:40] or "Arkadaş", 2
+        name = base
+        while name in names:
+            name, n = f"{base} {n}", n + 1
+        return name
+
+    # ---------------------------------------------------- internetten eşleşme
+    def add_cloud_contact(self, cid, name):
+        """Eşleşme olunca kişi hemen kaydedilir (sunucuda zaten oldu, İptal geri almaz).
+        Boş kenar varsa oraya konur. Eklenen kişinin adını döner."""
+        c = self.contact_by_cloud(cid)
+        if c:
+            return c["name"]
+        if cid in self.cfg["unpair_todo"]:
+            self.cfg["unpair_todo"].remove(cid)
+        c = {"name": self.unique_name(name), "cloud": cid}
+        self.cloud_added_at[cid] = time.time()
+        self.cfg["contacts"].append(c)
+        side = next((s for s in ("right", "left") if not self.cfg[s]), None)
+        if side:
+            self.cfg[side] = c["name"]
+        save_config(self.cfg_path, self.cfg)
+        self.apply_peers()
+        if self.settings:
+            self.settings.external_add(dict(c), side)
+        return c["name"]
+
+    def remove_cloud_contact(self, cid):
+        c = self.contact_by_cloud(cid)
+        if not c:
+            return None
+        self.cloud.online.pop(cid, None)
+        self.cloud.lan.pop(cid, None)
+        self.cfg["contacts"].remove(c)
+        for side in ("left", "right"):
+            if self.cfg[side] == c["name"]:
+                self.cfg[side] = None
+        save_config(self.cfg_path, self.cfg)
+        self.apply_peers()
+        if self.settings:
+            self.settings.external_remove(cid)
+        return c["name"]
+
+    def unpair(self, ids):
+        """Silinen internet kişilerini sunucuya bildir; ulaşılamazsa sonra tekrar dene."""
+        todo = self.cfg["unpair_todo"]
+        for cid in ids:
+            if cid not in todo:
+                todo.append(cid)
+        save_config(self.cfg_path, self.cfg)
+
+        def run(ids=list(todo)):
+            for cid in ids:
+                status, _ = self.cloud.request("POST", "/unpair", {"id": cid})
+                if status == 200:
+                    self.inbox.put({"type": "_call", "fn": lambda c=cid: self.unpair_done(c)})
+        threading.Thread(target=run, daemon=True).start()
+
+    def unpair_done(self, cid):
+        if cid in self.cfg["unpair_todo"]:
+            self.cfg["unpair_todo"].remove(cid)
+            save_config(self.cfg_path, self.cfg)
+
+    def on_cloud_event(self, ev):
+        t = ev.get("type")
+        if t == "paired":
+            name = self.add_cloud_contact(ev["id"], ev.get("name"))
+            self.toast(self.own, f"{name} ile eşleştik!", 4000)
+        elif t == "unpaired":
+            name = self.remove_cloud_contact(ev["id"])
+            if name:
+                self.toast(self.own, f"{name} eşleşmeyi kaldırdı", 4000)
+        elif t == "friends":                     # bağlanınca: kapalıyken olanları eşitle
+            server = ev.get("friends") or {}
+            for c in list(self.cfg["contacts"]):
+                cid = c.get("cloud")
+                # liste istendikten sonra eklenen kişiyi eski listeye bakıp silme
+                if cid and cid not in server and self.cloud_added_at.get(cid, 0) < ev.get("at", 0):
+                    self.remove_cloud_contact(cid)
+            for cid, name in server.items():
+                if cid in self.cfg["unpair_todo"]:
+                    continue                     # biz silmiştik, sunucuya bildirilecek
+                if not self.contact_by_cloud(cid):
+                    self.add_cloud_contact(cid, name)
+            if self.cfg["unpair_todo"]:
+                self.unpair([])
+        if self.settings:
+            self.settings.refresh()
+
+    def on_cloud_mascot(self, ev, paths, tmp):
+        c = self.contact_by_cloud(ev.get("from"))
+        if not c:                                # kişilerimden silinmiş: kabul etme
+            shutil.rmtree(tmp, ignore_errors=True)
+            self.cloud.ack(ev.get("msgId"), False)
+            return
+        msg = dict(ev.get("msg") or {})
+        msg.update(_sender=c["name"], _home=c["cloud"], _paths=paths)
+        self.receive(msg)
+        self.cloud.ack(ev.get("msgId"), True)
 
     def side_of(self, name):
         for side in ("right", "left"):
@@ -1399,10 +1864,10 @@ class App:
     def tick(self):
         self.handle_messages()
         for side, (w, c) in self.portals.items():
-            if not self.net.peers[side]:
+            if not self.net.peers[side] and not self.peer_cloud[side]:
                 color = "#333"
             else:
-                color = "#3ddc84" if self.net.online[side] else "#666"
+                color = "#3ddc84" if self.side_online(side) else "#666"
             c.configure(bg=color)
         for m in list(self.mascots):
             m.update()
@@ -1429,7 +1894,7 @@ class App:
         """Kendiliğinden baloncuk (Chrome, GitHub Desktop, Claude kuruluysa). Uygun an değilse
         birazdan tekrar dener; baloncuk açıksa kapanınca döngü sürer (on_bubble_closed)."""
         self.bubble_timer = None
-        if not self.tools_ready or self.bubble:
+        if not self.tools_ready or self.bubble or not self.cfg["bubble"]:
             return
         o = self.own
         if (self.project or self.settings or self.fs_hidden
@@ -1439,8 +1904,21 @@ class App:
         self.open_bubble(auto=True)
 
     def on_bubble_closed(self):
-        if self.tools_ready:
+        if self.tools_ready and self.cfg["bubble"]:
             self.schedule_bubble(BUBBLE_GAP_MS)
+
+    def bubble_setting_changed(self):
+        """Ayarlardan açıldıysa döngü başlar; kapatıldıysa durur ve kendiliğinden çıkmış,
+        dokunulmamış baloncuk kaybolur (elle açılan ya da yazılmaya başlanan kalır)."""
+        if self.cfg["bubble"]:
+            if self.tools_ready and not self.bubble:
+                self.schedule_bubble(BUBBLE_FIRST_MS)
+            return
+        if self.bubble_timer:
+            self.root.after_cancel(self.bubble_timer)
+            self.bubble_timer = None
+        if self.bubble and not self.bubble.touched:
+            self.bubble.close(force=True)
 
     def open_bubble(self, auto):
         if self.project:
@@ -1496,6 +1974,10 @@ class App:
                     self.receive(msg)
                 elif t == "_sent":
                     self.on_sent(msg["token"], msg["ok"])
+                elif t == "_cloud":
+                    self.on_cloud_event(msg["ev"])
+                elif t == "_cloud_mascot":
+                    self.on_cloud_mascot(msg["ev"], msg["paths"], msg["tmp"])
                 elif t == "_error":
                     messagebox.showerror("Ağ hatası", msg["text"], parent=self.root)
                 # güncelleme pencereleri döngünün dışında açılsın (açıkken maskotlar donmasın)
@@ -1518,8 +2000,12 @@ class App:
         # eski alanlar aynen kalır (0.2 bunları bekliyor); yeniler isteğe bağlı eklenir
         msg = {"type": "mascot", "owner": m.owner, "port": self.port,
                "y": y_ratio, "vx": vx, "vy": vy,
-               "v": PROTOCOL_VERSION, "app": APP_VERSION, "color": m.color}
-        self.net.send_mascot(addr, msg, list(m.files), token)
+               "v": PROTOCOL_VERSION, "app": APP_VERSION, "color": m.color,
+               "cloud": self.cfg["id"]}           # internet kişisiysem dönüş adresim
+        if isinstance(addr, str):                # internetten eşleşmiş kişi (kimliği)
+            self.cloud.send(addr, msg, list(m.files), token)
+        else:
+            self.net.send_mascot(addr, msg, list(m.files), token)
 
     def y_ratio(self, m):
         r = (m.y - self.T) / max(1, self.B - self.T - SPRITE_H)
@@ -1527,7 +2013,8 @@ class App:
 
     def send_away(self, m, side):
         """Maskot fırlatılıp kenardan çıktı."""
-        self._launch(m, self.net.peers[side], side, self.y_ratio(m), abs(m.vx), m.vy, False)
+        target = self.peer_cloud[side] or self.net.peers[side]
+        self._launch(m, target, side, self.y_ratio(m), abs(m.vx), m.vy, False)
 
     def return_home(self, m):
         """Misafir teslimatı bitirip roketle ekrandan çıktı: evine gönder. Evde yukarıdan
@@ -1564,7 +2051,12 @@ class App:
             color = msg.get("color")             # 0.2 renk göndermez → orijinal
             m.color = color if color in PALETTES else DEFAULT_COLOR
             self.mascots.append(m)
-        m.home = (msg["_from"], int(num("port", DEFAULT_PORT)))
+        if msg.get("_home"):                     # internetten geldi
+            m.home = msg["_home"]
+        elif self.contact_by_cloud(msg.get("cloud")):
+            m.home = msg["cloud"]                # internet arkadaşı aynı ağdan doğrudan yolladı
+        else:
+            m.home = (msg["_from"], int(num("port", DEFAULT_PORT)))
         m.came_from = side
         m.files = msg.get("_paths", [])
         m.arrive(side, max(0.0, min(1.0, num("y", 0.5))), num("vx", 8), num("vy", 0))

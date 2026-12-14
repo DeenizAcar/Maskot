@@ -124,22 +124,7 @@ class Net(
     // ---------------------------------------------------- gönderme
     fun send(addr: Pair<String, Int>, msg: JSONObject, files: List<Pair<File, String>>, done: (Boolean) -> Unit) {
         thread(isDaemon = true) {
-            val ok = try {
-                val arr = JSONArray()
-                files.forEach { (f, n) -> arr.put(JSONObject().put("name", n).put("size", f.length())) }
-                msg.put("files", arr)
-                Socket().use { s ->
-                    s.connect(InetSocketAddress(addr.first, addr.second), 3000)
-                    s.soTimeout = 30000
-                    val out = BufferedOutputStream(s.getOutputStream(), 65536)
-                    out.write((msg.toString() + "\n").toByteArray())
-                    files.forEach { (f, _) -> f.inputStream().use { it.copyTo(out, 65536) } }
-                    out.flush()
-                    readLine(s.getInputStream())?.trim() == "ok"
-                }
-            } catch (_: Exception) {
-                false
-            }
+            val ok = sendDirect(addr, msg, files, 3000)
             main.post { done(ok) }
         }
     }
@@ -175,6 +160,25 @@ class Net(
     }
 
     companion object {
+        /** Aynı ağdaki maskota doğrudan TCP ile gönder (engelleyen çağrı). Alındıysa true. */
+        fun sendDirect(addr: Pair<String, Int>, msg: JSONObject, files: List<Pair<File, String>>, connectMs: Int): Boolean =
+            try {
+                val arr = JSONArray()
+                files.forEach { (f, n) -> arr.put(JSONObject().put("name", n).put("size", f.length())) }
+                msg.put("files", arr)
+                Socket().use { s ->
+                    s.connect(InetSocketAddress(addr.first, addr.second), connectMs)
+                    s.soTimeout = 30000
+                    val out = BufferedOutputStream(s.getOutputStream(), 65536)
+                    out.write((msg.toString() + "\n").toByteArray())
+                    files.forEach { (f, _) -> f.inputStream().use { it.copyTo(out, 65536) } }
+                    out.flush()
+                    readLine(s.getInputStream())?.trim() == "ok"
+                }
+            } catch (_: Exception) {
+                false
+            }
+
         fun readLine(inp: InputStream): String? {
             val buf = ByteArrayOutputStream()
             while (true) {

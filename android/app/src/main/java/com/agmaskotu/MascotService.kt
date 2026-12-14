@@ -43,6 +43,8 @@ class MascotService : Service() {
     lateinit var wm: WindowManager
     lateinit var cfg: Config
     lateinit var net: Net
+    lateinit var cloud: Cloud
+    private val cloudAddedAt = HashMap<String, Long>()   // bu oturumda eklenen internet kişileri → zaman
     lateinit var own: Mascot
     val main = Handler(Looper.getMainLooper())
     val mascots = mutableListOf<Mascot>()
@@ -84,8 +86,10 @@ class MascotService : Service() {
         S = max(6, (3.4f * density).roundToInt())
         k = S / 5f
         computeBounds()
-        net = Net(cfg.port, cacheDir, main, { ip, p -> cfg.contactFor(ip, p) }, ::receive, { toast(it) })
+        net = Net(cfg.port, cacheDir, main, ::acceptFrom, ::receive, { toast(it) })
         net.start()
+        cloud = Cloud(cfg, deviceName(), { "${localIp()}:${cfg.port}" }, cacheDir, main, ::onCloudEvent, ::onCloudMascot)
+        cloud.start()
         createEdges()
         createFullscreenProbe()
         own = Mascot(this, cfg.id, isOwn = true).also { it.color = cfg.color; mascots.add(it); it.attach() }
@@ -119,6 +123,7 @@ class MascotService : Service() {
         main.removeCallbacks(updateCheck)
         if (AppState.service === this) AppState.service = null
         if (::net.isInitialized) net.stop()
+        if (::cloud.isInitialized) cloud.stop()
         mascots.toList().forEach { it.detach(); FileUtil.deleteAll(it.files + it.held) }
         edges.values.forEach { (v, _) -> try { wm.removeView(v) } catch (_: Exception) {} }
         fsProbe?.let { try { wm.removeView(it) } catch (_: Exception) {} }
@@ -234,8 +239,8 @@ class MascotService : Service() {
     private fun updateEdges() {
         for ((side, pair) in edges) {
             val c = when {
-                net.peers[side] == null -> 0xFF333333.toInt()      // kimse seçilmemiş
-                net.isOnline(side) -> 0xFF3DDC84.toInt()           // bağlı
+                net.peers[side] == null && cfg.cloudFor(side) == null -> 0xFF333333.toInt()   // kimse seçilmemiş
+                sideOnline(side) -> 0xFF3DDC84.toInt()             // bağlı
                 else -> 0xFF666666.toInt()                         // ulaşılamıyor
             }
             if (edgeColor[side] != c) { edgeColor[side] = c; pair.first.setBackgroundColor(c) }
@@ -279,7 +284,102 @@ class MascotService : Service() {
         own.color = cfg.color
     }
 
-    fun isNetReady() = ::net.isInitialized && ::own.isInitialized
+    fun isNetReady() = ::net.isInitialized && ::own.isInitialized && ::cloud.isInitialized
+
+    fun sideOnline(side: String): Boolean {
+        val cid = cfg.cloudFor(side) ?: return net.isOnline(side)
+        return cloud.online[cid] == true
+    }
+
+    /** Doğrudan gelen bağlantı tanıdık birinden mi? IP'li kişiler, sonra aynı ağdaki internet arkadaşları. */
+    private fun acceptFrom(ip: String, port: Int?): String? {
+        cfg.contactFor(ip, port)?.let { return it }
+        return cfg.contacts.firstOrNull { c -> c.cloud != null && cloud.lan[c.cloud]?.first == ip }?.name
+    }
+
+    fun deviceName(): String =
+        (Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL ?: "Telefon").take(40)
+
+    private fun localIp(): String = try {
+        java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            .filter { it.isUp && !it.isLoopback }
+            .sortedBy { if (it.name.startsWith("wlan")) 0 else 1 }
+            .flatMap { ni -> ni.inetAddresses.toList().filterIsInstance<java.net.Inet4Address>() }
+            .firstOrNull()?.hostAddress ?: ""
+    } catch (_: Exception) { "" }
+
+    // ---------------------------------------------------- internetten eşleşme
+    /** Eşleşme olunca kişi hemen kaydedilir (sunucuda zaten oldu). Boş kenar varsa oraya konur. */
+    fun addCloudContact(id: String, name: String?): String {
+        cfg.contactByCloud(id)?.let { return it.name }
+        cfg.unpairTodo.remove(id)
+        val c = Contact(cfg.uniqueName(name), "", id)
+        cloudAddedAt[id] = System.currentTimeMillis()
+        cfg.contacts = cfg.contacts + c
+        val side = listOf("right", "left").firstOrNull { (if (it == "right") cfg.right else cfg.left) == null }
+        if (side == "right") cfg.right = c.name else if (side == "left") cfg.left = c.name
+        cfg.save()
+        applyConfig()
+        AppState.ui?.cloudAdded(c.copy(), side)
+        return c.name
+    }
+
+    private fun removeCloudContact(id: String): String? {
+        val c = cfg.contactByCloud(id) ?: return null
+        cloud.online.remove(id); cloud.lan.remove(id)
+        cfg.contacts = cfg.contacts - c
+        if (cfg.right == c.name) cfg.right = null
+        if (cfg.left == c.name) cfg.left = null
+        cfg.save()
+        applyConfig()
+        AppState.ui?.cloudRemoved(id)
+        return c.name
+    }
+
+    /** Silinen internet kişilerini sunucuya bildir; ulaşılamazsa sonra (bağlanınca) tekrar dene. */
+    fun unpair(ids: List<String>) {
+        ids.forEach { if (it !in cfg.unpairTodo) cfg.unpairTodo.add(it) }
+        cfg.save()
+        for (id in cfg.unpairTodo.toList()) {
+            cloud.async("POST", "/unpair", JSONObject().put("id", id)) { r ->
+                if (r.ok && cfg.unpairTodo.remove(id)) cfg.save()
+            }
+        }
+    }
+
+    private fun onCloudEvent(ev: JSONObject) {
+        when (ev.optString("type")) {
+            "paired" -> toast("${addCloudContact(ev.optString("id"), ev.optString("name"))} ile eşleştik!")
+            "unpaired" -> removeCloudContact(ev.optString("id"))?.let { toast("$it eşleşmeyi kaldırdı") }
+            "friends" -> {                        // bağlanınca: kapalıyken olanları eşitle
+                val server = ev.optJSONObject("friends") ?: JSONObject()
+                val at = ev.optLong("at")
+                for (c in cfg.contacts.toList()) {
+                    val id = c.cloud ?: continue
+                    if (!server.has(id) && (cloudAddedAt[id] ?: 0L) < at) removeCloudContact(id)
+                }
+                for (id in server.keys()) {
+                    if (id !in cfg.unpairTodo && cfg.contactByCloud(id) == null) addCloudContact(id, server.optString(id))
+                }
+                if (cfg.unpairTodo.isNotEmpty()) unpair(emptyList())
+            }
+        }
+        AppState.ui?.cloudChanged()
+    }
+
+    private fun onCloudMascot(ev: JSONObject, files: List<File>) {
+        val msgId = ev.optString("msgId")
+        val c = cfg.contactByCloud(ev.optString("from"))
+        if (c == null) {                          // kişilerimden silinmiş: kabul etme
+            files.forEach { it.delete() }
+            cloud.ack(msgId, false)
+            return
+        }
+        val msg = ev.optJSONObject("msg") ?: JSONObject()
+        msg.put("_home", c.cloud)
+        receive(msg, "", c.name, files)
+        cloud.ack(msgId, true)
+    }
 
     fun previewColor(c: String) { if (::own.isInitialized) own.color = c }
 
@@ -318,26 +418,30 @@ class MascotService : Service() {
     private fun yRatio(m: Mascot) = ((m.y - T) / max(1, B - T - spriteH)).coerceIn(0f, 1f)
 
     fun sendAway(m: Mascot, side: String) {
-        val addr = net.peers[side] ?: return
-        launch(m, addr, side, yRatio(m), abs(m.vx), m.vy, returning = false)
+        val cid = cfg.cloudFor(side)
+        val addr = if (cid == null) net.peers[side] ?: return else null
+        launch(m, addr, cid, side, yRatio(m), abs(m.vx), m.vy, returning = false)
     }
 
     /** Misafir roketle ekrandan çıktı: evine gönder. Evde yukarıdan girer, paraşütle iner. */
     fun returnHome(m: Mascot) {
         val side = m.exitingSide ?: m.cameFrom
         val h = m.home
-        if (h == null) { m.arrive(side, 0.15f, 10f * k, 0f); return }
-        launch(m, h, side, 0.15f, 10f * k, 0f, returning = true)
+        val hc = m.homeCloud
+        if (h == null && hc == null) { m.arrive(side, 0.15f, 10f * k, 0f); return }
+        launch(m, h, hc, side, 0.15f, 10f * k, 0f, returning = true)
     }
 
-    private fun launch(m: Mascot, addr: Pair<String, Int>, side: String, yr: Float, vx: Float, vy: Float,
-                       returning: Boolean) {
+    /** addr: aynı ağdaki adres (eski yol); cloudId: internetten eşleşmiş kişi (öncelikli). */
+    private fun launch(m: Mascot, addr: Pair<String, Int>?, cloudId: String?, side: String, yr: Float, vx: Float,
+                       vy: Float, returning: Boolean) {
         m.hide()
         // eski alanlar aynen (0.2 bunları bekliyor); yeniler isteğe bağlı. Hızlar PC ölçeğinde.
         val msg = JSONObject().put("type", "mascot").put("owner", m.owner).put("port", cfg.port)
             .put("y", yr.toDouble()).put("vx", (vx / k).toDouble()).put("vy", (vy / k).toDouble())
             .put("v", Ver.PROTOCOL).put("app", Ver.APP).put("color", m.color)
-        net.send(addr, msg, m.files.toList()) { ok ->
+            .put("cloud", cfg.id)                      // internet kişisiysem dönüş adresim
+        val done = { ok: Boolean ->
             if (ok) {
                 FileUtil.deleteAll(m.files)          // bizim kopyalarımızdı, karşıya ulaştı
                 m.files.clear()
@@ -348,6 +452,11 @@ class MascotService : Service() {
                 toast(if (returning) "Evime dönemedim, burada bekliyorum"
                       else "Karşı taraf beni almadı (kişilerinde ekli mi?)")
             }
+        }
+        when {
+            cloudId != null -> cloud.send(cloudId, msg, m.files.toList(), done)
+            addr != null -> net.send(addr, msg, m.files.toList(), done)
+            else -> done(false)
         }
     }
 
@@ -361,7 +470,10 @@ class MascotService : Service() {
                 it.color = if (c in PALETTES) c else DEFAULT_COLOR        // 0.2 renk göndermez
                 mascots.add(it)
             }
-        m.home = ip to msg.optInt("port", Ver.DEFAULT_PORT).let { if (it in 1..65535) it else Ver.DEFAULT_PORT }
+        val viaCloud = msg.optString("_home").ifEmpty { null }
+        m.homeCloud = viaCloud ?: cfg.contactByCloud(msg.optString("cloud"))?.cloud   // internet kişisi
+        m.home = if (m.homeCloud != null) null
+                 else ip to msg.optInt("port", Ver.DEFAULT_PORT).let { if (it in 1..65535) it else Ver.DEFAULT_PORT }
         m.cameFrom = side
         m.files.clear()
         m.files.addAll(files.map { it to it.name })

@@ -1,0 +1,294 @@
+package com.agmaskotu
+
+import android.os.Handler
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.Socket
+import java.net.URL
+import java.net.URLEncoder
+import java.security.SecureRandom
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import javax.net.ssl.SSLSocketFactory
+import kotlin.concurrent.thread
+
+/**
+ * İnternet üzerinden eşleşme ve gönderim (PC'deki Cloud sınıfının aynısı; sunucu: server/ klasörü).
+ * Sunucuya WebSocket ile bağlı kalır (olaylar oradan gelir); istekler ve dosyalar HTTP ile gider.
+ * Arkadaş aynı ağdaysa maskot yine eski yoldan, doğrudan gider.
+ */
+class Cloud(
+    private val cfg: Config,
+    private val name: String,
+    private val lanAddr: () -> String,
+    private val cacheDir: File,
+    private val main: Handler,
+    private val onEvent: (JSONObject) -> Unit,                       // ana iş parçacığında
+    private val onMascot: (ev: JSONObject, files: List<File>) -> Unit, // ana iş parçacığında
+) {
+    private val base = Ver.CLOUD_URL
+    @Volatile var connected = false
+        private set
+    val online = ConcurrentHashMap<String, Boolean>()
+    val lan = ConcurrentHashMap<String, Pair<String, Int>>()          // aynı ağdaki arkadaşın yerel adresi
+    private val waiting = ConcurrentHashMap<String, (Boolean) -> Unit>()
+    @Volatile private var running = true
+    @Volatile private var sock: Socket? = null
+    private val writeLock = Any()
+
+    fun start() { thread(isDaemon = true, name = "maskot-bulut") { loop() } }
+
+    fun stop() {
+        running = false
+        try { sock?.close() } catch (_: Exception) {}
+    }
+
+    // ---------------------------------------------------- HTTP
+    class Reply(val status: Int, val json: JSONObject) {
+        val ok get() = status == 200
+        val error get() = json.optString("error").ifEmpty { "sunucuya ulaşılamadı" }
+    }
+
+    private fun HttpURLConnection.auth() {
+        setRequestProperty("X-Id", cfg.id)
+        setRequestProperty("X-Token", cfg.token)
+        setRequestProperty("User-Agent", "AgMaskotu/${Ver.APP} (Android)")
+        connectTimeout = 15000
+        readTimeout = 60000
+    }
+
+    /** Engelleyen çağrı: ana iş parçacığında kullanma. */
+    fun request(method: String, path: String, body: JSONObject? = null, file: File? = null): Reply {
+        return try {
+            val c = URL(base + path).openConnection() as HttpURLConnection
+            c.requestMethod = method
+            c.auth()
+            when {
+                body != null -> {
+                    val b = body.toString().toByteArray()
+                    c.doOutput = true
+                    c.setRequestProperty("Content-Type", "application/json")
+                    c.setFixedLengthStreamingMode(b.size)
+                    c.outputStream.use { it.write(b) }
+                }
+                file != null -> {
+                    c.doOutput = true
+                    c.readTimeout = 300000
+                    c.setRequestProperty("Content-Type", "application/octet-stream")
+                    c.setFixedLengthStreamingMode(file.length())
+                    c.outputStream.use { out -> file.inputStream().use { it.copyTo(out, 65536) } }
+                }
+            }
+            val code = c.responseCode
+            val text = (if (code < 400) c.inputStream else c.errorStream)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+            c.disconnect()
+            Reply(code, try { JSONObject(text.ifEmpty { "{}" }) } catch (_: Exception) { JSONObject() })
+        } catch (e: Exception) {
+            Reply(0, JSONObject().put("error", "sunucuya ulaşılamadı (${e.message})"))
+        }
+    }
+
+    fun async(method: String, path: String, body: JSONObject?, done: ((Reply) -> Unit)? = null) {
+        thread(isDaemon = true) {
+            val r = request(method, path, body)
+            if (done != null) main.post { done(r) }
+        }
+    }
+
+    // ---------------------------------------------------- olay bağlantısı (WebSocket, RFC 6455)
+    private fun loop() {
+        var delay = 2000L
+        while (running) {
+            val started = System.currentTimeMillis()
+            try {
+                session()
+            } catch (_: Exception) {
+            } finally {
+                try { sock?.close() } catch (_: Exception) {}
+                sock = null
+                val was = connected
+                connected = false
+                online.clear(); lan.clear()
+                if (was) main.post { onEvent(JSONObject().put("type", "disconnected")) }
+            }
+            if (!running) break
+            if (System.currentTimeMillis() - started > 60000) delay = 2000
+            try { Thread.sleep(delay) } catch (_: InterruptedException) { break }
+            delay = minOf(delay * 2, 60000)
+        }
+    }
+
+    private fun session() {
+        val url = URL(base)
+        val port = if (url.port > 0) url.port else 443
+        val s = SSLSocketFactory.getDefault().createSocket(url.host, port)
+        sock = s
+        s.soTimeout = 15000
+        val out = s.getOutputStream()
+        val inp = BufferedInputStream(s.getInputStream())
+        val key = Base64.encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP)
+        val req = "GET /ws HTTP/1.1\r\nHost: ${url.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+            "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n" +
+            "X-Id: ${cfg.id}\r\nX-Token: ${cfg.token}\r\nUser-Agent: AgMaskotu/${Ver.APP} (Android)\r\n" +
+            "X-Name: ${URLEncoder.encode(name, "UTF-8").replace("+", "%20")}\r\nX-Lan: ${lanAddr()}\r\n\r\n"
+        out.write(req.toByteArray()); out.flush()
+        val status = Net.readLine(inp)?.trim() ?: throw EOFException()
+        if (!status.contains(" 101")) throw IOException("el sıkışma reddedildi: $status")
+        while (true) { val l = Net.readLine(inp) ?: throw EOFException(); if (l.trim().isEmpty()) break }
+
+        val asked = System.currentTimeMillis()
+        val fr = request("GET", "/friends")
+        if (fr.ok) {
+            val ev = JSONObject().put("type", "friends").put("friends", fr.json.optJSONObject("friends") ?: JSONObject())
+                .put("at", asked)
+            main.post { onEvent(ev) }
+        }
+        connected = true
+        main.post { onEvent(JSONObject().put("type", "connected")) }
+
+        s.soTimeout = 75000                       // 30 sn'de bir ping atıyoruz; 75 sn ses yoksa bağlantı ölü
+        val pinger = thread(isDaemon = true) {
+            try {
+                while (running && sock === s) {
+                    Thread.sleep(30000)
+                    send(out, 1, "ping".toByteArray())
+                }
+            } catch (_: Exception) {
+                try { s.close() } catch (_: Exception) {}
+            }
+        }
+        val msg = ByteArrayOutputStream()
+        try {
+            while (running) {
+                val b0 = readByte(inp)
+                val b1 = readByte(inp)
+                val op = b0 and 0x0F
+                var len = (b1 and 0x7F).toLong()
+                if (len == 126L) len = ((readByte(inp) shl 8) or readByte(inp)).toLong()
+                else if (len == 127L) { len = 0; repeat(8) { len = (len shl 8) or readByte(inp).toLong() } }
+                if (len > 8_000_000) throw IOException("çerçeve çok büyük")
+                val mask = if (b1 and 0x80 != 0) ByteArray(4).also { readFully(inp, it) } else null
+                val data = ByteArray(len.toInt()).also { readFully(inp, it) }
+                if (mask != null) for (i in data.indices) data[i] = (data[i].toInt() xor mask[i % 4].toInt()).toByte()
+                when (op) {
+                    0, 1 -> {                       // metin (ya da devamı)
+                        msg.write(data)
+                        if (b0 and 0x80 != 0) {
+                            val text = msg.toString("UTF-8"); msg.reset()
+                            if (text != "pong") handle(JSONObject(text))
+                        }
+                    }
+                    8 -> { try { send(out, 8, ByteArray(0)) } catch (_: Exception) {}; return }
+                    9 -> send(out, 10, data)        // sunucu ping'i → pong
+                }
+            }
+        } finally {
+            pinger.interrupt()
+        }
+    }
+
+    private fun readByte(inp: InputStream): Int { val b = inp.read(); if (b < 0) throw EOFException(); return b }
+
+    private fun readFully(inp: InputStream, buf: ByteArray) {
+        var off = 0
+        while (off < buf.size) { val n = inp.read(buf, off, buf.size - off); if (n < 0) throw EOFException(); off += n }
+    }
+
+    /** İstemciden giden çerçeve maskelenmek zorunda. */
+    private fun send(out: OutputStream, op: Int, data: ByteArray) {
+        val f = ByteArrayOutputStream()
+        f.write(0x80 or op)
+        when {
+            data.size < 126 -> f.write(0x80 or data.size)
+            data.size < 65536 -> { f.write(0x80 or 126); f.write(data.size shr 8); f.write(data.size and 0xFF) }
+            else -> { f.write(0x80 or 127); for (i in 7 downTo 0) f.write(((data.size.toLong() shr (8 * i)) and 0xFF).toInt()) }
+        }
+        val mask = ByteArray(4).also { SecureRandom().nextBytes(it) }
+        f.write(mask)
+        for (i in data.indices) f.write(data[i].toInt() xor mask[i % 4].toInt())
+        synchronized(writeLock) { out.write(f.toByteArray()); out.flush() }
+    }
+
+    private fun handle(ev: JSONObject) {
+        when (ev.optString("type")) {
+            "presence" -> {
+                val id = ev.optString("id")
+                online[id] = ev.optBoolean("online")
+                val addr = if (ev.optBoolean("same_net")) parseAddr(ev.optString("lan")) else null
+                if (addr != null) lan[id] = addr else lan.remove(id)
+                main.post { onEvent(ev) }
+            }
+            "sent" -> waiting.remove(ev.optString("msgId"))?.let { cb -> val ok = ev.optBoolean("ok"); main.post { cb(ok) } }
+            "mascot" -> thread(isDaemon = true) { download(ev) }
+            "paired", "unpaired" -> main.post { onEvent(ev) }
+        }
+    }
+
+    // ---------------------------------------------------- alma
+    private fun download(ev: JSONObject) {
+        val msgId = ev.optString("msgId")
+        val arr = ev.optJSONObject("msg")?.optJSONArray("files") ?: JSONArray()
+        val dir = File(cacheDir, "in_" + UUID.randomUUID().toString().take(8))
+        val files = mutableListOf<File>()
+        try {
+            if (arr.length() > 0) dir.mkdirs()
+            for (i in 0 until arr.length()) {
+                val f = uniqueFile(dir, safeName(arr.optJSONObject(i)?.optString("name", "dosya") ?: "dosya"))
+                val c = URL("$base/file/$msgId/$i").openConnection() as HttpURLConnection
+                c.auth()
+                if (c.responseCode != 200) throw IOException("indirilemedi")
+                c.inputStream.use { inp -> f.outputStream().use { inp.copyTo(it, 65536) } }
+                c.disconnect()
+                files.add(f)
+            }
+        } catch (_: Exception) {
+            files.forEach { it.delete() }; dir.delete()
+            ack(msgId, false)
+            return
+        }
+        main.post { onMascot(ev, files) }
+    }
+
+    fun ack(msgId: String, ok: Boolean) = async("POST", "/ack", JSONObject().put("msgId", msgId).put("ok", ok))
+
+    // ---------------------------------------------------- gönderme
+    fun send(to: String, msg: JSONObject, files: List<Pair<File, String>>, done: (Boolean) -> Unit) {
+        thread(isDaemon = true) {
+            val addr = lan[to]                     // aynı ağdaysak önce doğrudan (hızlı, sunucusuz)
+            if (addr != null && Net.sendDirect(addr, JSONObject(msg.toString()), files, 1500)) {
+                main.post { done(true) }
+                return@thread
+            }
+            if (!sendCloud(to, msg, files, done)) main.post { done(false) }
+        }
+    }
+
+    private fun sendCloud(to: String, msg: JSONObject, files: List<Pair<File, String>>, done: (Boolean) -> Unit): Boolean {
+        if (!connected) return false
+        val arr = JSONArray()
+        files.forEach { (f, n) -> arr.put(JSONObject().put("name", n).put("size", f.length())) }
+        val m = JSONObject(msg.toString()).put("files", arr)
+        val b = request("POST", "/send/begin", JSONObject().put("to", to).put("msg", m))
+        if (!b.ok) return false
+        val mid = b.json.optString("msgId")
+        for ((i, p) in files.withIndex()) {
+            if (!request("PUT", "/send/file/$mid/$i", file = p.first).ok) return false
+        }
+        waiting[mid] = done
+        if (!request("POST", "/send/commit", JSONObject().put("msgId", mid)).ok) {
+            waiting.remove(mid)
+            return false
+        }
+        main.postDelayed({ waiting.remove(mid)?.invoke(false) }, 300_000)   // hiç teslim alınmazsa geri gel
+        return true
+    }
+}

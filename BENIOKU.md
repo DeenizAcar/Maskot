@@ -29,7 +29,7 @@ ve yazılar görünmez; tam ekrandan çıkınca geri gelir. Büyütülmüş (max
 Telefonda durum çubuğunu gizleyen uygulamalar (video, oyun) tam ekran sayılır.
 
 ## Yeni proje baloncuğu (sadece PC)
-Program açılır açılmaz maskotun başının sağ üstünde konuşma baloncuğu çıkar; dokunulmazsa 5 dakika sonra kapanır, 2 dakika sonra yine çıkar. İstediğin an açmak
+Ayarlarda **"Yeni proje" baloncuğu kendiliğinden çıksın** işaretliyse (varsayılan: kapalı) program açılır açılmaz maskotun başının sağ üstünde konuşma baloncuğu çıkar; dokunulmazsa 5 dakika sonra kapanır, 2 dakika sonra yine çıkar. Ayar kapalıyken de istediğin an açmak
 için maskota **orta tık** yap ya da ayarlarda **Yeni proje…** düğmesine bas. Baloncuğa repo adını yazıp
 **Enter**'a ya da **➤**'ye basınca, onayından sonra maskot ekranda zıplaya zıplaya şunları yapar:
 1. Görev çubuğundaki Chrome'a zıplar, `github.com/new` sayfasını açar, adı harf harf yazar,
@@ -51,8 +51,20 @@ bakar. Daha yeni bir sürüm varsa notlarını gösterip sorar; "Güncelle" deni
 Maskot arkadaşındayken ya da teslimat sürerken güncelleme beklenir. Yeni sürüm yayınlamak için:
 GitHub'da `v0.6` gibi bir etiketle Release açıp `Maskot.exe` ve `AgMaskotu-x.y.apk` eklemek yeterli.
 
+## İnternetten eşleşme (IP gerekmez, farklı ağlar)
+Ayarlarda **Kod oluştur**'a bas: `mavi-kedi-42` gibi bir kod çıkar (10 dakika geçerli, tek kullanımlık).
+Arkadaşın kendi ayarlarında **Kod gir**'e basıp yazınca ikiniz de birbirinizin kişilerine eklenirsiniz
+(boş bir kenara kendiliğinden konur). Maskot ve dosyalar [Cloudflare](https://workers.cloudflare.com)'daki küçük
+sunucumuz üzerinden gider (`server/` klasörü); dosyalar teslim alınınca sunucudan silinir, alınmazsa 1 saatte silinir.
+Sunucu ikinizi aynı ağda görürse maskot yine eskisi gibi **doğrudan** gider (okulda yan yana: hızlı).
+Kenar şeridi arkadaş çevrimiçiyse yeşildir. Silince eşleşme iki taraftan da kalkar.
+
+Eski yol da duruyor: aynı ağdaysanız IP adresiyle kişi eklemek yine çalışır.
+
 ## Ayarlar (sağ tık)
-- Benim adresim (Kopyala düğmesiyle arkadaşına gönder)
+- Benim adresim (Kopyala düğmesiyle arkadaşına gönder; aynı ağ için)
+- **Kod oluştur / Kod gir**: internetten eşleşme
+- **"Yeni proje" baloncuğu kendiliğinden çıksın** (varsayılan kapalı)
 - Kişiler: ekle / düzenle / sil
 - **Sola atınca** ve **Sağa atınca**: kime gideceği
 - Maskotun ağzındaki dosyaları geri verme (dosyalar yerinde kalır, sadece gönderilmez)
@@ -63,14 +75,13 @@ eklemeli; eklemezse maskotun "beni almadı" deyip geri seker.
 
 ## Kurulum
 ```powershell
-py -m pip install tkinterdnd2 uiautomation
+py -m pip install tkinterdnd2 uiautomation websocket-client
 ```
 ```powershell
 py maskot.py
 ```
 İlk açılışta ayarlar açılır: arkadaşını ekle, sağ ya da sol tarafa ata. Windows Güvenlik Duvarı
-sorarsa izin ver (port 5050). Aynı ağda değilseniz ikiniz de [Tailscale](https://tailscale.com)
-kurun ve oradaki `100.x.x.x` adreslerini kullanın.
+sorarsa izin ver (port 5050). Aynı ağda değilseniz **Kod oluştur / Kod gir** ile eşleşin.
 
 ### Aynı PC'de iki kopyayla deneme
 `config_a.json` ve `config_b.json` hazır (5050 ↔ 5051, A'nın sağı = B, B'nin solu = A):
@@ -89,4 +100,8 @@ start pyw "maskot.py --config config_b.json"
   Alıcı hepsini aldıysa `ok` döner; dönmezse maskot geri seker, dosya kaybolmaz.
 - **Kimlik**: her kurulumun `config.json` içinde rastgele bir `id`'si var. Gelen maskotun `owner`'ı
   benim id'mse "benim maskotum eve döndü", değilse misafirdir.
+- **İnternet**: `server/` (Cloudflare Worker + Durable Objects). Her kurulumun sunucuda bir posta kutusu
+  var; istemci ona WebSocket ile bağlı kalır, olaylar (gelen maskot, eşleşme, çevrimiçi) oradan gelir,
+  dosyalar HTTP ile 1 MB'lık parçalar hâlinde gider. Kimlik: `config.json`'daki `id` + gizli `token`.
+  Sunucuyu kurmak: `cd server` → `npx wrangler deploy`.
 - **Sahne**: teslimat, sırayla tetiklenen küçük adımlar (`walk_to(x, then=...)`, `fly_doc(..., then=...)`).

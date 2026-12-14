@@ -31,21 +31,27 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import org.json.JSONArray
+import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import kotlin.concurrent.thread
 
 /** Ayarlar ekranı: PC'deki ayarlar penceresinin aynısı. */
-class MainActivity : Activity() {
+class MainActivity : Activity(), AppState.CloudListener {
     private lateinit var cfg: Config
     private var contacts = mutableListOf<Contact>()
     private var right: String? = null
     private var left: String? = null
     private var color = DEFAULT_COLOR
-    private var saved = ""
+    // kaydedilmiş hâl (değişiklik var mı diye karşılaştırmak için)
+    private var savedContacts = listOf<Contact>()
+    private var savedRight: String? = null
+    private var savedLeft: String? = null
+    private var savedColor = DEFAULT_COLOR
 
     private lateinit var permBox: LinearLayout
     private lateinit var addrText: TextView
+    private lateinit var cloudText: TextView
     private lateinit var contactsBox: LinearLayout
     private lateinit var leftSpin: Spinner
     private lateinit var rightSpin: Spinner
@@ -132,11 +138,122 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        AppState.ui = this
+        syncCloudContacts()
         refreshPermission()
         ensureRunning()
         refreshAddr()
         renderContacts()
         refreshFiles()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (AppState.ui === this) AppState.ui = null
+    }
+
+    // ---------------------------------------------------- internetten eşleşme olayları (servisten)
+    override fun cloudAdded(c: Contact, side: String?) {
+        if (contacts.any { it.cloud == c.cloud }) return
+        c.name = cfg.uniqueName(c.name, contacts)
+        contacts.add(c)
+        savedContacts = savedContacts + c.copy()
+        if (side == "right") { if (right == null) right = c.name; savedRight = c.name }
+        if (side == "left") { if (left == null) left = c.name; savedLeft = c.name }
+        refreshSpinners(); renderContacts(); changed()
+    }
+
+    override fun cloudRemoved(id: String) {
+        val gone = contacts.filter { it.cloud == id }.map { it.name } + savedContacts.filter { it.cloud == id }.map { it.name }
+        contacts.removeAll { it.cloud == id }
+        savedContacts = savedContacts.filter { it.cloud != id }
+        if (right in gone) right = null
+        if (left in gone) left = null
+        if (savedRight in gone) savedRight = null
+        if (savedLeft in gone) savedLeft = null
+        refreshSpinners(); renderContacts(); changed()
+    }
+
+    override fun cloudChanged() = renderContacts()
+
+    /** Ekran arkadayken olan eşleşme değişikliklerini al (kaydedilmiş hâle göre: kullanıcının
+     *  henüz kaydetmediği silmeler geri gelmesin). */
+    private fun syncCloudContacts() {
+        val now = cfg.contacts.filter { it.cloud != null }
+        for (c in savedContacts.filter { it.cloud != null }) {
+            if (now.none { it.cloud == c.cloud }) cloudRemoved(c.cloud!!)
+        }
+        for (c in now) {
+            if (savedContacts.none { it.cloud == c.cloud }) {
+                val side = when (c.name) { cfg.right -> "right"; cfg.left -> "left"; else -> null }
+                cloudAdded(c.copy(), side)
+            }
+        }
+    }
+
+    private fun service() = AppState.service?.takeIf { it.isNetReady() }
+
+    private fun createCode() {
+        val svc = service() ?: run { Toast.makeText(this, "Maskot çalışmıyor", Toast.LENGTH_SHORT).show(); return }
+        svc.cloud.async("POST", "/pair/create", JSONObject().put("name", svc.deviceName())) { r ->
+            if (isFinishing) return@async
+            if (!r.ok) { Toast.makeText(this, "Kod alınamadı: ${r.error}", Toast.LENGTH_LONG).show(); return@async }
+            val code = r.json.optString("code")
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("kod", code))
+            AlertDialog.Builder(this)
+                .setTitle("Eşleşme kodu")
+                .setMessage("Arkadaşına bu kodu söyle:\n\n      $code\n\n(panoya kopyalandı)\n" +
+                    "${r.json.optInt("minutes", 10)} dakika geçerli, tek kullanımlık. Arkadaşın \"Kod gir\" ile yazınca " +
+                    "ikiniz de birbirinizin kişilerine eklenirsiniz; aynı ağda olmanıza gerek yok.")
+                .setPositiveButton("Tamam", null)
+                .show()
+        }
+    }
+
+    private fun enterCode() {
+        val svc = service() ?: run { Toast.makeText(this, "Maskot çalışmıyor", Toast.LENGTH_SHORT).show(); return }
+        val e = EditText(this).apply {
+            hint = "ör. mavi-kedi-42"; setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        val box = LinearLayout(this).apply {
+            val p = (20 * dp).toInt()
+            setPadding(p, (8 * dp).toInt(), p, 0)
+            addView(e, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        val d = AlertDialog.Builder(this)
+            .setTitle("Arkadaşının verdiği kod")
+            .setView(box)
+            .setPositiveButton("Eşleş", null)
+            .setNegativeButton("İptal", null)
+            .setCancelable(false)
+            .create()
+        val cancel = {
+            if (e.text.toString().isNotBlank()) confirm("Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç") { d.dismiss() }
+            else d.dismiss()
+        }
+        d.setOnShowListener {
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val code = e.text.toString().trim()
+                if (code.isEmpty()) { e.error = "Kodu yaz"; return@setOnClickListener }
+                it.isEnabled = false
+                svc.cloud.async("POST", "/pair/join", JSONObject().put("code", code).put("name", svc.deviceName())) { r ->
+                    it.isEnabled = true
+                    if (!r.ok) { e.error = r.error; return@async }
+                    d.dismiss()
+                    val name = svc.addCloudContact(r.json.optString("id"), r.json.optString("name"))
+                    Toast.makeText(this, "\"$name\" kişilerine eklendi", Toast.LENGTH_LONG).show()
+                }
+            }
+            d.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener { cancel() }
+            if (Build.VERSION.SDK_INT >= 33) {
+                d.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { cancel() }
+            }
+        }
+        d.setOnKeyListener { _, code, ev ->
+            if (code == KeyEvent.KEYCODE_BACK) { if (ev.action == KeyEvent.ACTION_UP) cancel(); true } else false
+        }
+        d.show()
     }
 
     // ---------------------------------------------------- çalışma kopyası
@@ -145,14 +262,19 @@ class MainActivity : Activity() {
         right = cfg.right
         left = cfg.left
         color = cfg.color
-        saved = snapshot()
+        markSaved()
     }
 
-    private fun snapshot(): String = JSONArray()
-        .put(JSONArray().apply { contacts.forEach { put(it.name + "\u0000" + it.addr) } })
-        .put(right ?: "").put(left ?: "").put(color).toString()
+    private fun markSaved() {
+        savedContacts = contacts.map { it.copy() }
+        savedRight = right; savedLeft = left; savedColor = color
+    }
 
-    private fun dirty() = snapshot() != saved
+    private fun snapshotOf(cs: List<Contact>, r: String?, l: String?, col: String): String = JSONArray()
+        .put(JSONArray().apply { cs.forEach { put(it.name + "\u0000" + it.addr + "\u0000" + (it.cloud ?: "")) } })
+        .put(r ?: "").put(l ?: "").put(col).toString()
+
+    private fun dirty() = snapshotOf(contacts, right, left, color) != snapshotOf(savedContacts, savedRight, savedLeft, savedColor)
 
     private fun changed() {
         if (::saveBtn.isInitialized) saveBtn.isEnabled = dirty()
@@ -198,6 +320,12 @@ class MainActivity : Activity() {
         col.addView(tv("Benim adresim", 16f, true))
         addrText = tv("")
         col.addView(row(grow(addrText), btn("Kopyala") { copyAddr() }))
+        col.addView(tv("(aynı ağdakiler için; farklı ağdan eşleşmek için aşağıdaki kodu kullan)", 12f))
+
+        col.addView(tv("İnternetten eşleş", 16f, true))
+        cloudText = tv("", 12f)
+        col.addView(cloudText)
+        col.addView(row(btn("Kod oluştur") { createCode() }, btn("Kod gir") { enterCode() }))
 
         col.addView(tv("Kişiler", 16f, true))
         contactsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -273,8 +401,19 @@ class MainActivity : Activity() {
     private fun renderContacts() {
         contactsBox.removeAllViews()
         if (contacts.isEmpty()) contactsBox.addView(tv("Henüz kimse yok. Arkadaşını ekle.", 13f))
-        val net = AppState.service?.let { if (it.isNetReady()) it.net else null }
+        val svc = service()
+        val net = svc?.net
+        val cloud = svc?.cloud
+        if (::cloudText.isInitialized) cloudText.text =
+            if (cloud?.connected == true) "(sunucuya bağlı)" else "(sunucuya bağlanılıyor…)"
         for (c in contacts) {
+            if (c.cloud != null) {
+                val where = if (cloud?.online?.get(c.cloud) == true)
+                    "çevrimiçi" + (if (cloud.lan[c.cloud] != null) ", aynı ağda" else "") else "çevrimdışı"
+                val t = tv("${c.name} — internet ($where)", 14f)
+                contactsBox.addView(row(grow(t), btn("Düzenle") { contactForm(c) }, btn("Sil") { deleteContact(c) }))
+                continue
+            }
             val ver = parseAddr(c.addr)?.let { net?.peerVersion?.get(it) }
             val t = tv("${c.name} — ${c.addr}" + (ver?.let { "  (sürüm $it)" } ?: ""), 14f)
             contactsBox.addView(row(grow(t), btn("Düzenle") { contactForm(c) }, btn("Sil") { deleteContact(c) }))
@@ -341,6 +480,7 @@ class MainActivity : Activity() {
     private fun contactForm(c: Contact?) {
         val name0 = c?.name ?: ""
         val addr0 = c?.addr ?: ""
+        val isCloud = c?.cloud != null                 // internet kişisi: sadece adı değişir
         val ne = EditText(this).apply { hint = "Ad"; setText(name0); setSingleLine() }
         val ae = EditText(this).apply {
             hint = "Adres: 192.168.1.20 veya 100.64.0.2:5050"
@@ -351,7 +491,8 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             val p = (20 * dp).toInt()
             setPadding(p, (8 * dp).toInt(), p, 0)
-            addView(ne); addView(ae)
+            addView(ne)
+            if (isCloud) addView(tv("Bağlantı: internet (kodla eşleşti)", 13f)) else addView(ae)
         }
         val d = AlertDialog.Builder(this)
             .setTitle(if (c == null) "Kişi ekle" else "Kişiyi düzenle")
@@ -361,7 +502,7 @@ class MainActivity : Activity() {
             .setCancelable(false)
             .create()
         val cancel = {
-            val changed = ne.text.toString().trim() != name0 || ae.text.toString().trim() != addr0
+            val changed = ne.text.toString().trim() != name0 || (!isCloud && ae.text.toString().trim() != addr0)
             if (changed) confirm("Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç") { d.dismiss() }
             else d.dismiss()
         }
@@ -370,12 +511,13 @@ class MainActivity : Activity() {
                 val n = ne.text.toString().trim()
                 val a = ae.text.toString().trim()
                 if (n.isEmpty()) { ne.error = "Ad boş olamaz"; return@setOnClickListener }
-                if (parseAddr(a) == null) { ae.error = "Adres geçersiz"; return@setOnClickListener }
+                if (!isCloud && parseAddr(a) == null) { ae.error = "Adres geçersiz"; return@setOnClickListener }
                 if (n != name0 && contacts.any { it.name == n }) { ne.error = "Bu adla bir kişi var"; return@setOnClickListener }
                 if (c == null) contacts.add(Contact(n, a)) else {
                     if (left == c.name) left = n              // ad değiştiyse sağ/sol seçimini taşı
                     if (right == c.name) right = n
-                    c.name = n; c.addr = a
+                    c.name = n
+                    if (!isCloud) c.addr = a
                 }
                 d.dismiss()
                 refreshSpinners(); renderContacts(); changed()
@@ -395,8 +537,11 @@ class MainActivity : Activity() {
     }
 
     private fun deleteContact(c: Contact) {
-        confirm("\"${c.name}\" (${c.addr}) kişilerden silinsin mi?\nBu kişiden artık maskot ve dosya kabul edilmez.",
-            "Sil", "Vazgeç") {
+        val text = if (c.cloud != null)
+            "\"${c.name}\" (internet) kişilerden silinsin mi?\nKaydedince eşleşme iki taraftan da kalkar; " +
+                "yeniden eklemek için yeni kod gerekir."
+        else "\"${c.name}\" (${c.addr}) kişilerden silinsin mi?\nBu kişiden artık maskot ve dosya kabul edilmez."
+        confirm(text, "Sil", "Vazgeç") {
             contacts.remove(c)
             if (left == c.name) left = null
             if (right == c.name) right = null
@@ -432,13 +577,20 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------- kaydet / iptal / çıkış
     private fun save() {
+        val kept = contacts.mapNotNull { it.cloud }.toSet()
+        val removed = cfg.contacts.mapNotNull { it.cloud }.filter { it !in kept }
         cfg.contacts = contacts.map { it.copy() }
         cfg.right = right
         cfg.left = left
         cfg.color = color
         cfg.save()
         AppState.service?.applyConfig()
-        saved = snapshot()
+        if (removed.isNotEmpty()) {
+            val svc = service()
+            if (svc != null) svc.unpair(removed)
+            else { cfg.unpairTodo.addAll(removed.filter { it !in cfg.unpairTodo }); cfg.save() }   // açılınca bildirilir
+        }
+        markSaved()
         changed()
         Toast.makeText(this, "Kaydedildi", Toast.LENGTH_SHORT).show()
         finish()
