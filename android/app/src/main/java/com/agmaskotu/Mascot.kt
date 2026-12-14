@@ -32,10 +32,16 @@ class SpriteView(ctx: Context, private val rows: List<String>, private val color
 class MascotView(ctx: Context, private val m: Mascot) : View(ctx) {
     private val p = Paint()
     var topOff = 0
+    var airPad = 0                     // havadayken çevresine eklenen görünmez yakalama payı
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent) = m.onTouch(e)
-    override fun onDraw(c: Canvas) = m.draw(c, p, topOff)
+    override fun onDraw(c: Canvas) {
+        c.save()
+        c.translate(airPad.toFloat(), airPad.toFloat())
+        m.draw(c, p, topOff)
+        c.restore()
+    }
 }
 
 /** Ekrandaki bir maskot: benimki ya da arkadaştan gelen misafir. */
@@ -128,11 +134,15 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         if (!attached) return
         // paraşüt, başta dosya, ünlem, zarf ya da şapka: pencere yukarı uzar
         val top = chute || held.isNotEmpty() || files.isNotEmpty() || sayTo != null || (HATS[hat]?.row ?: 0) < 0
-        lp.x = x.toInt() - s.pad
-        lp.y = (if (top) y - s.canopyH else y).toInt()
-        lp.width = s.winW
-        lp.height = (if (top) s.winH else s.spriteH) + if (rocket != 0) ROCKET_EXTRA_ROWS * s.S else 0
+        // Havada uçarken parmakla yakalamak zor: pencere her yandan görünmez bir payla büyür
+        // (pencerenin saydam kısmı da dokunuşu alır). Yerdeyken alttaki uygulamalara engel olmasın diye yok.
+        val air = if (!dragging && !busy && rocket == 0 && !onGround()) (s.spriteW * 0.6f).toInt() else 0
+        lp.x = x.toInt() - s.pad - air
+        lp.y = (if (top) y - s.canopyH else y).toInt() - air
+        lp.width = s.winW + 2 * air
+        lp.height = (if (top) s.winH else s.spriteH) + (if (rocket != 0) ROCKET_EXTRA_ROWS * s.S else 0) + 2 * air
         view.topOff = if (top) s.canopyH else 0
+        view.airPad = air
         try { s.wm.updateViewLayout(view, lp) } catch (_: Exception) {}
         view.invalidate()
     }
@@ -235,7 +245,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
             }
         }
         if (onGround && walkDir != 0) {
-            val sp = if (exitingSide != null) 3.5f else if (busy) 1.8f else 1f   // eve dönerken koşar
+            val sp = if (exitingSide != null) 3.5f else if (busy) 3.6f else 1f   // teslimatta ve eve dönerken koşar
             vx = walkDir * 1.5f * k * sp
         }
 

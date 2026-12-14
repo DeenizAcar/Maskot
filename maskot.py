@@ -74,7 +74,7 @@ CLOUD_SEND_TIMEOUT = 300      # internetten giden maskot bu kadar sn içinde tes
 APP_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 DEFAULT_PORT = 5050
 
-SCALE = 5
+SCALE = 4.5               # bir sprite pikseli kaç ekran pikseli (%10 küçültüldü)
 GRAVITY = 0.9
 BOUNCE = 0.45
 FLOOR_FRICTION = 0.85
@@ -164,8 +164,8 @@ LEGS_A = [".X.X....X.X.", ".X.X....X.X."]
 LEGS_B = ["X.X......X.X", "X.X......X.X"]
 MOUTH_PIXELS = [(4, 4), (4, 5), (4, 6), (4, 7), (5, 5), (5, 6)]   # (satır, sütun)
 CHEEK_ROWS = (3, 4, 5)    # yanaklar şişince gövdenin iki yanına eklenen satırlar
-SPRITE_W = len(SPRITE_BODY[0]) * SCALE
-SPRITE_H = (len(SPRITE_BODY) + 2) * SCALE
+SPRITE_W = round(len(SPRITE_BODY[0]) * SCALE)      # pencere ölçüleri tam sayı olmalı
+SPRITE_H = round((len(SPRITE_BODY) + 2) * SCALE)
 
 CANOPY = [
     ".....WWCCWW.....",
@@ -178,8 +178,8 @@ CHUTE_ORANGE = "#d4643c"
 CHUTE_CREAM = "#f2dcc0"
 STRING = "#9a9a9a"
 STRING_ROWS = 4
-PAD = (len(CANOPY[0]) * SCALE - SPRITE_W) // 2
-CANOPY_H = (len(CANOPY) + STRING_ROWS) * SCALE
+PAD = round(len(CANOPY[0]) * SCALE - SPRITE_W) // 2
+CANOPY_H = round((len(CANOPY) + STRING_ROWS) * SCALE)
 WIN_W = SPRITE_W + 2 * PAD
 # Roket (sağa bakan hâli; sola giderken aynalanır). Maskot üstüne oturur: gövdenin 7. satırından
 # başlar, bacakların yerini alır. W gövde, R burun/kanat, B pencere, F alev (titrer).
@@ -192,7 +192,7 @@ ROCKET = [
 ROCKET_COLORS = {"W": "#e8e8ec", "R": "#d63a3a", "B": "#4aa3df"}
 FLAME_COLORS = ("#ffb020", "#ff6a00")
 ROCKET_ROW = 7                                       # gövdede başladığı satır
-ROCKET_H = (ROCKET_ROW + len(ROCKET) - len(SPRITE_BODY) - 2) * SCALE   # gövdenin altına taşan kısım
+ROCKET_H = round((ROCKET_ROW + len(ROCKET) - len(SPRITE_BODY) - 2) * SCALE)  # gövdenin altına taşan kısım
 ROCKET_PUSH = 0.55        # roketin ivmesi (kare başına)
 WIN_H = CANOPY_H + SPRITE_H + ROCKET_H
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff"}
@@ -359,6 +359,23 @@ def as_url(text):
     if m and (m.group(4) or m.group(2).lower() in COMMON_TLDS):
         return "https://" + t
     return None
+
+
+def split_links(text):
+    """Yazıyı parçalara böler: [(parça, adres ya da None)]. Mesajlardaki bağlantılar tıklanabilir olsun diye;
+    sondaki noktalama ve çevreleyen parantez/tırnak bağlantıya dahil edilmez."""
+    out, pos = [], 0
+    for m in re.finditer(r"\S+", text):
+        tok = m.group()
+        lead = len(tok) - len(tok.lstrip("([{\"'«"))
+        core = tok[lead:].rstrip(".,;:!?)]}\"'»")
+        url = as_url(core) if core else None
+        if url:
+            start = m.start() + lead
+            out += [(text[pos:start], None), (core, url)]
+            pos = start + len(core)
+    out.append((text[pos:], None))
+    return [(t, u) for t, u in out if t]
 
 
 def text_to_file(text):
@@ -1094,6 +1111,21 @@ class Mascot:
             self.canvas.dnd_bind("<<DropEnter>>", self.on_drop_enter)
             self.canvas.dnd_bind("<<DropLeave>>", self.on_drop_leave)
             self.canvas.dnd_bind("<<Drop>>", self.on_drop)
+        # Havadayken yakalama payı: maskot penceresinin saydam kısmı tıklamayı alttaki uygulamaya
+        # geçirir, uçan maskotu tutmak zorlaşır. Havadayken arkasında neredeyse görünmez (%1)
+        # daha büyük bir pencere durur; tıklanınca maskotun kendisine basılmış gibi davranır.
+        self.hit = tk.Toplevel(app.root)
+        self.hit.overrideredirect(True)
+        self.hit.attributes("-topmost", True)
+        self.hit.attributes("-alpha", 0.01)
+        self.hit.configure(bg="black", cursor="hand2")
+        self.hit.withdraw()
+        self.hit_shown = False
+        self.hit.bind("<ButtonPress-1>", self.on_press)
+        self.hit.bind("<B1-Motion>", self.on_drag)
+        self.hit.bind("<ButtonRelease-1>", self.on_release)
+        self.hit.bind("<Double-Button-1>", self.on_double)
+        self.hit.bind("<Button-3>", lambda e: app.open_settings(self))
 
         pl, pt, pr, pb = app.primary
         self.x = (pl + pr) / 2 - SPRITE_W / 2 + random.randint(-200, 200)
@@ -1131,9 +1163,11 @@ class Mascot:
     def hide(self):
         self.away = True
         self.win.withdraw()
+        self.place_hit(False)
 
     def destroy(self):
         self.win.destroy()
+        self.hit.destroy()
         if self in self.app.mascots:
             self.app.mascots.remove(self)
 
@@ -1494,7 +1528,22 @@ class Mascot:
             d[4] -= 1
         self.dust = [d for d in self.dust if d[4] > 0]
         self.win.geometry(f"{WIN_W}x{WIN_H}+{int(self.x) - PAD}+{int(self.y) - CANOPY_H}")
+        airborne = not (self.on_ground() or self.busy or self.rocket or self.scripted or self.perched)
+        self.place_hit(airborne or (self.dragging and self.hit_shown))   # sürüklerken bırakılana kadar kalır
         self.draw()
+
+    def place_hit(self, show):
+        """Havadaki maskotun çevresindeki görünmez yakalama penceresi (her yandan gövde genişliğinin %60'ı)."""
+        show = show and not self.away and not self.app.fs_hidden
+        if show:
+            m = int(SPRITE_W * 0.6)
+            self.hit.geometry(f"{SPRITE_W + 2 * m}x{SPRITE_H + 2 * m}+{int(self.x) - m}+{int(self.y) - m}")
+            if not self.hit_shown:
+                self.hit.deiconify()
+                self.win.lift()                       # maskot yakalama penceresinin önünde kalsın
+        elif self.hit_shown:
+            self.hit.withdraw()
+        self.hit_shown = show
 
     def physics(self):
         a = self.app
@@ -1526,7 +1575,7 @@ class Mascot:
                 self.walk_dir = 1 if d > 0 else -1
 
         if on_ground and self.walk_dir:
-            speed = 3.5 if self.exiting_side else (1.8 if self.busy else 1)   # eve dönerken koşar
+            speed = 3.5 if self.exiting_side else (3.6 if self.busy else 1)   # teslimatta ve eve dönerken koşar
             self.vx = self.walk_dir * WALK_SPEED * speed
 
         if (not self.chute and self.vy > 0 and abs(self.vx) < 8
@@ -2059,12 +2108,12 @@ class Settings:
             if e.get("dir") == "out":
                 state = {True: "✓ iletildi", False: "✗ gitmedi"}.get(e.get("ok"), "gidiyor…")
                 lt.insert("end", f"Sen → {e.get('who', '?')}  ·  {when}  ·  {state}\n", "meta_out")
-                lt.insert("end", f"{e.get('text', '')}\n", "body_out")
+                insert_linked(lt, f"{e.get('text', '')}\n", ("body_out",), self.app.open_link)
                 if e.get("ok") is True and self.msg_status.cget("text").startswith("Maskotun mesajı"):
                     self.set_status(f"Mesaj {e.get('who')} kişisine iletildi ✓", "ok")
             else:
                 lt.insert("end", f"{e.get('who', '?')}  ·  {when}\n", "meta_in")
-                lt.insert("end", f"{e.get('text', '')}\n", "body_in")
+                insert_linked(lt, f"{e.get('text', '')}\n", ("body_in",), self.app.open_link)
         lt.config(state="disabled")
         lt.see("end")
 
@@ -3452,6 +3501,20 @@ class App:
 
 
 # ---------------------------------------------------------------- mesaj baloncuğu
+def insert_linked(tw, text, tags, open_url):
+    """Text kutusuna yazıyı ekler; içindeki web adresleri mavi, altı çizili ve tıklanabilir olur."""
+    tw.tag_configure("link", foreground="#3d7fd9", underline=True)
+    for part, url in split_links(text):
+        if not url:
+            tw.insert("end", part, tags)
+            continue
+        tag = f"link{int(tw.index('end').split('.')[0])}_{len(tw.tag_names())}"
+        tw.insert("end", part, tags + ("link", tag))
+        tw.tag_bind(tag, "<Button-1>", lambda e, u=url: (open_url(u), "break")[1])
+        tw.tag_bind(tag, "<Enter>", lambda e: tw.config(cursor="hand2"))
+        tw.tag_bind(tag, "<Leave>", lambda e, c=tw.cget("cursor"): tw.config(cursor=c))
+
+
 class SayBubble:
     """Misafir maskotun başının üstünde, getirdiği mesajı gösteren konuşma baloncuğu.
     Tıklayınca kapanır; "cevap yaz" ayarların Mesaj sekmesini o kişiye açar."""
@@ -3469,9 +3532,21 @@ class SayBubble:
         who = sender + (f"  ·  {m.mname}" if m.mname else "")
         t1 = c.create_text(x, y, text=who, anchor="nw", font=("Segoe UI", 9, "bold"), fill="#a0522d")
         y = c.bbox(t1)[3] + 4
-        t2 = c.create_text(x, y, text=text, anchor="nw", width=self.W - 2 * self.PADX,
-                           font=("Segoe UI", 11), fill="#1f1f1f")
-        y = c.bbox(t2)[3] + 6
+        # mesaj: içindeki bağlantılar tıklanabilir (tarayıcıda açılır)
+        tw = tk.Text(c, width=1, height=1, wrap="word", font=("Segoe UI", 11), fg="#1f1f1f", bg="#fffdf8",
+                     relief="flat", bd=0, highlightthickness=0, cursor="hand2", padx=0, pady=0)
+        insert_linked(tw, text, (), lambda u: app.open_link(u))
+        # bağlantıya tıklamak baloncuğu kapatmasın; yazının geri kalanına tıklamak kapatır
+        tw.bind("<Button-1>", lambda e: None if "link" in tw.tag_names(f"@{e.x},{e.y}") else self.close())
+        tw.config(state="disabled")
+        # yükseklik: kutu henüz ekranda değilken satır sayısı ölçülemez; aynı yazı tipi ve genişlikle
+        # görünmez bir yazı çizip ölçülür
+        mw = self.W - 2 * self.PADX
+        probe = c.create_text(0, 0, text=text, anchor="nw", width=mw - 4, font=("Segoe UI", 11))
+        th = c.bbox(probe)[3] - c.bbox(probe)[1] + 4
+        c.delete(probe)
+        c.create_window(x, y, window=tw, anchor="nw", width=mw, height=th)
+        y += th + 6
         reply = c.create_text(x, y, text="↩ cevap yaz", anchor="nw", font=("Segoe UI", 9, "underline"),
                               fill="#3d7fd9", activefill="#1f4f99")
         c.create_text(self.W - self.PADX, y, text="kapat ✕", anchor="ne", font=("Segoe UI", 9), fill="#888")

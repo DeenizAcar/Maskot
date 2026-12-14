@@ -88,6 +88,8 @@ konuşma baloncuğunda söyler, sonra evine döner. Baloncuktaki **↩ cevap yaz
 Arkadaşın çevrimdışıysa ya da ulaşılamazsa maskot **geri seker**; mesajın kaybolmaz, yazdığın kutuya geri konur.
 **Son mesajlar** listesinde gidenler (✓ iletildi / ✗ gitmedi) ve gelenler görünür; **Geçmişi temizle** onay ister.
 Ağzında dosya varken mesaj gönderirsen önce sorar: dosyalar da mesajla birlikte gider.
+Mesajdaki bağlantılar (baloncukta ve **Son mesajlar**'da) mavi ve tıklanabilir; tarayıcıda açılır, baloncuk kapanmaz.
+`https://` yazmasan da olur: `youtube.com/watch?v=...` gibi adresler de bağlantı sayılır (maskota sürüklenen ya da paylaşılan yazıda da).
 
 ## Görünüm: renk, aksesuar, ad, ses
 - **Renk**: hazır renkler ya da **+** ile istediğin renk (gözler koyu renklerde açık olur).
@@ -95,6 +97,8 @@ Ağzında dosya varken mesaj gönderirsen önce sorar: dosyalar da mesajla birli
 - **Ad**: maskotunun adı (en çok 20 harf), mesaj baloncuğunda görünür.
 - Renk, aksesuar ve ad arkadaşının ekranında da görünür (eski sürümler görmezden gelir).
 - **Sesler**: yutma, fırlatma, gelme, mesaj ve zıplamada kısa, kısık 8-bit sesler (ayardan kapatılır).
+- Havada uçarken ya da paraşütle inerken çevresinde görünmez bir yakalama payı olur: tam üstüne basmasan da tutarsın.
+- Teslimatta iki maskot birbirine koşarak buluşur.
 - Hareketler: yere inince basıklaşır, zıplarken uzar, sert inişte toz kalkar, dururken nefes alır, etrafına bakınır.
 
 ## Ayarlar (sağ tık / çift dokun)

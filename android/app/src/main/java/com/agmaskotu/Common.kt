@@ -1,6 +1,11 @@
 package com.agmaskotu
 
 import android.content.Context
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.TextPaint
+import android.text.style.ClickableSpan
+import android.view.View
 import android.net.Uri
 import android.provider.OpenableColumns
 import org.json.JSONArray
@@ -393,4 +398,24 @@ object FileUtil {
             f.parentFile?.let { if (it.list()?.isEmpty() == true) it.delete() }
         }
     }
+}
+
+/** Mesaj yazısındaki web adreslerini mavi, altı çizili ve tıklanabilir yapar (PC'deki split_links ile aynı
+ *  kural: https'siz "youtube.com/..." da sayılır; sondaki noktalama ve çevreleyen parantez/tırnak dahil edilmez).
+ *  TextView'e movementMethod = LinkMovementMethod verilmeli. */
+fun linkify(text: String, open: (String) -> Unit): CharSequence {
+    val sb = SpannableString(text)
+    for (m in Regex("\\S+").findAll(text)) {
+        val tok = m.value
+        val lead = tok.length - tok.trimStart('(', '[', '{', '"', '\'', '«').length
+        val core = tok.substring(lead).trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '»')
+        if (core.isEmpty()) continue
+        val url = FileUtil.bareUrl(core) ?: continue
+        val start = m.range.first + lead
+        sb.setSpan(object : ClickableSpan() {
+            override fun onClick(w: View) { open(url) }
+            override fun updateDrawState(ds: TextPaint) { super.updateDrawState(ds); ds.color = 0xFF3D7FD9.toInt() }
+        }, start, start + core.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+    return sb
 }

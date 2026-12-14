@@ -83,7 +83,7 @@ class MascotService : Service() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         cfg = AppState.config(this)
         density = resources.displayMetrics.density
-        S = max(6, (3.4f * density).roundToInt())
+        S = max(5, (3.06f * density).roundToInt())       // %10 küçültüldü (eskiden 3.4)
         k = S / 5f
         computeBounds()
         net = Net(cfg.port, cacheDir, main, ::acceptFrom, ::receive, { toast(it) })
@@ -726,7 +726,7 @@ class MascotService : Service() {
         } catch (_: Exception) { null }
     }
 
-    private fun openLink(url: String) {
+    fun openLink(url: String) {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: Exception) {

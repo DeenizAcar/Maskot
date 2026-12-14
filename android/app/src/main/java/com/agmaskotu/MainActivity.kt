@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
+import android.text.method.LinkMovementMethod
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -628,10 +629,17 @@ class MainActivity : Activity(), AppState.CloudListener {
             val g = if (out) Gravity.END else Gravity.START
             msgLogBox.addView(tv(meta, 11f).apply { gravity = g; setTextColor(0xFF8A8178.toInt()) },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            msgLogBox.addView(tv(e.optString("text"), 14f).apply {
+            msgLogBox.addView(tv("", 14f).apply {
+                text = linkify(e.optString("text")) { openUrl(it) }            // bağlantılar tıklanabilir
+                movementMethod = LinkMovementMethod.getInstance()
                 gravity = g; setTextColor(if (out) 0xFFB85C3E.toInt() else 0xFF2B2B2B.toInt()); setPadding(0, 0, 0, (6 * dp).toInt())
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
+    }
+
+    private fun openUrl(url: String) {
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+        catch (_: Exception) { Toast.makeText(this, "Bağlantıyı açacak uygulama yok", Toast.LENGTH_SHORT).show() }
     }
 
     private fun clearLog() {

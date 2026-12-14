@@ -8,6 +8,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.text.TextUtils
+import android.text.method.LinkMovementMethod
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
@@ -80,6 +81,7 @@ class SayBubble(private val s: MascotService, private val m: Mascot, sender: Str
                 ms: Long, private val onDone: () -> Unit) {
     private val d = s.density
     private val w = (260 * d).toInt()
+    private var linkHit = false
     private val view = LinearLayout(s).apply {
         orientation = LinearLayout.VERTICAL
         val p = (12 * d).toInt()
@@ -93,8 +95,12 @@ class SayBubble(private val s: MascotService, private val m: Mascot, sender: Str
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END
         })
         addView(TextView(s).apply {
-            this.text = text; setTextColor(0xFF1F1F1F.toInt()); textSize = 15f; maxLines = 8
+            // bağlantılar tıklanabilir (tarayıcıda açılır; baloncuk açık kalır), yazının geri kalanı kapatır
+            this.text = linkify(text) { linkHit = true; s.openLink(it) }; setTextColor(0xFF1F1F1F.toInt()); textSize = 15f; maxLines = 8
             ellipsize = TextUtils.TruncateAt.END; setPadding(0, (2 * d).toInt(), 0, (4 * d).toInt())
+            movementMethod = LinkMovementMethod.getInstance(); highlightColor = Color.TRANSPARENT
+            // bağlantı dokunuşu önce işlenir (tıklama sonradan kuyruktan gelir): bağlantıysa kapatma
+            setOnClickListener { if (!linkHit) close(); linkHit = false }
         })
         addView(LinearLayout(s).apply {
             orientation = LinearLayout.HORIZONTAL
