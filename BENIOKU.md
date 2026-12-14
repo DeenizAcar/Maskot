@@ -23,6 +23,11 @@ Onun maskotu ekranda değilse (o da bir yere gitmişse) senin maskotun dosyayı 
 Dosyasız giden (ya da teslimatı biten) maskot karşı ekranda **10 saniye** kimse ona dokunmazsa
 (sürükleme, tıklama, dosya bırakma) rokete binip evine uçar. Eve ulaşamazsa 20 saniye sonra tekrar dener.
 
+## Tam ekranda gizlenme
+Önde tam ekran bir şey varken (oyun, tam ekran video, F11, sunum) maskot, kenar şeritleri, klasör, baloncuk
+ve yazılar görünmez; tam ekrandan çıkınca geri gelir. Büyütülmüş (maximize) pencere tam ekran sayılmaz.
+Telefonda durum çubuğunu gizleyen uygulamalar (video, oyun) tam ekran sayılır.
+
 ## Yeni proje baloncuğu (sadece PC)
 Maskotun başının sağ üstünde arada bir (10–20 dakikada bir) konuşma baloncuğu çıkar. İstediğin an açmak
 için maskota **orta tık** yap ya da ayarlarda **Yeni proje…** düğmesine bas. Baloncuğa repo adını yazıp

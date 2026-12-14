@@ -107,12 +107,15 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         targetX = null; onArrive = null; exitingSide = null
         rocket = 0; rocketLit = false
         lastTouch = now()
-        attach()
+        if (!s.fsHidden) attach()
         render()
     }
 
     fun render() {
-        if (away || !attached) return
+        if (away) return
+        if (s.fsHidden) { detach(); return }          // tam ekran uygulama var: görünme, dokunuşu da tutma
+        if (!attached) attach()
+        if (!attached) return
         val top = chute || held.isNotEmpty()           // paraşüt ya da başta dosya varsa pencere yukarı uzar
         lp.x = x.toInt() - s.pad
         lp.y = (if (top) y - s.canopyH else y).toInt()

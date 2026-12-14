@@ -249,6 +249,48 @@ def work_area():
     return r.l, r.t, r.r, r.b
 
 
+def fullscreen_active():
+    """Önde tam ekran bir pencere var mı (oyun, tam ekran video, F11, sunum)?
+    1) Windows'un kendi bildirimi: tam ekran uygulama / Direct3D tam ekran / sunum modu.
+    2) Öndeki pencere bulunduğu ekranın tamamını kaplıyor ve "büyütülmüş" değil
+       (büyütülmüş pencere görev çubuğunu kapatmaz, o tam ekran sayılmaz)."""
+    try:
+        u = ctypes.windll.user32
+        state = ctypes.c_int(0)
+        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0 \
+                and state.value in (2, 3, 4):   # QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE
+            return True
+        hwnd = u.GetForegroundWindow()
+        if not hwnd or u.IsZoomed(hwnd) or u.IsIconic(hwnd):
+            return False
+        pid = ctypes.c_ulong()
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == os.getpid():
+            return False                        # kendi pencerelerimiz
+        cls = ctypes.create_unicode_buffer(64)
+        u.GetClassNameW(hwnd, cls, 64)
+        if cls.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+            return False                        # masaüstü ve görev çubuğu
+        class RECT(ctypes.Structure):
+            _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long),
+                        ("r", ctypes.c_long), ("b", ctypes.c_long)]
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT), ("rcWork", RECT),
+                        ("dwFlags", ctypes.c_ulong)]
+        wr = RECT()
+        u.GetWindowRect(hwnd, ctypes.byref(wr))
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        u.MonitorFromWindow.restype = ctypes.c_void_p
+        mon = u.MonitorFromWindow(hwnd, 2)      # MONITOR_DEFAULTTONEAREST
+        if not u.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi)):
+            return False
+        m = mi.rcMonitor
+        return wr.l <= m.l and wr.t <= m.t and wr.r >= m.r and wr.b >= m.b
+    except Exception:
+        return False
+
+
 def downloads_dir():
     """Windows'un gerçek İndirilenler klasörü (taşınmış olsa bile)."""
     try:
@@ -559,7 +601,8 @@ class Mascot:
         self.target_x = self.on_arrive = self.exiting_side = None
         self.rocket, self.rocket_lit = 0, False
         self.last_touch = time.time()
-        self.win.deiconify()
+        if not self.app.fs_hidden:                     # tam ekran varken görünmez kalır
+            self.win.deiconify()
 
     def mouth_pos(self):
         return self.x + SPRITE_W / 2, self.y + 4.5 * SCALE
@@ -1130,6 +1173,7 @@ class App:
         self.auto_open = auto_open    # gelen dosyayı teslimattan sonra aç (testlerde kapalı)
         self.L, self.T, self.R, self.B = work_area()
 
+        self.fs_hidden = False        # önde tam ekran bir pencere var: maskotlar ve şeritler gizli
         self.inbox = queue.Queue()
         self.net = Network(self.port, self.inbox, self.contact_for)
         self.mascots = []
@@ -1168,7 +1212,31 @@ class App:
         self.update_running = False
         self.cleanup_old_exe()
         root.after(5000, self.auto_check_updates)
+        self.check_fullscreen()
         self.tick()
+
+    # ---------------------------------------------------- tam ekran
+    def overlay_windows(self):
+        """Programın ekrana koyduğu tüm katmanlar (ayarlar ve onay pencereleri hariç)."""
+        wins = [w for w, _ in self.portals.values()]
+        wins += [m.win for m in self.mascots if not m.away]
+        if self.bubble:
+            wins.append(self.bubble.win)
+        if self.folder:
+            wins.append(self.folder[0])
+        return wins
+
+    def check_fullscreen(self):
+        """Yarım saniyede bir: önde tam ekran bir şey (oyun, video, sunum) varsa her şeyi gizle."""
+        fs = fullscreen_active()
+        if fs != self.fs_hidden:
+            self.fs_hidden = fs
+            for w in self.overlay_windows():
+                try:
+                    w.withdraw() if fs else w.deiconify()
+                except tk.TclError:
+                    pass
+        self.root.after(500, self.check_fullscreen)
 
     # ---------------------------------------------------- otomatik güncelleme
     @staticmethod
@@ -1356,6 +1424,7 @@ class App:
         """Arada bir kendiliğinden baloncuk çıkar (Chrome, GitHub Desktop, Claude kuruluysa)."""
         o = self.own
         if (self.tools_ready and not self.bubble and not self.project and not self.settings
+                and not self.fs_hidden
                 and not o.away and not o.busy and not o.dragging and not o.files):
             self.open_bubble(auto=True)
         self.schedule_bubble()
@@ -1629,6 +1698,8 @@ class App:
         c.configure(cursor="hand2")
         c.bind("<Button-1>", lambda e: self.open_saved())
         w.geometry(f"{fw}x{fh}+{int(x)}+{int(y)}")
+        if self.fs_hidden:
+            w.withdraw()
         self.folder = (w, x, y)
         self.folder_saved = []
         token = object()
@@ -1674,6 +1745,8 @@ class App:
         self.toast_at(m.x + SPRITE_W / 2, m.y - CANOPY_H + 20, text, ms)
 
     def toast_at(self, cx, bottom, text, ms, clickable=False):
+        if self.fs_hidden:                       # tam ekran (oyun, video) varken yazı da çıkmaz
+            return
         w = tk.Toplevel(self.root)
         w.overrideredirect(True)
         w.attributes("-topmost", True)

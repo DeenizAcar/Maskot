@@ -58,6 +58,11 @@ class MascotService : Service() {
     val winH get() = canopyH + spriteH
     var L = 0; var T = 0; var R = 0; var B = 0
 
+    /** Önde tam ekran bir uygulama var (durum çubuğu gizli): maskotlar, şeritler, klasör görünmez. */
+    var fsHidden = false
+        private set
+    private var fsProbe: View? = null
+
     private val edges = HashMap<String, Pair<View, WindowManager.LayoutParams>>()
     private val edgeColor = HashMap<String, Int>()
     private var folderView: View? = null
@@ -82,6 +87,7 @@ class MascotService : Service() {
         net = Net(cfg.port, cacheDir, main, { ip, p -> cfg.contactFor(ip, p) }, ::receive, { toast(it) })
         net.start()
         createEdges()
+        createFullscreenProbe()
         own = Mascot(this, cfg.id, isOwn = true).also { it.color = cfg.color; mascots.add(it); it.attach() }
         applyConfig()
         AppState.service = this
@@ -115,6 +121,7 @@ class MascotService : Service() {
         if (::net.isInitialized) net.stop()
         mascots.toList().forEach { it.detach(); FileUtil.deleteAll(it.files + it.held) }
         edges.values.forEach { (v, _) -> try { wm.removeView(v) } catch (_: Exception) {} }
+        fsProbe?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         hideFolder()
         super.onDestroy()
     }
@@ -196,6 +203,34 @@ class MascotService : Service() {
         }
     }
 
+    /**
+     * Görünmez, dokunulmaz, ekran boyu bir katman: önde tam ekran (video, oyun) bir uygulama
+     * durum çubuğunu gizleyince bu katmana gelen boşluk bilgisi (insets) değişir.
+     */
+    private fun createFullscreenProbe() {
+        val v = View(this)
+        val lp = WindowManager.LayoutParams(
+            1, WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply { gravity = Gravity.TOP or Gravity.START; alpha = 0f }
+        v.setOnApplyWindowInsetsListener { _, insets ->
+            setFullscreen(!insets.isVisible(WindowInsets.Type.statusBars()))
+            insets
+        }
+        try { wm.addView(v, lp); fsProbe = v } catch (_: Exception) {}
+    }
+
+    private fun setFullscreen(fs: Boolean) {
+        if (fs == fsHidden) return
+        fsHidden = fs
+        val vis = if (fs) View.INVISIBLE else View.VISIBLE
+        edges.values.forEach { (v, _) -> v.visibility = vis }
+        if (fs) hideFolder()
+        mascots.toList().forEach { it.render() }      // tam ekranda pencereler kaldırılır, sonra geri gelir
+    }
+
     private fun updateEdges() {
         for ((side, pair) in edges) {
             val c = when {
@@ -252,7 +287,9 @@ class MascotService : Service() {
         startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
+    fun toast(t: String) {
+        if (!fsHidden) Toast.makeText(this, t, Toast.LENGTH_SHORT).show()   // tam ekranda yazı da çıkmaz
+    }
 
     // ---------------------------------------------------- dosya yedirme
     fun feed(items: List<Pair<File, String>>) {
@@ -477,6 +514,7 @@ class MascotService : Service() {
     // ---------------------------------------------------- küçük görseller
     private fun showFolder(x: Int, y: Int) {
         hideFolder()
+        if (fsHidden) return                                  // tam ekran varken klasör de çıkmaz
         val v = SpriteView(this, FOLDER, FOLDER_COLORS, S).apply { setOnClickListener { openDownloads() } }
         val lp = overlayParams(FOLDER[0].length * S, FOLDER.size * S, touchable = true).apply {
             this.x = x; this.y = y

@@ -20,7 +20,7 @@ import java.util.UUID
  * Telefonda ekran ölçeği farklı olduğu için gönderirken k'ya bölünür, alırken k ile çarpılır.
  */
 object Ver {
-    const val APP = "0.5"
+    const val APP = "0.6"
     const val PROTOCOL = 3
     const val DEFAULT_PORT = 5050
 }
