@@ -29,7 +29,7 @@ ve yazılar görünmez; tam ekrandan çıkınca geri gelir. Büyütülmüş (max
 Telefonda durum çubuğunu gizleyen uygulamalar (video, oyun) tam ekran sayılır.
 
 ## Yeni proje baloncuğu (sadece PC)
-Maskotun başının sağ üstünde arada bir (10–20 dakikada bir) konuşma baloncuğu çıkar. İstediğin an açmak
+Program açılır açılmaz maskotun başının sağ üstünde konuşma baloncuğu çıkar; dokunulmazsa 5 dakika sonra kapanır, 2 dakika sonra yine çıkar. İstediğin an açmak
 için maskota **orta tık** yap ya da ayarlarda **Yeni proje…** düğmesine bas. Baloncuğa repo adını yazıp
 **Enter**'a ya da **➤**'ye basınca, onayından sonra maskot ekranda zıplaya zıplaya şunları yapar:
 1. Görev çubuğundaki Chrome'a zıplar, `github.com/new` sayfasını açar, adı harf harf yazar,

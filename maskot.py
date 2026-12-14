@@ -1207,7 +1207,9 @@ class App:
         self.bubble = None              # açık konuşma baloncuğu
         self.project = None             # süren yeni proje sahnesi (ProjectRun)
         self.tools_ready = project_tools_ready()
-        self.schedule_bubble()
+        self.bubble_timer = None
+        if self.tools_ready:
+            self.schedule_bubble(BUBBLE_FIRST_MS)
         self.update_declined = set()    # bu oturumda "Sonra" denen sürümler (bir daha sorma)
         self.update_running = False
         self.cleanup_old_exe()
@@ -1417,17 +1419,28 @@ class App:
         self.root.after(16, self.tick)
 
     # ---------------------------------------------------- yeni proje: baloncuk ve sahne
-    def schedule_bubble(self):
-        self.root.after(int(random.uniform(*BUBBLE_EVERY) * 1000), self.auto_bubble)
+    def schedule_bubble(self, ms):
+        """Döngüde tek bir zamanlayıcı olsun: yenisi kurulunca eskisi iptal edilir."""
+        if self.bubble_timer:
+            self.root.after_cancel(self.bubble_timer)
+        self.bubble_timer = self.root.after(ms, self.auto_bubble)
 
     def auto_bubble(self):
-        """Arada bir kendiliğinden baloncuk çıkar (Chrome, GitHub Desktop, Claude kuruluysa)."""
+        """Kendiliğinden baloncuk (Chrome, GitHub Desktop, Claude kuruluysa). Uygun an değilse
+        birazdan tekrar dener; baloncuk açıksa kapanınca döngü sürer (on_bubble_closed)."""
+        self.bubble_timer = None
+        if not self.tools_ready or self.bubble:
+            return
         o = self.own
-        if (self.tools_ready and not self.bubble and not self.project and not self.settings
-                and not self.fs_hidden
-                and not o.away and not o.busy and not o.dragging and not o.files):
-            self.open_bubble(auto=True)
-        self.schedule_bubble()
+        if (self.project or self.settings or self.fs_hidden
+                or o.away or o.busy or o.dragging or o.files):
+            self.schedule_bubble(BUBBLE_RETRY_MS)
+            return
+        self.open_bubble(auto=True)
+
+    def on_bubble_closed(self):
+        if self.tools_ready:
+            self.schedule_bubble(BUBBLE_GAP_MS)
 
     def open_bubble(self, auto):
         if self.project:
@@ -1768,8 +1781,11 @@ class App:
 # Chrome'da repoyu açar, GitHub Desktop ile indirir, Claude Code'da o klasörü açar.
 # Düğmeler Windows UI Automation ile bulunur ve basılır (fare imleci oynamaz); maskot her
 # düğmeye basmadan önce üstüne zıplar. Yazarken klavyeye gerçekten tuş gönderilir.
-BUBBLE_EVERY = (10 * 60, 20 * 60)    # kendiliğinden baloncuk aralığı (sn, rastgele)
-BUBBLE_SHOW_MS = 25000               # kendiliğinden çıkan baloncuk dokunulmazsa kaybolur
+# Baloncuk döngüsü: açılır açılmaz çıkar, dokunulmazsa 5 dk sonra kapanır, 2 dk bekleyip yine çıkar.
+BUBBLE_FIRST_MS = 1500               # açılışta (pencereler yerleşsin diye kısa bekleme)
+BUBBLE_SHOW_MS = 5 * 60 * 1000       # dokunulmazsa bu kadar ekranda kalır
+BUBBLE_GAP_MS = 2 * 60 * 1000        # kapandıktan sonra yeniden çıkmadan önce bekleme
+BUBBLE_RETRY_MS = 5000               # maskot meşgul/uzakta/tam ekran: kısa aralıkla yeniden dene
 BUBBLE_W, BUBBLE_H, BUBBLE_TAIL = 290, 86, 16
 REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 TR_ASCII = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
@@ -1871,6 +1887,7 @@ class Bubble:
             return
         if self.app.bubble is self:
             self.app.bubble = None
+            self.app.on_bubble_closed()          # 2 dk sonra yeniden
         self.win.destroy()
 
     def send(self):
