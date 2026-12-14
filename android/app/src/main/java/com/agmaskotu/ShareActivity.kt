@@ -17,7 +17,8 @@ class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val uris = urisFrom(intent)
-        if (uris.isEmpty()) {
+        val text = if (uris.isEmpty()) intent.getStringExtra(Intent.EXTRA_TEXT) else null   // link ya da yazı
+        if (uris.isEmpty() && text.isNullOrBlank()) {
             Toast.makeText(this, "Paylaşılan dosya yok", Toast.LENGTH_SHORT).show()
             finish(); return
         }
@@ -29,7 +30,7 @@ class ShareActivity : Activity() {
         val app = applicationContext
         // dosya okuma izni bu ekran açıkken geçerli: kopyalama bitince kapan
         thread {
-            val files = FileUtil.copyUris(app, uris)
+            val files = if (text != null) listOfNotNull(FileUtil.textToFile(app, text)) else FileUtil.copyUris(app, uris)
             runOnUiThread { Feeder.feed(app, files); finish() }
         }
     }

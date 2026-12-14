@@ -48,6 +48,8 @@ class MainActivity : Activity(), AppState.CloudListener {
     private var savedRight: String? = null
     private var savedLeft: String? = null
     private var savedColor = DEFAULT_COLOR
+    private var openLinks = true
+    private var savedOpenLinks = true
 
     private lateinit var permBox: LinearLayout
     private lateinit var addrText: TextView
@@ -262,19 +264,20 @@ class MainActivity : Activity(), AppState.CloudListener {
         right = cfg.right
         left = cfg.left
         color = cfg.color
+        openLinks = cfg.openLinks
         markSaved()
     }
 
     private fun markSaved() {
         savedContacts = contacts.map { it.copy() }
-        savedRight = right; savedLeft = left; savedColor = color
+        savedRight = right; savedLeft = left; savedColor = color; savedOpenLinks = openLinks
     }
 
-    private fun snapshotOf(cs: List<Contact>, r: String?, l: String?, col: String): String = JSONArray()
+    private fun snapshotOf(cs: List<Contact>, r: String?, l: String?, col: String, links: Boolean): String = JSONArray()
         .put(JSONArray().apply { cs.forEach { put(it.name + "\u0000" + it.addr + "\u0000" + (it.cloud ?: "")) } })
-        .put(r ?: "").put(l ?: "").put(col).toString()
+        .put(r ?: "").put(l ?: "").put(col).put(links).toString()
 
-    private fun dirty() = snapshotOf(contacts, right, left, color) != snapshotOf(savedContacts, savedRight, savedLeft, savedColor)
+    private fun dirty() = snapshotOf(contacts, right, left, color, openLinks) != snapshotOf(savedContacts, savedRight, savedLeft, savedColor, savedOpenLinks)
 
     private fun changed() {
         if (::saveBtn.isInitialized) saveBtn.isEnabled = dirty()
@@ -373,6 +376,11 @@ class MainActivity : Activity(), AppState.CloudListener {
             changed()
         }
         col.addView(rg)
+        col.addView(android.widget.CheckBox(this).apply {
+            text = "Gelen bağlantıları tarayıcıda hemen aç"
+            isChecked = openLinks
+            setOnCheckedChangeListener { _, v -> openLinks = v; changed() }
+        })
 
         col.addView(tv("Dosya", 16f, true))
         filesText = tv("", 14f)
@@ -583,6 +591,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         cfg.right = right
         cfg.left = left
         cfg.color = color
+        cfg.openLinks = openLinks
         cfg.save()
         AppState.service?.applyConfig()
         if (removed.isNotEmpty()) {

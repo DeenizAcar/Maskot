@@ -32,7 +32,10 @@ monitörün dış kenarındadır. Monitör takıp çıkarınca kendini ayarlar.
 - **Dosyalar**
 - **Klasörler**: otomatik zip'lenir, karşıda (PC ve telefon) yine klasör olarak İndirilenler'e açılır.
 - **Sürüklenen yazı**: `.txt` dosyası olur (ilk kelimeler dosya adı).
-- **Sürüklenen bağlantı** (adres çubuğundan): `.url` olur, karşıda çift tıklayınca tarayıcıda açılır.
+- **Sürüklenen bağlantı** (adres çubuğundan, ya da telefonda Chrome'da Paylaş > "Maskota yedir"): karşıya varınca
+  doğrudan tarayıcıda açılır (PC ve telefon; ayarlardan kapatılabilir, o zaman `.url` olarak İndirilenler'e kaydedilir).
+
+Ağzında dosya taşıyan maskotun başında sarı bir **ünlem** durur (sende de, karşıya vardığında da), teslim edince kaybolur.
 
 ## "Claude" yazısına zıplama (PC)
 Maskot birkaç saniyede bir ekranı Windows'un kendi yazı tanımasıyla okur. Ekranda **yeni** bir "Claude"
@@ -83,6 +86,7 @@ Eski yol da duruyor: aynı ağdaysanız IP adresiyle kişi eklemek yine çalış
 - **Kod oluştur / Kod gir**: internetten eşleşme
 - **"Yeni proje" baloncuğu kendiliğinden çıksın** (varsayılan kapalı)
 - **"Claude" yazısına zıplasın** (varsayılan açık)
+- **Gelen bağlantıları tarayıcıda hemen aç** (varsayılan açık)
 - Kişiler: ekle / düzenle / sil
 - **Sola atınca** ve **Sağa atınca**: kime gideceği
 - Maskotun ağzındaki dosyaları geri verme (dosyalar yerinde kalır, sadece gönderilmez)

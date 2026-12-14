@@ -117,7 +117,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         if (s.fsHidden) { detach(); return }          // tam ekran uygulama var: görünme, dokunuşu da tutma
         if (!attached) attach()
         if (!attached) return
-        val top = chute || held.isNotEmpty()           // paraşüt ya da başta dosya varsa pencere yukarı uzar
+        val top = chute || held.isNotEmpty() || files.isNotEmpty()   // paraşüt, başta dosya ya da ünlem: pencere yukarı uzar
         lp.x = x.toInt() - s.pad
         lp.y = (if (top) y - s.canopyH else y).toInt()
         lp.width = s.winW
@@ -321,7 +321,20 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
                 }
             }
         }
-        if (chute) drawChute(c, p) else if (held.isNotEmpty()) drawDoc(c, p, top)
+        if (chute) drawChute(c, p)
+        else if (held.isNotEmpty()) drawDoc(c, p, top)
+        else if (files.isNotEmpty()) drawExcl(c, p, top)   // ağzında dosya var: başında ünlem
+    }
+
+    private fun drawExcl(c: Canvas, p: Paint, top: Int) {
+        val ds = maxOf(2, (s.S * 0.8f).roundToInt())
+        val bob = if ((frame / 10) % 2 == 1) -2 * s.density else 0f
+        val x0 = s.winW / 2f - EXCL[0].length * ds / 2f
+        val y0 = top - EXCL.size * ds - s.S * 0.6f + bob
+        for ((r, line) in EXCL.withIndex()) for ((col, ch) in line.withIndex()) {
+            p.color = EXCL_COLORS[ch] ?: continue
+            c.drawRect(x0 + col * ds, y0 + r * ds, x0 + (col + 1) * ds, y0 + (r + 1) * ds, p)
+        }
     }
 
     private fun drawChute(c: Canvas, p: Paint) {

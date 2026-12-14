@@ -149,6 +149,18 @@ CHUTE_SWAY = 1.3
 DOC = ["WWWW.", "WWWWW", "WGGGW", "WWWWW", "WGGGW", "WWWWW"]
 DOC_COLORS = {"W": "#f4f4f4", "G": "#9aa4b0"}
 DOC_SCALE = 4
+EXCL = [                   # dosya taşıyan maskotun başındaki ünlem
+    "KKK",
+    "KYK",
+    "KYK",
+    "KYK",
+    "KKK",
+    "...",
+    "KKK",
+    "KYK",
+    "KKK",
+]
+EXCL_COLORS = {"K": "#2b2b2b", "Y": "#ffcc00"}
 FOLDER = [
     "YYYY......",
     "YYYYYYYYYY",
@@ -268,8 +280,14 @@ def text_to_file(text):
     """Sürüklenen yazıdan dosya: tek satırlık bağlantıysa .url (çift tıkla tarayıcıda açılır), değilse .txt."""
     text = text.strip()
     tmp = tempfile.mkdtemp(prefix="maskot_out_")
+    urls = re.findall(r"https?://[^\s\"'<>]+", text, re.I)
     if URL_RE.match(text):
         url = text if text.lower().startswith("http") else "https://" + text
+    elif len(urls) == 1 and all(len(l) < 200 for l in text.replace(urls[0], "").splitlines()):
+        url = urls[0]                                 # "başlık + adres" gibi: yine bağlantı
+    else:
+        url = None
+    if url:
         host = urllib.parse.urlparse(url).netloc.replace("www.", "") or "baglanti"
         path = os.path.join(tmp, re.sub(r"[^\w.-]", "_", host)[:60] + ".url")
         with open(path, "w", encoding="utf-8") as f:
@@ -284,6 +302,21 @@ def text_to_file(text):
     return path
 
 
+def url_of(path):
+    """.url kısayolundaki http(s) adresi; değilse None. Sadece web adresleri açılır (dosya:// vb. asla)."""
+    if not path.lower().endswith(".url") or not os.path.isfile(path) or os.path.getsize(path) > 64 * 1024:
+        return None
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            for line in f:
+                if line.strip().lower().startswith("url="):
+                    url = line.strip()[4:].strip()
+                    return url if re.match(r"^https?://[^\s\"']+$", url, re.I) else None
+    except OSError:
+        pass
+    return None
+
+
 # ---------------------------------------------------------------- yardımcılar
 def load_config(path):
     cfg = {}
@@ -296,6 +329,7 @@ def load_config(path):
     cfg.setdefault("left", None)
     cfg.setdefault("bubble", False)       # "yeni proje" baloncuğu kendiliğinden çıksın mı (varsayılan: hayır)
     cfg.setdefault("claude_jump", True)   # ekranda "Claude" yazısı çıkınca üstüne zıplasın mı
+    cfg.setdefault("open_links", True)    # gelen bağlantılar tarayıcıda kendiliğinden açılsın mı
     if cfg.get("color") not in PALETTES:
         cfg["color"] = DEFAULT_COLOR
     changed = False
@@ -1029,6 +1063,16 @@ class Mascot:
                 px(row, col, mouth)
         if self.chute:
             self.draw_chute()
+        elif self.files and not self.held:               # ağzında dosya var: başının üstünde ünlem
+            bob = -2 if (self.frame // 10) % 2 else 0
+            ew, eh = len(EXCL[0]) * DOC_SCALE, len(EXCL) * DOC_SCALE
+            x0, y0 = WIN_W / 2 - ew / 2, CANOPY_H - eh - 3 + bob
+            for r, line in enumerate(EXCL):
+                for col, ch in enumerate(line):
+                    if ch in EXCL_COLORS:
+                        c.create_rectangle(x0 + col * DOC_SCALE, y0 + r * DOC_SCALE,
+                                           x0 + (col + 1) * DOC_SCALE, y0 + (r + 1) * DOC_SCALE,
+                                           fill=EXCL_COLORS[ch], width=0)
         elif self.held:                                  # başının üstünde dosya
             bob = 2 if (self.frame // 10) % 2 else 0
             dw, dh = len(DOC[0]) * DOC_SCALE, len(DOC) * DOC_SCALE
@@ -1359,7 +1403,7 @@ class Settings:
         cfg = app.cfg
         self.contacts = copy.deepcopy(cfg["contacts"])
         self.saved = self.snapshot_of(self.contacts, cfg["right"], cfg["left"], cfg["color"], cfg["bubble"],
-                                      cfg["claude_jump"])
+                                      cfg["claude_jump"], cfg["open_links"])
 
         w = self.win = tk.Toplevel(app.root)
         w.title("Maskot Ayarları")
@@ -1426,6 +1470,9 @@ class Settings:
                                   + ("" if CLAUDE_OCR else "  (bu bilgisayarda yazı tanıma yok)"),
                        variable=self.claude_var, anchor="w",
                        state="normal" if CLAUDE_OCR else "disabled").pack(fill="x")
+        self.links_var = tk.BooleanVar(value=cfg["open_links"])
+        tk.Checkbutton(body, text="Gelen bağlantıları tarayıcıda hemen aç",
+                       variable=self.links_var, anchor="w").pack(fill="x")
 
         if mascot.files:
             ff = tk.Frame(body)
@@ -1453,15 +1500,15 @@ class Settings:
         w.focus_force()
 
     @staticmethod
-    def snapshot_of(contacts, right, left, color, bubble, claude):
-        return json.dumps([contacts, right, left, color, bubble, claude], sort_keys=True)
+    def snapshot_of(contacts, right, left, color, bubble, claude, links):
+        return json.dumps([contacts, right, left, color, bubble, claude, links], sort_keys=True)
 
     def snapshot(self):
         def val(side):
             v = self.side_vars[side][0].get()
             return None if v == self.NOBODY else v
         return self.snapshot_of(self.contacts, val("right"), val("left"), self.color_var.get(),
-                                self.bubble_var.get(), self.claude_var.get())
+                                self.bubble_var.get(), self.claude_var.get(), self.links_var.get())
 
     def preview_color(self):
         """Seçince maskot hemen o renge boyanır; İptal edilirse eski rengine döner."""
@@ -1713,6 +1760,7 @@ class Settings:
         bubble_was = cfg["bubble"]
         cfg["bubble"] = self.bubble_var.get()
         cfg["claude_jump"] = self.claude_var.get()
+        cfg["open_links"] = self.links_var.get()
         if not cfg["claude_jump"] and self.app.own.perched:
             self.app.unperch(self.app.own)
         save_config(self.app.cfg_path, cfg)
@@ -2509,17 +2557,33 @@ class App:
                 saved = self.save_files(files)
                 self.folder_bump()
                 self.folder_saved = saved
-                if saved:
-                    name = os.path.basename(saved[0]) if len(saved) == 1 else f"{len(saved)} dosya"
+                links = [u for u in map(url_of, saved) if u] if self.cfg.get("open_links") else []
+                others = [p for p in saved if not url_of(p)] if links else saved
+                if links:                            # gelen bağlantılar doğrudan tarayıcıda açılır
+                    host = urllib.parse.urlparse(links[0]).netloc.replace("www.", "")
+                    self.toast_at(fx + fw / 2, fy - (30 if others else 0),
+                                  f"Bağlantı açıldı: {host}" if len(links) == 1 else f"{len(links)} bağlantı açıldı",
+                                  6000)
+                    if self.auto_open:
+                        for i, u in enumerate(links):
+                            self.root.after(700 + i * 300, lambda u=u: self.open_link(u))
+                if others:
+                    name = os.path.basename(others[0]) if len(others) == 1 else f"{len(others)} dosya"
                     self.toast_at(fx + fw / 2, fy, f"{name} → İndirilenler  (aç: klasöre tıkla)", 6000,
                                   clickable=True)
                     if self.auto_open:
-                        self.root.after(900, lambda: self.open_received(saved))
+                        self.root.after(900, lambda: self.open_received(others))
                 m.blink_until = time.time() + 0.3
                 self.root.after(300, after)
             m.held = []
             self.fly_doc((hx, hy), (fx + fw / 2, fy + fh / 2), frames=22, arc=50, then=landed)
         m.walk_to(stand, lambda: self.root.after(200, drop))
+
+    def open_link(self, url):
+        try:
+            os.startfile(url)                          # varsayılan tarayıcı (Chrome vb.)
+        except OSError as e:
+            print("bağlantı açılamadı:", e, file=sys.stderr)
 
     def open_received(self, saved):
         """Teslimat bitince: tek resimse resim görüntüleyicide, değilse Dosya Gezgini'nde

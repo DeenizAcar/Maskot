@@ -568,21 +568,46 @@ class MascotService : Service() {
                     folderBump()
                     m.blinkUntil = now() + 300
                     thread {                                   // büyük dosyada ekran donmasın
-                        val saved = files.mapNotNull { (f, n) -> saveToDownloads(f, n)?.let { n to it } }
+                        // bağlantılar (.url) kaydedilmez, doğrudan tarayıcıda açılır
+                        val links = if (cfg.openLinks) files.mapNotNull { (f, _) -> urlOf(f)?.also { f.delete() } } else emptyList()
+                        val rest = if (links.isEmpty()) files else files.filter { it.first.exists() }
+                        val saved = rest.mapNotNull { (f, n) -> saveToDownloads(f, n)?.let { n to it } }
                         main.post {
+                            links.forEachIndexed { i, u -> main.postDelayed({ openLink(u) }, 700L + i * 300) }
+                            if (links.isNotEmpty() && saved.isEmpty())
+                                toast(if (links.size == 1) "Bağlantı açıldı: " + (Uri.parse(links[0]).host ?: "")
+                                      else "${links.size} bağlantı açıldı")
                             when {
                                 saved.isNotEmpty() -> {
                                     toast((if (saved.size == 1) saved[0].first else "${saved.size} dosya") +
                                         " → İndirilenler")
                                     main.postDelayed({ openReceived(saved) }, 900)
                                 }
-                                files.isNotEmpty() -> toast("Dosya kaydedilemedi")
+                                rest.isNotEmpty() -> toast("Dosya kaydedilemedi")
                             }
                         }
                     }
                     main.postDelayed(after, 300)
                 }
             }, 200)
+        }
+    }
+
+    /** .url kısayolundaki http(s) adresi; değilse null. Sadece web adresleri açılır. */
+    private fun urlOf(f: File): String? {
+        if (!f.name.lowercase().endsWith(".url") || f.length() > 64 * 1024) return null
+        return try {
+            f.readLines().map { it.trim().removePrefix("﻿") }
+                .firstOrNull { it.lowercase().startsWith("url=") }?.substring(4)?.trim()
+                ?.takeIf { Regex("^https?://[^\\s\"']+$", RegexOption.IGNORE_CASE).matches(it) }
+        } catch (_: Exception) { null }
+    }
+
+    private fun openLink(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            toast("Bağlantıyı açacak uygulama yok")
         }
     }
 

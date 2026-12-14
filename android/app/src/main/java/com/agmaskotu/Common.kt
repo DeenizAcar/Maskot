@@ -51,6 +51,7 @@ class Config(private val file: File) {
     var right: String? = null
     var left: String? = null
     var contacts: List<Contact> = emptyList()
+    var openLinks = true                    // gelen bağlantılar tarayıcıda hemen açılsın
     var token = ""                          // sunucuda bu kurulumun gizli anahtarı (paylaşılmaz)
     val unpairTodo = mutableListOf<String>()   // silinmiş ama sunucuya henüz bildirilememiş eşleşmeler
     private var raw = JSONObject()          // bilmediğimiz (gelecek sürüm) alanları korumak için
@@ -64,6 +65,7 @@ class Config(private val file: File) {
         port = raw.optInt("port", Ver.DEFAULT_PORT)
         id = raw.optString("id", "")
         token = raw.optString("token", "")
+        openLinks = raw.optBoolean("open_links", true)
         color = raw.optString("color", DEFAULT_COLOR).let { if (it in PALETTES) it else DEFAULT_COLOR }
         right = raw.optNullString("right")
         left = raw.optNullString("left")
@@ -90,7 +92,7 @@ class Config(private val file: File) {
     }
 
     fun save() {
-        raw.put("port", port).put("id", id).put("token", token).put("color", color)
+        raw.put("port", port).put("id", id).put("token", token).put("color", color).put("open_links", openLinks)
         raw.put("right", right ?: JSONObject.NULL).put("left", left ?: JSONObject.NULL)
         raw.put("contacts", JSONArray().apply {
             contacts.forEach {
@@ -218,6 +220,9 @@ val IMAGE_EXT = setOf("jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "heif"
 
 val DOC = listOf("WWWW.", "WWWWW", "WGGGW", "WWWWW", "WGGGW", "WWWWW")
 val DOC_COLORS = mapOf('W' to 0xFFF4F4F4.toInt(), 'G' to 0xFF9AA4B0.toInt())
+/** Dosya taşıyan maskotun başındaki ünlem. */
+val EXCL = listOf("KKK", "KYK", "KYK", "KYK", "KKK", "...", "KKK", "KYK", "KKK")
+val EXCL_COLORS = mapOf('K' to 0xFF2B2B2B.toInt(), 'Y' to 0xFFFFCC00.toInt())
 val FOLDER = listOf(
     "YYYY......",
     "YYYYYYYYYY",
@@ -285,6 +290,27 @@ object FileUtil {
         }
         if (out.isEmpty()) dir.delete()
         return out
+    }
+
+    /** Paylaşılan yazıdan dosya (PC ile aynı): içinde bir web adresi varsa .url, değilse .txt. */
+    fun textToFile(ctx: Context, text: String): Pair<File, String>? {
+        val t = text.trim()
+        if (t.isEmpty()) return null
+        val dir = File(ctx.cacheDir, "out_" + UUID.randomUUID().toString().take(8))
+        dir.mkdirs()
+        // Chrome "başlık\nadres" ya da sadece adres paylaşır: tek adres varsa bağlantı sayılır
+        val urls = Regex("https?://[^\\s\"'<>]+", RegexOption.IGNORE_CASE).findAll(t).map { it.value }.toList()
+        val onlyUrl = urls.size == 1 && t.replace(urls[0], "").lines().all { it.isBlank() || it.length < 200 }
+        return if (onlyUrl) {
+            val host = (Uri.parse(urls[0]).host ?: "baglanti").removePrefix("www.")
+            val name = host.replace(Regex("[^\\w.-]"), "_").take(60) + ".url"
+            File(dir, name).apply { writeText("[InternetShortcut]\r\nURL=${urls[0]}\r\n") } to name
+        } else {
+            val words = t.lineSequence().first().replace(Regex("[^\\p{L}\\p{N}\\s-]"), "").split(Regex("\\s+"))
+                .filter { it.isNotEmpty() }.take(5)
+            val name = (words.joinToString("-").take(40).ifEmpty { "not" }) + ".txt"
+            File(dir, name).apply { writeText("﻿" + t) } to name
+        }
     }
 
     fun deleteAll(items: List<Pair<File, String>>) {
