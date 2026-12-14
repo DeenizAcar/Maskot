@@ -1,0 +1,18 @@
+# İmza anahtarı ve şifreleri: repo herkese açık, ASLA gönderme (yerelde ve yedekte tut)
+*.jks
+*.keystore
+keystore.properties
+
+# Kişisel/yerel ayarlar
+config.json
+config_*.json
+android/local.properties
+
+# Derleme çıktıları
+dist/
+build/
+.gradle/
+.kotlin/
+.idea/
+__pycache__/
+*.pyc

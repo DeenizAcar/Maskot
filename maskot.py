@@ -1,0 +1,1403 @@
+"""
+Ağ Maskotu — ekranda gezen, sürüklenip fırlatılabilen, dosya taşıyan küçük bir yaratık.
+
+- Bir dosyayı maskotun üstüne sürükle: ağzını açıp yutar.
+- Maskotu sağ/sol kenardan fırlat: ayarlarda o tarafa kim seçiliyse onun ekranına gider.
+- Karşı tarafta onun maskotuyla buluşur, dosyayı ağzından ona atar; o da dosyayı bir klasöre
+  koyar ve dosya İndirilenler'e kaydedilir. Misafir maskot sonra evine döner.
+- Sağ tık: ayarlar (kişiler, sağa/sola kime, programı kapatma).
+
+Kullanım:
+    py maskot.py
+    py maskot.py --config config_b.json        # aynı PC'de ikinci kopya (ayrı ayarlarla)
+
+Protokol (TCP, her gönderim yeni bağlantı):
+    {"type": "ping"}\\n
+    {"type": "mascot", "owner": id, "port": gönderenin portu, "y": 0-1, "vx", "vy",
+     "files": [{"name", "size"}, ...]}\\n   ardından dosyaların baytları sırayla
+    alıcı her şeyi aldıysa "ok\\n" döner; dönmezse gönderen maskotu geri sektirir.
+"""
+
+import argparse
+import copy
+import ctypes
+import json
+import math
+import os
+import queue
+import random
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tkinter as tk
+import uuid
+from tkinter import messagebox, ttk
+
+try:
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+except ImportError:                       # sürükle-bırak olmadan da çalışsın
+    TkinterDnD = None
+
+# ---------------------------------------------------------------- sürüm
+# UYUMLULUK KURALLARI (eski ve yeni sürümler birlikte çalışsın diye):
+#  1. Mesajlara yalnızca YENİ ve İSTEĞE BAĞLI alan eklenir; var olan alanın adı/anlamı değişmez,
+#     hiçbir alan kaldırılmaz (eski sürümler onu bekliyor olabilir).
+#  2. Alan okurken hep .get(alan, varsayılan): eski sürüm o alanı göndermemiş olabilir.
+#  3. Bilinmeyen alanlar ve bilinmeyen mesaj türleri sessizce yok sayılır, program çökmez.
+#  4. Ping'e "pong" + sürüm döneriz; cevap gelmezse karşı taraf 0.2 ya da öncesidir.
+#  5. Ayar dosyasına da yalnızca yeni alan eklenir; eksik alan varsayılanla doldurulur.
+APP_VERSION = "0.4"
+PROTOCOL_VERSION = 3          # 1: ilk deneme, 2: dosya + ok yanıtı, 3: renk + sürüm + pong (0.4: aynı protokol)
+
+# ---------------------------------------------------------------- ayarlar
+APP_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
+DEFAULT_PORT = 5050
+
+SCALE = 5
+GRAVITY = 0.9
+BOUNCE = 0.45
+FLOOR_FRICTION = 0.85
+AIR_DRAG = 0.995
+WALK_SPEED = 1.5
+TRANSPARENT = "#010203"   # bu renk pencerede görünmez olur
+PORTAL_W = 4              # kenar şeridinin kalınlığı
+
+# Maskot renkleri: ad → (ayarlarda görünen ad, gövde, göz, ağız içi)
+PALETTES = {
+    "orijinal": ("Orijinal", "#d97757", "#1a1a1a", "#5a1e10"),
+    "kirmizi":  ("Kırmızı",  "#d63a3a", "#1a1a1a", "#560c0c"),
+    "mavi":     ("Mavi",     "#3d7fd9", "#1a1a1a", "#0d2650"),
+    "siyah":    ("Siyah",    "#2e2e2e", "#f2f2f2", "#c0392b"),  # siyahta gözler beyaz
+}
+DEFAULT_COLOR = "orijinal"
+
+SPRITE_BODY = [
+    "...XXXXXX...",
+    "..XXXXXXXX..",
+    ".XXEXXXXEXX.",
+    ".XXEXXXXEXX.",
+    "XXXXXXXXXXXX",
+    "XXXXXXXXXXXX",
+    ".XXXXXXXXXX.",
+]
+LEGS_A = [".X.X....X.X.", ".X.X....X.X."]
+LEGS_B = ["X.X......X.X", "X.X......X.X"]
+MOUTH_PIXELS = [(4, 4), (4, 5), (4, 6), (4, 7), (5, 5), (5, 6)]   # (satır, sütun)
+CHEEK_ROWS = (3, 4, 5)    # yanaklar şişince gövdenin iki yanına eklenen satırlar
+SPRITE_W = len(SPRITE_BODY[0]) * SCALE
+SPRITE_H = (len(SPRITE_BODY) + 2) * SCALE
+
+CANOPY = [
+    ".....WWCCWW.....",
+    "...CCWWCCWWCC...",
+    "..CCCWWCCWWCCC..",
+    ".CCCWWWCCWWWCCC.",
+    "CCCCWWWCCWWWCCCC",
+]
+CHUTE_ORANGE = "#d4643c"
+CHUTE_CREAM = "#f2dcc0"
+STRING = "#9a9a9a"
+STRING_ROWS = 4
+PAD = (len(CANOPY[0]) * SCALE - SPRITE_W) // 2
+CANOPY_H = (len(CANOPY) + STRING_ROWS) * SCALE
+WIN_W = SPRITE_W + 2 * PAD
+# Roket (sağa bakan hâli; sola giderken aynalanır). Maskot üstüne oturur: gövdenin 7. satırından
+# başlar, bacakların yerini alır. W gövde, R burun/kanat, B pencere, F alev (titrer).
+ROCKET = [
+    ".FWWWWWWWWWWRR..",
+    "FFWWBBWWWWWWWRRR",
+    ".FWWWWWWWWWWRR..",
+    "..RR.......RR...",
+]
+ROCKET_COLORS = {"W": "#e8e8ec", "R": "#d63a3a", "B": "#4aa3df"}
+FLAME_COLORS = ("#ffb020", "#ff6a00")
+ROCKET_ROW = 7                                       # gövdede başladığı satır
+ROCKET_H = (ROCKET_ROW + len(ROCKET) - len(SPRITE_BODY) - 2) * SCALE   # gövdenin altına taşan kısım
+ROCKET_PUSH = 0.55        # roketin ivmesi (kare başına)
+WIN_H = CANOPY_H + SPRITE_H + ROCKET_H
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff"}
+
+CHUTE_MIN_HEIGHT = 120
+CHUTE_FALL_SPEED = 2.2
+CHUTE_SWAY = 1.3
+
+# Dosya simgesi (W beyaz, G çizgi) ve klasör (Y koyu, L açık sarı)
+DOC = ["WWWW.", "WWWWW", "WGGGW", "WWWWW", "WGGGW", "WWWWW"]
+DOC_COLORS = {"W": "#f4f4f4", "G": "#9aa4b0"}
+DOC_SCALE = 4
+FOLDER = [
+    "YYYY......",
+    "YYYYYYYYYY",
+    "YLLLLLLLLY",
+    "YLLLLLLLLY",
+    "YLLLLLLLLY",
+    "YLLLLLLLLY",
+    "YYYYYYYYYY",
+]
+FOLDER_COLORS = {"Y": "#d99a1e", "L": "#f5c94a"}
+FOLDER_SCALE = 5
+
+
+# ---------------------------------------------------------------- yardımcılar
+def load_config(path):
+    cfg = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8-sig") as f:   # -sig: Not Defteri'nin BOM'u sorun olmasın
+            cfg = json.load(f)
+    cfg.setdefault("port", DEFAULT_PORT)
+    cfg.setdefault("contacts", [])        # [{"name": "Ali", "addr": "192.168.1.20:5050"}]
+    cfg.setdefault("right", None)         # sağa atınca giden kişinin adı
+    cfg.setdefault("left", None)
+    if cfg.get("color") not in PALETTES:
+        cfg["color"] = DEFAULT_COLOR
+    if "id" not in cfg:                   # bu kurulumun maskotunu tanımak için
+        cfg["id"] = uuid.uuid4().hex
+        save_config(path, cfg)
+    return cfg
+
+
+def save_config(path, cfg):
+    # önce geçici dosyaya yaz, sonra tek hamlede değiştir: kaydederken elektrik
+    # gitse bile eski ayarlar (IP'ler) bozulmaz
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def default_config_path():
+    """Ayarlar exe'nin yanında değil, %APPDATA%\\AgMaskotu içinde durur: yeni sürüm exe'yi
+    nereye koyarsan koy aynı ayarları (kişiler, IP'ler, renk) bulur. 0.2'de ayarlar exe'nin
+    yanındaydı; burada henüz ayar yoksa oradan bir kez kopyalanır."""
+    folder = os.path.join(os.environ.get("APPDATA") or APP_DIR, "AgMaskotu")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "config.json")
+    if not os.path.exists(path):
+        old = find_old_config()
+        if old:
+            shutil.copy2(old, path)   # kopya: eski sürüm exe de çalışmaya devam etsin
+    return path
+
+
+def find_old_config():
+    """0.2'nin exe yanına bıraktığı ayarı arar: exe klasörü, üst klasörü, İndirilenler,
+    Masaüstü, Belgeler ve bunların içindeki adı 'maskot' geçen klasörler. En yenisini seçer."""
+    home = os.path.expanduser("~")
+    roots = [APP_DIR, os.path.dirname(APP_DIR), downloads_dir(),
+             os.path.join(home, "Desktop"), os.path.join(home, "Documents")]
+    folders = []
+    for r in roots:
+        folders.append(r)
+        try:
+            folders += [e.path for e in os.scandir(r) if e.is_dir() and "maskot" in e.name.lower()]
+        except OSError:
+            pass
+    found = []
+    for f in dict.fromkeys(folders):              # tekrarları at, sırayı koru
+        p = os.path.join(f, "config.json")
+        try:
+            with open(p, encoding="utf-8-sig") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict) and "contacts" in data and "id" in data:
+                found.append((os.path.getmtime(p), p))
+        except (OSError, ValueError):
+            pass
+    return max(found)[1] if found else None
+
+
+def parse_addr(text, default_port=DEFAULT_PORT):
+    text = text.strip()
+    if ":" in text:
+        host, port = text.rsplit(":", 1)
+        return host.strip(), int(port)
+    return text, default_port
+
+
+def local_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))  # paket gönderilmez, sadece arayüz seçilir
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def work_area():
+    class RECT(ctypes.Structure):
+        _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long),
+                    ("r", ctypes.c_long), ("b", ctypes.c_long)]
+    r = RECT()
+    ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(r), 0)
+    return r.l, r.t, r.r, r.b
+
+
+def downloads_dir():
+    """Windows'un gerçek İndirilenler klasörü (taşınmış olsa bile)."""
+    try:
+        class GUID(ctypes.Structure):
+            _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16),
+                        ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
+        g = GUID(0x374DE290, 0x123F, 0x4565,
+                 (ctypes.c_ubyte * 8)(0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B))
+        p = ctypes.c_wchar_p()
+        ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(p))
+        path = p.value
+        ctypes.windll.ole32.CoTaskMemFree(p)
+        if path:
+            return path
+    except Exception:
+        pass
+    return os.path.join(os.path.expanduser("~"), "Downloads")
+
+
+def unique_path(folder, name):
+    """Var olan dosyanın üzerine yazmamak için 'ad (1).uzantı' gibi yeni ad bulur."""
+    base, ext = os.path.splitext(name)
+    path, i = os.path.join(folder, name), 1
+    while os.path.exists(path):
+        path = os.path.join(folder, f"{base} ({i}){ext}")
+        i += 1
+    return path
+
+
+def human_size(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024:
+            return f"{n:.0f} {unit}"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+def ask(parent, title, text, yes, no):
+    """Onay penceresi; düğme yazıları özel ("Sil" / "Vazgeç" gibi). Evet → True."""
+    d = tk.Toplevel(parent)
+    d.title(title)
+    d.attributes("-topmost", True)
+    d.resizable(False, False)
+    result = {"v": False}
+    tk.Label(d, text=text, justify="left", padx=18, pady=14, wraplength=360).pack()
+    row = tk.Frame(d, padx=12, pady=10)
+    row.pack(fill="x")
+
+    def done(v):
+        result["v"] = v
+        d.destroy()
+    tk.Button(row, text=no, width=14, command=lambda: done(False)).pack(side="right", padx=4)
+    tk.Button(row, text=yes, width=14, command=lambda: done(True)).pack(side="right", padx=4)
+    d.bind("<Escape>", lambda e: done(False))
+    d.protocol("WM_DELETE_WINDOW", lambda: done(False))
+    d.update_idletasks()
+    d.geometry(f"+{d.winfo_screenwidth() // 2 - d.winfo_width() // 2}"
+               f"+{d.winfo_screenheight() // 2 - d.winfo_height() // 2}")
+    d.grab_set()
+    d.focus_force()
+    parent.wait_window(d)
+    return result["v"]
+
+
+def sprite_window(root, rows, colors, scale):
+    """Şeffaf, kenarlıksız, hep üstte küçük bir piksel resim penceresi."""
+    w = tk.Toplevel(root)
+    w.overrideredirect(True)
+    w.attributes("-topmost", True)
+    w.attributes("-transparentcolor", TRANSPARENT)
+    width, height = len(rows[0]) * scale, len(rows) * scale
+    c = tk.Canvas(w, width=width, height=height, bg=TRANSPARENT, highlightthickness=0)
+    c.pack()
+    for r, line in enumerate(rows):
+        for col, ch in enumerate(line):
+            if ch in colors:
+                c.create_rectangle(col * scale, r * scale, (col + 1) * scale, (r + 1) * scale,
+                                   fill=colors[ch], width=0)
+    return w, c, width, height
+
+
+# ---------------------------------------------------------------- ağ
+class Network:
+    """Hem sunucu (gelen maskotları dinler) hem istemci (maskot gönderir)."""
+
+    def __init__(self, port, inbox, accept_from):
+        self.port = port
+        self.inbox = inbox                # ana iş parçacığına giden mesajlar
+        self.accept_from = accept_from    # (ip, port) → kişi adı ya da None
+        self.peers = {"left": None, "right": None}
+        self.online = {"left": False, "right": False}
+        self.peer_version = {}            # (host, port) → "0.3" gibi; eskiyse "≤0.2"
+        threading.Thread(target=self._serve, daemon=True).start()
+        threading.Thread(target=self._ping_loop, daemon=True).start()
+
+    # --- alma
+    def _serve(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            srv.bind(("0.0.0.0", self.port))
+        except OSError as e:
+            self.inbox.put({"type": "_error", "text": f"Port {self.port} açılamadı: {e}"})
+            return
+        srv.listen()
+        while True:
+            conn, addr = srv.accept()
+            threading.Thread(target=self._handle, args=(conn, addr[0]), daemon=True).start()
+
+    def _handle(self, conn, ip):
+        with conn:
+            conn.settimeout(30)
+            try:
+                f = conn.makefile("rb")
+                msg = json.loads(f.readline().decode("utf-8"))
+                if not isinstance(msg, dict):
+                    return
+                if msg.get("type") == "ping":     # sürümümüzü bildir (eski sürümler okumaz, sorun değil)
+                    conn.sendall((json.dumps({"type": "pong", "v": PROTOCOL_VERSION,
+                                              "app": APP_VERSION}) + "\n").encode("utf-8"))
+                    return
+                if msg.get("type") != "mascot":   # bilmediğimiz tür: yok say
+                    return
+                sender = self.accept_from(ip, msg.get("port"))
+                if sender is None:            # tanımadığımız biri: kabul etme
+                    return
+                paths = []
+                if msg.get("files"):
+                    tmp = tempfile.mkdtemp(prefix="maskot_")
+                    for info in msg["files"]:
+                        name = os.path.basename(str(info.get("name", ""))) or "dosya"
+                        path = unique_path(tmp, name)
+                        left = int(info.get("size", 0))
+                        with open(path, "wb") as out:
+                            while left > 0:
+                                chunk = f.read(min(65536, left))
+                                if not chunk:
+                                    raise OSError("bağlantı yarıda kesildi")
+                                out.write(chunk)
+                                left -= len(chunk)
+                        paths.append(path)
+                conn.sendall(b"ok\n")
+                msg.update(_from=ip, _sender=sender, _paths=paths)
+                self.inbox.put(msg)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                pass
+
+    # --- gönderme
+    def send_mascot(self, addr, msg, paths, token):
+        def run():
+            ok = False
+            try:
+                files = [{"name": os.path.basename(p), "size": os.path.getsize(p)} for p in paths]
+                msg["files"] = files
+                with socket.create_connection(addr, timeout=3) as s:
+                    s.settimeout(30)
+                    s.sendall((json.dumps(msg) + "\n").encode("utf-8"))
+                    for p in paths:
+                        with open(p, "rb") as fh:
+                            while chunk := fh.read(65536):
+                                s.sendall(chunk)
+                    ok = s.makefile("rb").readline().strip() == b"ok"
+            except OSError:
+                ok = False
+            self.inbox.put({"type": "_sent", "token": token, "ok": ok})
+        threading.Thread(target=run, daemon=True).start()
+
+    def _ping_loop(self):
+        while True:
+            for side in ("left", "right"):
+                addr = self.peers[side]
+                if not addr:
+                    self.online[side] = False
+                    continue
+                try:
+                    with socket.create_connection(addr, timeout=1) as s:
+                        s.sendall(b'{"type": "ping"}\n')
+                        self.online[side] = True
+                        try:                      # yeni sürümler pong döner, eskiler kapatır
+                            reply = json.loads(s.makefile("rb").readline() or b"{}")
+                            self.peer_version[addr] = reply.get("app") or "≤0.2"
+                        except (OSError, ValueError, AttributeError):
+                            self.peer_version[addr] = "≤0.2"
+                except OSError:
+                    self.online[side] = False
+            time.sleep(2)
+
+
+# ---------------------------------------------------------------- maskot
+class Mascot:
+    def __init__(self, app, owner, is_own):
+        self.app = app
+        self.owner = owner            # hangi kurulumun maskotu
+        self.is_own = is_own          # benim maskotum mu, misafir mi
+        self.home = None              # misafirse: dönüş adresi
+        self.came_from = "right"      # misafirse: hangi kenardan geldi
+        self.color = app.cfg["color"] if is_own else DEFAULT_COLOR
+
+        self.win = tk.Toplevel(app.root)
+        self.win.overrideredirect(True)
+        self.win.attributes("-topmost", True)
+        self.win.attributes("-transparentcolor", TRANSPARENT)
+        self.canvas = tk.Canvas(self.win, width=WIN_W, height=WIN_H, bg=TRANSPARENT,
+                                highlightthickness=0, cursor="hand2")
+        self.canvas.pack()
+        self.canvas.bind("<ButtonPress-1>", self.on_press)
+        self.canvas.bind("<B1-Motion>", self.on_drag)
+        self.canvas.bind("<ButtonRelease-1>", self.on_release)
+        self.canvas.bind("<Button-3>", lambda e: app.open_settings(self))
+        self.canvas.bind("<Double-Button-1>", self.on_double)
+        if TkinterDnD:
+            self.canvas.drop_target_register(DND_FILES)
+            self.canvas.dnd_bind("<<DropEnter>>", self.on_drop_enter)
+            self.canvas.dnd_bind("<<DropLeave>>", self.on_drop_leave)
+            self.canvas.dnd_bind("<<Drop>>", self.on_drop)
+
+        a = app
+        self.x = (a.L + a.R) / 2 - SPRITE_W / 2 + random.randint(-200, 200)
+        self.y = a.B - SPRITE_H
+        self.vx = self.vy = 0.0
+        self.dragging = False
+        self.drag_off = (0, 0)
+        self.drag_hist = []
+        self.press_pos = None
+        self.away = False
+        self.walk_dir = 0
+        self.frame = 0
+        self.blink_until = 0
+        self.next_idle = time.time() + 2
+        self.chute = False
+        self.chute_t = 0
+
+        self.files = []               # yuttuğu dosyalar (yanakları şişer)
+        self.held = []                # başının üstünde taşıdığı dosyalar
+        self.mouth_open = False
+        self.busy = False             # bir sahne oynuyor (buluşma, teslim): fare ve boşta gezme kapalı
+        self.target_x = None
+        self.on_arrive = None
+        self.exiting_side = None      # eve dönerken bu kenardan çıkmasına izin ver
+        self.deliver_pending = False  # yere inince dosyayı teslim etmeye başla
+        self.rocket = 0               # roket yönü: 0 yok, 1 sağa, -1 sola (eve dönüş)
+        self.rocket_lit = False       # motor ateşlendi mi
+
+    # ---------------------------------------------------- yaşam döngüsü
+    def hide(self):
+        self.away = True
+        self.win.withdraw()
+
+    def destroy(self):
+        self.win.destroy()
+        if self in self.app.mascots:
+            self.app.mascots.remove(self)
+
+    def arrive(self, side, y_ratio, speed, vy):
+        """Maskot side kenarından içeri giriyor."""
+        a = self.app
+        self.away = False
+        self.y = a.T + y_ratio * (a.B - a.T - SPRITE_H)
+        speed = max(abs(speed), 8)
+        if side == "right":
+            self.x, self.vx = a.R, -speed
+        else:
+            self.x, self.vx = a.L - SPRITE_W, speed
+        self.vy = vy
+        self.walk_dir = 0
+        self.chute = False
+        self.busy = False
+        self.target_x = self.on_arrive = self.exiting_side = None
+        self.rocket, self.rocket_lit = 0, False
+        self.win.deiconify()
+
+    def mouth_pos(self):
+        return self.x + SPRITE_W / 2, self.y + 4.5 * SCALE
+
+    def head_pos(self):
+        return self.x + SPRITE_W / 2, self.y - 4 * SCALE
+
+    def on_ground(self):
+        return self.y >= self.app.B - SPRITE_H - 0.5 and abs(self.vy) < 1 and not self.chute
+
+    def walk_to(self, x, then=None):
+        a = self.app
+        if self.exiting_side is None:
+            x = max(a.L, min(a.R - SPRITE_W, x))
+        self.target_x, self.on_arrive = x, then
+
+    # ---------------------------------------------------- çizim
+    def draw(self):
+        c = self.canvas
+        c.delete("all")
+
+        def px(row, col, color):
+            x0, y0 = PAD + col * SCALE, CANOPY_H + row * SCALE
+            c.create_rectangle(x0, y0, x0 + SCALE, y0 + SCALE, fill=color, width=0)
+
+        _, body, eye, mouth = PALETTES.get(self.color, PALETTES[DEFAULT_COLOR])
+        blinking = time.time() < self.blink_until
+        legs = LEGS_A if (self.frame // 8) % 2 == 0 or self.walk_dir == 0 else LEGS_B
+        if self.rocket:
+            legs = []                                    # rokete oturdu: bacaklar roketin içinde
+        for row, line in enumerate(SPRITE_BODY + legs):
+            for col, ch in enumerate(line):
+                if ch == ".":
+                    continue
+                color = body
+                if ch == "E" and not blinking and not (self.chute and row == 2):
+                    color = eye
+                px(row, col, color)
+        if self.rocket:
+            flame = FLAME_COLORS[(self.frame // 3) % 2]
+            for r, line in enumerate(ROCKET):
+                if self.rocket < 0:
+                    line = line[::-1]                    # sola giderken aynala
+                for col, ch in enumerate(line):
+                    if ch == "F":
+                        if self.rocket_lit:              # alev sadece motor çalışınca, titreyerek
+                            px(ROCKET_ROW + r, col - 2, flame)
+                    elif ch in ROCKET_COLORS:
+                        px(ROCKET_ROW + r, col - 2, ROCKET_COLORS[ch])
+        if self.files:                                   # dolu ağız: şiş yanaklar
+            for row in CHEEK_ROWS:
+                px(row, -1, body)
+                px(row, len(SPRITE_BODY[0]), body)
+        if self.mouth_open:
+            for row, col in MOUTH_PIXELS:
+                px(row, col, mouth)
+        if self.chute:
+            self.draw_chute()
+        elif self.held:                                  # başının üstünde dosya
+            bob = 2 if (self.frame // 10) % 2 else 0
+            dw, dh = len(DOC[0]) * DOC_SCALE, len(DOC) * DOC_SCALE
+            x0, y0 = WIN_W / 2 - dw / 2, CANOPY_H - dh - 2 + bob
+            for r, line in enumerate(DOC):
+                for col, ch in enumerate(line):
+                    if ch in DOC_COLORS:
+                        c.create_rectangle(x0 + col * DOC_SCALE, y0 + r * DOC_SCALE,
+                                           x0 + (col + 1) * DOC_SCALE, y0 + (r + 1) * DOC_SCALE,
+                                           fill=DOC_COLORS[ch], width=0)
+
+    def draw_chute(self):
+        c = self.canvas
+        grow = min(1.0, 0.3 + self.chute_t / 8)
+        cols = len(CANOPY[0])
+        cx = WIN_W / 2
+        cell_w = SCALE * grow
+        left = cx - cols * cell_w / 2
+        bottom = len(CANOPY) * SCALE
+        for sx, ex in ((left + cell_w / 2, PAD + SCALE), (cx, cx),
+                       (left + (cols - 0.5) * cell_w, PAD + SPRITE_W - SCALE)):
+            c.create_line(sx, bottom, ex, CANOPY_H, fill=STRING, width=1)
+        for row, line in enumerate(CANOPY):
+            for col, ch in enumerate(line):
+                if ch == ".":
+                    continue
+                color = CHUTE_ORANGE if ch == "C" else CHUTE_CREAM
+                x0, y0 = left + col * cell_w, row * SCALE
+                c.create_rectangle(x0, y0, x0 + cell_w + 0.5, y0 + SCALE, fill=color, width=0)
+
+    # ---------------------------------------------------- fare
+    def on_press(self, e):
+        if self.busy:
+            return
+        self.dragging = True
+        self.walk_dir = 0
+        self.chute = False
+        self.drag_off = (e.x_root - self.x, e.y_root - self.y)
+        self.press_pos = (e.x_root, e.y_root)
+        self.drag_hist = [(time.time(), self.x, self.y)]
+
+    def on_double(self, e):
+        """Çift tık: ayarlar. İkinci basış sürükleme başlatmasın."""
+        self.dragging = False
+        self.app.open_settings(self)
+
+    def on_drag(self, e):
+        if not self.dragging:
+            return
+        self.x = e.x_root - self.drag_off[0]
+        self.y = e.y_root - self.drag_off[1]
+        now = time.time()
+        self.drag_hist.append((now, self.x, self.y))
+        self.drag_hist = [h for h in self.drag_hist if now - h[0] < 0.1]
+
+    def on_release(self, e):
+        if not self.dragging:
+            return
+        self.dragging = False
+        moved = abs(e.x_root - self.press_pos[0]) + abs(e.y_root - self.press_pos[1])
+        if moved < 4:
+            self.vy = -12
+            self.blink_until = time.time() + 0.3
+            return
+        t0, x0, y0 = self.drag_hist[0]
+        frames = max(time.time() - t0, 1e-3) / 0.016
+        self.vx = max(-60, min(60, (self.x - x0) / frames))
+        self.vy = max(-60, min(60, (self.y - y0) / frames))
+
+    # ---------------------------------------------------- dosya sürükle-bırak
+    def on_drop_enter(self, e):
+        if not self.busy:
+            self.mouth_open = True                    # dosya üstüne gelince ağzını açar
+        return e.action
+
+    def on_drop_leave(self, e):
+        self.mouth_open = False
+        return e.action
+
+    def on_drop(self, e):
+        if self.busy:
+            return e.action
+        paths = [p for p in self.app.root.tk.splitlist(e.data) if os.path.isfile(p)]
+        if not paths:
+            self.mouth_open = False
+            if any(os.path.isdir(p) for p in self.app.root.tk.splitlist(e.data)):
+                self.app.toast(self, "Klasör yutamam, sadece dosya :(")
+            return e.action
+        self.mouth_open = True
+
+        def swallowed():
+            self.files.extend(paths)
+            self.mouth_open = False
+            self.blink_until = time.time() + 0.3
+            self.vy = -6                              # yutunca küçük bir zıplama
+            total = sum(os.path.getsize(p) for p in paths)
+            names = os.path.basename(paths[0]) if len(paths) == 1 else f"{len(paths)} dosya"
+            self.app.toast(self, f"Yuttum: {names} ({human_size(total)})")
+        mx, my = self.mouth_pos()
+        start = (getattr(e, "x_root", mx), getattr(e, "y_root", my - 40))
+        self.app.fly_doc(start, (mx, my), frames=12, arc=0, then=swallowed)
+        return e.action
+
+    # ---------------------------------------------------- fizik
+    def update(self):
+        if self.away:
+            return
+        if not self.dragging:
+            self.physics()
+        if self.away:                                  # bu karede kenardan çıktı
+            return
+        self.frame += 1
+        self.win.geometry(f"{WIN_W}x{WIN_H}+{int(self.x) - PAD}+{int(self.y) - CANOPY_H}")
+        self.draw()
+
+    def physics(self):
+        a = self.app
+        floor = a.B - SPRITE_H
+        on_ground = self.y >= floor - 0.5 and abs(self.vy) < 1
+
+        # roketle eve dönüş: yerçekimi yok, geldiği tarafa doğru çapraz yukarı hızlanır
+        if self.rocket:
+            if self.rocket_lit:
+                self.vx = max(-24, min(24, self.vx + self.rocket * ROCKET_PUSH))
+                self.vy = max(-14, self.vy - ROCKET_PUSH * 0.8)
+                self.x += self.vx
+                self.y += self.vy
+                out = (self.x > a.R or self.x < a.L - SPRITE_W or self.y + SPRITE_H + ROCKET_H < a.T)
+                if out:
+                    a.return_home(self)
+            return
+
+        # sahne yürüyüşü: hedefe git, varınca haber ver
+        if self.target_x is not None and on_ground:
+            d = self.target_x - self.x
+            if abs(d) <= 3:
+                self.walk_dir, self.vx, self.target_x = 0, 0, None
+                cb, self.on_arrive = self.on_arrive, None
+                if cb:
+                    cb()
+            else:
+                self.walk_dir = 1 if d > 0 else -1
+
+        if on_ground and self.walk_dir:
+            speed = 3.5 if self.exiting_side else (1.8 if self.busy else 1)   # eve dönerken koşar
+            self.vx = self.walk_dir * WALK_SPEED * speed
+
+        if (not self.chute and self.vy > 0 and abs(self.vx) < 8
+                and floor - self.y > CHUTE_MIN_HEIGHT):
+            self.chute, self.chute_t = True, 0
+            if not self.busy:
+                self.walk_dir = 0
+
+        if self.chute:
+            self.chute_t += 1
+            self.vy += (CHUTE_FALL_SPEED - self.vy) * 0.15
+            sway = CHUTE_SWAY * math.sin(self.chute_t * 0.05)
+            self.vx += (sway - self.vx) * 0.05
+        else:
+            self.vy += GRAVITY
+            self.vx *= AIR_DRAG
+        self.x += self.vx
+        self.y += self.vy
+
+        if self.y > floor:
+            if self.chute:
+                self.chute = False
+                self.vy = self.vx = 0
+                self.blink_until = time.time() + 0.25
+                self.next_idle = time.time() + 1
+            self.y = floor
+            self.vy = -self.vy * BOUNCE if abs(self.vy) > 3 else 0
+            if not self.walk_dir:
+                self.vx *= FLOOR_FRICTION
+        if self.y < a.T:
+            self.y, self.vy = a.T, abs(self.vy) * BOUNCE
+
+        # yan kenarlar
+        for side in ("left", "right"):
+            hit = (self.x < a.L) if side == "left" else (self.x > a.R - SPRITE_W)
+            if not hit:
+                continue
+            fully_out = (self.x < a.L - SPRITE_W) if side == "left" else (self.x > a.R)
+            if side == self.exiting_side:             # eve dönüş yürüyüşü
+                if fully_out:
+                    a.return_home(self)
+                    return
+                continue
+            portal_open = a.net.online[side] and not self.walk_dir and not self.busy
+            if portal_open:
+                if fully_out:
+                    a.send_away(self, side)
+                    return
+            else:
+                if side == "left":
+                    self.x, self.vx = a.L, abs(self.vx) * BOUNCE
+                else:
+                    self.x, self.vx = a.R - SPRITE_W, -abs(self.vx) * BOUNCE
+                if self.walk_dir and not self.busy:
+                    self.walk_dir = -self.walk_dir
+
+        now = time.time()
+        if on_ground and not self.busy and not self.chute and now > self.next_idle:
+            self.next_idle = now + random.uniform(1.5, 4)
+            self.walk_dir = random.choice([-1, 0, 0, 1])
+            if random.random() < 0.5:
+                self.blink_until = now + 0.15
+
+
+# ---------------------------------------------------------------- ayarlar penceresi
+class Settings:
+    NOBODY = "(kimse)"
+
+    def __init__(self, app, mascot):
+        self.app = app
+        self.mascot = mascot
+        cfg = app.cfg
+        self.contacts = copy.deepcopy(cfg["contacts"])
+        self.saved = self.snapshot_of(self.contacts, cfg["right"], cfg["left"], cfg["color"])
+
+        w = self.win = tk.Toplevel(app.root)
+        w.title("Maskot Ayarları")
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        w.protocol("WM_DELETE_WINDOW", self.cancel)
+        w.bind("<Escape>", lambda e: self.cancel())
+        body = tk.Frame(w, padx=14, pady=12)
+        body.pack(fill="both")
+
+        me = f"{local_ip()}:{app.port}"
+        r = tk.Frame(body)
+        r.pack(fill="x")
+        tk.Label(r, text=f"Benim adresim:  {me}", font=("Segoe UI", 10, "bold")).pack(side="left")
+        tk.Button(r, text="Kopyala", command=lambda: self.copy(me)).pack(side="right")
+
+        tk.Label(body, text="Kişiler", anchor="w").pack(fill="x", pady=(12, 2))
+        lf = tk.Frame(body)
+        lf.pack(fill="x")
+        self.listbox = tk.Listbox(lf, height=5, width=42, activestyle="none")
+        self.listbox.pack(side="left")
+        self.listbox.bind("<Double-Button-1>", lambda e: self.edit())
+        bf = tk.Frame(lf)
+        bf.pack(side="left", padx=(8, 0), anchor="n")
+        tk.Button(bf, text="Ekle", width=9, command=self.add).pack(pady=1)
+        tk.Button(bf, text="Düzenle", width=9, command=self.edit).pack(pady=1)
+        tk.Button(bf, text="Sil", width=9, command=self.delete).pack(pady=1)
+
+        sf = tk.Frame(body)
+        sf.pack(fill="x", pady=(12, 0))
+        self.side_vars = {}
+        for i, (side, label) in enumerate((("left", "◀ Sola atınca:"), ("right", "Sağa atınca: ▶"))):
+            tk.Label(sf, text=label).grid(row=i, column=0, sticky="w", pady=2)
+            var = tk.StringVar(value=cfg[side] or self.NOBODY)
+            cb = ttk.Combobox(sf, textvariable=var, state="readonly", width=28)
+            cb.grid(row=i, column=1, sticky="w", padx=8, pady=2)
+            self.side_vars[side] = (var, cb)
+
+        cf = tk.Frame(body)
+        cf.pack(fill="x", pady=(12, 0))
+        tk.Label(cf, text="Maskot rengi:").pack(side="left")
+        self.color_var = tk.StringVar(value=cfg["color"])
+        for key, (label, swatch, _, _) in PALETTES.items():
+            tk.Label(cf, bg=swatch, width=2, relief="groove").pack(side="left", padx=(10, 2))
+            tk.Radiobutton(cf, text=label, variable=self.color_var, value=key,
+                           command=self.preview_color).pack(side="left")
+
+        if mascot.files:
+            ff = tk.Frame(body)
+            ff.pack(fill="x", pady=(12, 0))
+            names = ", ".join(os.path.basename(p) for p in mascot.files)
+            self.files_label = tk.Label(ff, text=f"Ağzındaki dosyalar: {names}", anchor="w",
+                                        wraplength=300, justify="left")
+            self.files_label.pack(side="left")
+            tk.Button(ff, text="Geri ver", command=self.give_back).pack(side="right")
+
+        bottom = tk.Frame(body)
+        bottom.pack(fill="x", pady=(16, 0))
+        tk.Button(bottom, text="Maskotu kapat", fg="#b00020", command=self.app.quit).pack(side="left")
+        tk.Label(bottom, text=f"sürüm {APP_VERSION}", fg="#888").pack(side="left", padx=10)
+        tk.Button(bottom, text="Kaydet", width=10, command=self.save).pack(side="right")
+        tk.Button(bottom, text="İptal", width=10, command=self.cancel).pack(side="right", padx=6)
+
+        self.refresh()
+        w.update_idletasks()
+        w.geometry(f"+{w.winfo_screenwidth() // 2 - w.winfo_width() // 2}"
+                   f"+{w.winfo_screenheight() // 2 - w.winfo_height() // 2}")
+        w.focus_force()
+
+    @staticmethod
+    def snapshot_of(contacts, right, left, color):
+        return json.dumps([contacts, right, left, color], sort_keys=True)
+
+    def snapshot(self):
+        def val(side):
+            v = self.side_vars[side][0].get()
+            return None if v == self.NOBODY else v
+        return self.snapshot_of(self.contacts, val("right"), val("left"), self.color_var.get())
+
+    def preview_color(self):
+        """Seçince maskot hemen o renge boyanır; İptal edilirse eski rengine döner."""
+        self.app.own.color = self.color_var.get()
+
+    def refresh(self):
+        self.listbox.delete(0, "end")
+        for c in self.contacts:
+            try:
+                ver = self.app.net.peer_version.get(parse_addr(c["addr"]))
+            except ValueError:
+                ver = None
+            extra = f"  (sürüm {ver})" if ver else ""
+            self.listbox.insert("end", f"{c['name']}  —  {c['addr']}{extra}")
+        names = [self.NOBODY] + [c["name"] for c in self.contacts]
+        for var, cb in self.side_vars.values():
+            cb["values"] = names
+            if var.get() not in names:
+                var.set(self.NOBODY)
+
+    def selected(self):
+        sel = self.listbox.curselection()
+        return sel[0] if sel else None
+
+    def copy(self, text):
+        self.win.clipboard_clear()
+        self.win.clipboard_append(text)
+
+    def contact_form(self, name="", addr=""):
+        """Kişi ekle/düzenle formu. (ad, adres) ya da None döner."""
+        d = tk.Toplevel(self.win)
+        d.title("Kişi")
+        d.attributes("-topmost", True)
+        d.resizable(False, False)
+        f = tk.Frame(d, padx=14, pady=12)
+        f.pack()
+        tk.Label(f, text="Ad:").grid(row=0, column=0, sticky="w")
+        tk.Label(f, text="Adres (IP veya IP:port):").grid(row=1, column=0, sticky="w")
+        ne, ae = tk.Entry(f, width=26), tk.Entry(f, width=26)
+        ne.insert(0, name)
+        ae.insert(0, addr)
+        ne.grid(row=0, column=1, padx=6, pady=3)
+        ae.grid(row=1, column=1, padx=6, pady=3)
+        err = tk.Label(f, text="", fg="#b00020")
+        err.grid(row=2, column=0, columnspan=2)
+        result = {"v": None}
+
+        def ok():
+            n, ad = ne.get().strip(), ae.get().strip()
+            try:
+                parse_addr(ad)
+            except ValueError:
+                err.config(text="Adres geçersiz (ör. 192.168.1.20 veya 192.168.1.20:5050)")
+                return
+            if not n or not ad:
+                err.config(text="Ad ve adres boş olamaz")
+                return
+            if n != name and any(c["name"] == n for c in self.contacts):
+                err.config(text="Bu adla bir kişi zaten var")
+                return
+            result["v"] = (n, ad)
+            d.destroy()
+
+        def cancel():
+            changed = ne.get().strip() != name or ae.get().strip() != addr
+            if changed and not ask(d, "Kişi", "Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç"):
+                return
+            d.destroy()
+        b = tk.Frame(f)
+        b.grid(row=3, column=0, columnspan=2, pady=(8, 0), sticky="e")
+        tk.Button(b, text="İptal", width=9, command=cancel).pack(side="right", padx=4)
+        tk.Button(b, text="Tamam", width=9, command=ok).pack(side="right")
+        d.protocol("WM_DELETE_WINDOW", cancel)
+        d.bind("<Escape>", lambda e: cancel())
+        d.bind("<Return>", lambda e: ok())
+        ne.focus_set()
+        d.grab_set()
+        self.win.wait_window(d)
+        return result["v"]
+
+    def add(self):
+        r = self.contact_form()
+        if r:
+            self.contacts.append({"name": r[0], "addr": r[1]})
+            self.refresh()
+
+    def edit(self):
+        i = self.selected()
+        if i is None:
+            return
+        c = self.contacts[i]
+        r = self.contact_form(c["name"], c["addr"])
+        if r:
+            old = c["name"]
+            c["name"], c["addr"] = r
+            for var, _ in self.side_vars.values():      # ad değiştiyse sağ/sol seçimini taşı
+                if var.get() == old:
+                    var.set(r[0])
+            self.refresh()
+
+    def delete(self):
+        i = self.selected()
+        if i is None:
+            return
+        c = self.contacts[i]
+        if ask(self.win, "Kişiyi sil", f"\"{c['name']}\" ({c['addr']}) kişilerden silinsin mi?\n"
+               "Bu kişiden artık maskot ve dosya kabul edilmez.", "Sil", "Vazgeç"):
+            del self.contacts[i]
+            self.refresh()
+
+    def give_back(self):
+        self.mascot.files = []
+        self.files_label.config(text="Ağzındaki dosyalar geri verildi (dosyaların yerinde duruyor).")
+
+    def save(self):
+        cfg = self.app.cfg
+        cfg["contacts"] = self.contacts
+        for side, (var, _) in self.side_vars.items():
+            cfg[side] = None if var.get() == self.NOBODY else var.get()
+        cfg["color"] = self.color_var.get()
+        save_config(self.app.cfg_path, cfg)
+        self.app.apply_peers()
+        self.close()
+
+    def cancel(self):
+        if self.snapshot() != self.saved and not ask(
+                self.win, "Ayarlar", "Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç"):
+            return
+        self.close()
+
+    def close(self):
+        self.app.own.color = self.app.cfg["color"]    # kaydedilmediyse önizlemeyi geri al
+        self.win.destroy()
+        self.app.settings = None
+
+
+# ---------------------------------------------------------------- uygulama
+class App:
+    def __init__(self, root, cfg_path, downloads=None, auto_open=True):
+        self.root = root
+        self.cfg_path = cfg_path
+        self.cfg = load_config(cfg_path)
+        self.port = self.cfg["port"]
+        self.downloads = downloads or downloads_dir()
+        self.auto_open = auto_open    # gelen dosyayı teslimattan sonra aç (testlerde kapalı)
+        self.L, self.T, self.R, self.B = work_area()
+
+        self.inbox = queue.Queue()
+        self.net = Network(self.port, self.inbox, self.contact_for)
+        self.mascots = []
+        self.pending = {}             # gönderilmekte olan maskotlar: token → (maskot, kenar)
+        self.settings = None
+        self.folder = None
+        self.folder_saved = []
+
+        self.portals = {}
+        for side in ("left", "right"):
+            # kenarın tamamı boyunca ince, yarı saydam şerit (pencere kaydırma çubuklarını
+            # fazla kapatmasın diye ince)
+            w = tk.Toplevel(root)
+            w.overrideredirect(True)
+            w.attributes("-topmost", True)
+            w.attributes("-alpha", 0.75)
+            h = self.B - self.T
+            c = tk.Canvas(w, width=PORTAL_W, height=h, highlightthickness=0, bg="#555")
+            c.pack()
+            c.bind("<Button-3>", lambda e: self.open_settings(self.own))
+            c.bind("<Double-Button-1>", lambda e: self.open_settings(self.own))
+            x = self.R - PORTAL_W if side == "right" else self.L
+            w.geometry(f"{PORTAL_W}x{h}+{x}+{self.T}")
+            self.portals[side] = (w, c)
+
+        self.own = Mascot(self, self.cfg["id"], is_own=True)
+        self.mascots.append(self.own)
+        self.apply_peers()
+        if not self.cfg["contacts"]:
+            root.after(500, lambda: self.open_settings(self.own))
+        self.tick()
+
+    # ---------------------------------------------------- kişiler
+    def contact_by_name(self, name):
+        return next((c for c in self.cfg["contacts"] if c["name"] == name), None)
+
+    def apply_peers(self):
+        for side in ("left", "right"):
+            c = self.contact_by_name(self.cfg[side]) if self.cfg[side] else None
+            self.net.peers[side] = parse_addr(c["addr"]) if c else None
+            if not c:
+                self.net.online[side] = False
+
+    def contact_for(self, ip, port):
+        """Gelen bağlantı tanıdık birinden mi? Önce IP+port, sonra sadece IP eşleşmesi."""
+        contacts = list(self.cfg["contacts"])
+        for c in contacts:
+            if parse_addr(c["addr"]) == (ip, port):
+                return c["name"]
+        for c in contacts:
+            if parse_addr(c["addr"])[0] == ip:
+                return c["name"]
+        return None
+
+    def side_of(self, name):
+        for side in ("right", "left"):
+            if self.cfg[side] == name:
+                return side
+        return "right"
+
+    def open_settings(self, mascot):
+        if self.settings:
+            self.settings.win.lift()
+            return
+        self.settings = Settings(self, mascot)
+
+    def quit(self):
+        parent = self.settings.win if self.settings else self.root
+        if ask(parent, "Çıkış", "Programdan çıkmak istiyor musunuz?", "Çık", "Vazgeç"):
+            self.root.destroy()
+
+    # ---------------------------------------------------- döngü
+    def tick(self):
+        self.handle_messages()
+        for side, (w, c) in self.portals.items():
+            if not self.net.peers[side]:
+                color = "#333"
+            else:
+                color = "#3ddc84" if self.net.online[side] else "#666"
+            c.configure(bg=color)
+        for m in list(self.mascots):
+            m.update()
+            if m.deliver_pending and not m.away and m.on_ground() and not m.dragging:
+                m.deliver_pending = False
+                self.start_delivery(m)
+        self.root.after(16, self.tick)
+
+    def handle_messages(self):
+        while True:
+            try:
+                msg = self.inbox.get_nowait()
+            except queue.Empty:
+                return
+            t = msg.get("type")
+            try:                                 # tek bir bozuk mesaj döngüyü durdurmasın
+                if t == "mascot":
+                    self.receive(msg)
+                elif t == "_sent":
+                    self.on_sent(msg["token"], msg["ok"])
+                elif t == "_error":
+                    messagebox.showerror("Ağ hatası", msg["text"], parent=self.root)
+            except Exception as e:
+                print("mesaj işlenemedi:", e, file=sys.stderr)
+
+    # ---------------------------------------------------- gönderme / alma
+    def _launch(self, m, addr, side, y_ratio, vx, vy, returning):
+        m.hide()
+        token = uuid.uuid4().hex
+        self.pending[token] = (m, side, y_ratio, vx, vy, returning)
+        # eski alanlar aynen kalır (0.2 bunları bekliyor); yeniler isteğe bağlı eklenir
+        msg = {"type": "mascot", "owner": m.owner, "port": self.port,
+               "y": y_ratio, "vx": vx, "vy": vy,
+               "v": PROTOCOL_VERSION, "app": APP_VERSION, "color": m.color}
+        self.net.send_mascot(addr, msg, list(m.files), token)
+
+    def y_ratio(self, m):
+        r = (m.y - self.T) / max(1, self.B - self.T - SPRITE_H)
+        return max(0.0, min(1.0, r))
+
+    def send_away(self, m, side):
+        """Maskot fırlatılıp kenardan çıktı."""
+        self._launch(m, self.net.peers[side], side, self.y_ratio(m), abs(m.vx), m.vy, False)
+
+    def return_home(self, m):
+        """Misafir teslimatı bitirip roketle ekrandan çıktı: evine gönder. Evde yukarıdan
+        girer, paraşütle iner (y=0.15)."""
+        self._launch(m, m.home, m.exiting_side or m.came_from, 0.15, 10, 0, True)
+
+    def on_sent(self, token, ok):
+        m, side, y, vx, vy, returning = self.pending.pop(token)
+        if ok:
+            m.files = []
+            if m.is_own:
+                return                      # benim maskotum gezmeye gitti, dönünce geri gelir
+            m.destroy()                     # misafir gitti
+            return
+        # ulaşılamadı ya da karşı taraf kabul etmedi: geri sek
+        m.arrive(side, y, vx, vy)
+        self.toast(m, "Evime dönemedim, burada bekliyorum" if returning
+                   else "Karşı taraf beni almadı (kişilerinde ekli mi?)")
+
+    def receive(self, msg):
+        def num(key, default):                   # eksik ya da bozuksa varsayılan
+            try:
+                return float(msg.get(key, default))
+            except (TypeError, ValueError):
+                return default
+        side = self.side_of(msg.get("_sender"))
+        owner = msg.get("owner") or uuid.uuid4().hex   # çok eski sürüm göndermeyebilir
+        if owner == self.cfg["id"] and self.own.away:
+            m = self.own                         # benim maskotum eve döndü (kendi rengiyle)
+        else:
+            m = Mascot(self, owner, is_own=False)
+            color = msg.get("color")             # 0.2 renk göndermez → orijinal
+            m.color = color if color in PALETTES else DEFAULT_COLOR
+            self.mascots.append(m)
+        m.home = (msg["_from"], int(num("port", DEFAULT_PORT)))
+        m.came_from = side
+        m.files = msg.get("_paths", [])
+        m.arrive(side, max(0.0, min(1.0, num("y", 0.5))), num("vx", 8), num("vy", 0))
+        if m.files:
+            m.deliver_pending = True
+
+    # ---------------------------------------------------- teslimat sahnesi
+    def start_delivery(self, carrier):
+        """Dosya getiren maskot yere indi: ev sahibiyle buluş, dosyayı ver."""
+        carrier.busy = True
+        host = self.own
+        if (host is carrier or host.away or host.dragging or host.busy):
+            host = None
+        if host is None:                         # karşılayan yok: kendisi klasöre koyar
+            self.spit_to_self(carrier)
+            return
+        host.busy = True
+        host.walk_dir = 0
+        s = 1 if host.x >= carrier.x else -1     # ev sahibi hangi tarafta
+        meet = (host.x + carrier.x) / 2
+        meet = max(self.L + SPRITE_W + 10, min(self.R - 2 * SPRITE_W - 10, meet))
+        gap = 12
+        if s == 1:
+            c_target, h_target = meet - SPRITE_W - gap / 2, meet + gap / 2
+        else:
+            c_target, h_target = meet + gap / 2, meet - SPRITE_W - gap / 2
+        arrived = {"n": 0}
+
+        def one_arrived():
+            arrived["n"] += 1
+            if arrived["n"] == 2:
+                self.root.after(250, lambda: self.spit(carrier, host))
+        carrier.walk_to(c_target, one_arrived)
+        host.walk_to(h_target, one_arrived)
+
+    def spit(self, carrier, host):
+        carrier.mouth_open = True
+        host.blink_until = time.time() + 0.3
+
+        def thrown():
+            host.held = carrier.files
+            carrier.files = []
+            host.vy = -7                         # yakalarken zıplar
+            self.root.after(150, lambda: setattr(carrier, "mouth_open", False))
+            def done():
+                host.busy = False
+                self.after_delivery(carrier)
+            self.root.after(500, lambda: self.to_folder(host, after=done))
+        hx, hy = host.head_pos()
+        self.root.after(350, lambda: self.fly_doc(carrier.mouth_pos(), (hx, hy),
+                                                  frames=28, arc=70, then=thrown))
+
+    def spit_to_self(self, carrier):
+        """Ev sahibi yoksa: dosyayı ağzından çıkarıp başına alır, klasöre kendisi götürür."""
+        carrier.mouth_open = True
+
+        def up():
+            carrier.held, carrier.files = carrier.files, []
+            carrier.mouth_open = False
+            self.to_folder(carrier, after=lambda: self.after_delivery(carrier))
+        self.root.after(400, up)
+
+    def after_delivery(self, carrier):
+        if carrier.is_own:
+            carrier.busy = False
+            return
+        # misafir: el sallar gibi zıplar, yere inince rokete biner, geldiği tarafa doğru uçar
+        def board():
+            carrier.exiting_side = carrier.came_from
+            carrier.rocket = 1 if carrier.came_from == "right" else -1
+            carrier.vx = carrier.vy = 0
+            carrier.y -= ROCKET_H                # roket görev çubuğuna gömülmesin
+            carrier.blink_until = time.time() + 0.3
+            self.root.after(600, ignite)
+
+        def ignite():
+            carrier.rocket_lit = True
+            carrier.vy = -2                      # kalkışta hafif sıçrama
+        carrier.vy = -9
+        self.root.after(800, board)
+
+    def to_folder(self, m, after):
+        """m başındaki dosyaları bir klasöre götürür; klasöre düşünce İndirilenler'e kaydeder."""
+        fw, fh = len(FOLDER[0]) * FOLDER_SCALE, len(FOLDER) * FOLDER_SCALE
+        toward_center = 1 if m.x < (self.L + self.R) / 2 else -1
+        fx = m.x + SPRITE_W / 2 + toward_center * 130 - fw / 2
+        fx = max(self.L + 10, min(self.R - fw - 10, fx))
+        fy = self.B - fh
+        self.show_folder(fx, fy)
+        stand = fx - SPRITE_W - 6 if toward_center == 1 else fx + fw + 6
+
+        def drop():
+            hx, hy = m.head_pos()
+            files = m.held
+
+            def landed():
+                saved = self.save_files(files)
+                self.folder_bump()
+                self.folder_saved = saved
+                if saved:
+                    name = os.path.basename(saved[0]) if len(saved) == 1 else f"{len(saved)} dosya"
+                    self.toast_at(fx + fw / 2, fy, f"{name} → İndirilenler  (aç: klasöre tıkla)", 6000,
+                                  clickable=True)
+                    if self.auto_open:
+                        self.root.after(900, lambda: self.open_received(saved))
+                m.blink_until = time.time() + 0.3
+                self.root.after(300, after)
+            m.held = []
+            self.fly_doc((hx, hy), (fx + fw / 2, fy + fh / 2), frames=22, arc=50, then=landed)
+        m.walk_to(stand, lambda: self.root.after(200, drop))
+
+    def open_received(self, saved):
+        """Teslimat bitince: tek resimse resim görüntüleyicide, değilse Dosya Gezgini'nde
+        (dosya seçili olarak) açılır."""
+        try:
+            if len(saved) == 1 and os.path.splitext(saved[0])[1].lower() in IMAGE_EXT:
+                os.startfile(saved[0])
+            else:
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(saved[0])])
+        except OSError as e:
+            print("açılamadı:", e, file=sys.stderr)
+
+    def save_files(self, paths):
+        saved = []
+        os.makedirs(self.downloads, exist_ok=True)
+        for p in paths:
+            try:
+                dest = unique_path(self.downloads, os.path.basename(p))
+                shutil.move(p, dest)
+                saved.append(dest)
+            except OSError as e:
+                messagebox.showerror("Kaydedilemedi", f"{os.path.basename(p)}: {e}", parent=self.root)
+        return saved
+
+    # ---------------------------------------------------- küçük görseller
+    def show_folder(self, x, y):
+        if self.folder:
+            self.folder[0].destroy()
+        w, c, fw, fh = sprite_window(self.root, FOLDER, FOLDER_COLORS, FOLDER_SCALE)
+        c.configure(cursor="hand2")
+        c.bind("<Button-1>", lambda e: self.open_saved())
+        w.geometry(f"{fw}x{fh}+{int(x)}+{int(y)}")
+        self.folder = (w, x, y)
+        self.folder_saved = []
+        token = object()
+        self.folder_token = token
+        self.root.after(15000, lambda: self.hide_folder(token))
+
+    def hide_folder(self, token):
+        if self.folder and self.folder_token is token:
+            self.folder[0].destroy()
+            self.folder = None
+
+    def folder_bump(self):
+        if not self.folder:
+            return
+        w, x, y = self.folder
+        for i, dy in enumerate((-6, -10, -6, -2, 0)):
+            self.root.after(i * 40, lambda dy=dy: w.winfo_exists() and w.geometry(f"+{int(x)}+{int(y + dy)}"))
+
+    def open_saved(self):
+        if self.folder_saved:
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(self.folder_saved[0])])
+        else:
+            os.startfile(self.downloads)
+
+    def fly_doc(self, start, end, frames, arc, then):
+        """Bir dosya simgesini start'tan end'e kavis çizerek uçurur."""
+        w, c, dw, dh = sprite_window(self.root, DOC, DOC_COLORS, DOC_SCALE)
+        (x0, y0), (x1, y1) = start, end
+
+        def step(i):
+            t = i / frames
+            x = x0 + (x1 - x0) * t
+            y = y0 + (y1 - y0) * t - arc * 4 * t * (1 - t)
+            w.geometry(f"{dw}x{dh}+{int(x - dw / 2)}+{int(y - dh / 2)}")
+            if i < frames:
+                self.root.after(16, step, i + 1)
+            else:
+                w.destroy()
+                then()
+        step(0)
+
+    def toast(self, m, text, ms=2500):
+        self.toast_at(m.x + SPRITE_W / 2, m.y - CANOPY_H + 20, text, ms)
+
+    def toast_at(self, cx, bottom, text, ms, clickable=False):
+        w = tk.Toplevel(self.root)
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        lbl = tk.Label(w, text=text, bg="#2b2b2b", fg="#f0f0f0", padx=8, pady=4,
+                       font=("Segoe UI", 9))
+        lbl.pack()
+        if clickable:
+            lbl.configure(cursor="hand2")
+            lbl.bind("<Button-1>", lambda e: self.open_saved())
+        w.update_idletasks()
+        tw, th = w.winfo_width(), w.winfo_height()
+        x = max(self.L, min(self.R - tw, int(cx - tw / 2)))
+        w.geometry(f"+{x}+{int(bottom - th - 6)}")
+        self.root.after(ms, w.destroy)
+
+
+# ---------------------------------------------------------------- başlat
+def main():
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", help="ayar dosyası (aynı PC'de ikinci kopya için); "
+                                     "verilmezse %%APPDATA%%\\AgMaskotu\\config.json")
+    ap.add_argument("--port", type=int, help="ilk açılışta kullanılacak port")
+    args = ap.parse_args()
+
+    if args.config:
+        cfg_path = args.config if os.path.isabs(args.config) else os.path.join(APP_DIR, args.config)
+    else:
+        cfg_path = default_config_path()
+    if args.port and not os.path.exists(cfg_path):
+        save_config(cfg_path, {"port": args.port})
+
+    root = TkinterDnD.Tk() if TkinterDnD else tk.Tk()
+    root.withdraw()
+    # exe içinde paketlenen dosyalar sys._MEIPASS'e açılır
+    icon = os.path.join(getattr(sys, "_MEIPASS", APP_DIR), "maskot.ico")
+    if os.path.exists(icon):
+        root.iconbitmap(default=icon)             # tüm pencereler (ayarlar, onaylar) bu ikonu alır
+    if not TkinterDnD:
+        messagebox.showwarning("Ağ Maskotu", "Dosya sürüklemek için:  py -m pip install tkinterdnd2")
+    App(root, cfg_path)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

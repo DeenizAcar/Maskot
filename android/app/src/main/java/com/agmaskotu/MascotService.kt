@@ -1,0 +1,520 @@
+package com.agmaskotu
+
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
+import android.app.DownloadManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.PixelFormat
+import android.graphics.drawable.Icon
+import android.net.Uri
+import android.webkit.MimeTypeMap
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.provider.Settings
+import android.view.Choreographer
+import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.view.animation.LinearInterpolator
+import android.widget.Toast
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import kotlin.concurrent.thread
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/** Maskotları ekranda tutan, ağı dinleyen ön plan servisi. */
+class MascotService : Service() {
+    lateinit var wm: WindowManager
+    lateinit var cfg: Config
+    lateinit var net: Net
+    lateinit var own: Mascot
+    val main = Handler(Looper.getMainLooper())
+    val mascots = mutableListOf<Mascot>()
+
+    var S = 10              // bir sprite pikseli kaç ekran pikseli
+    var k = 2f              // PC'ye göre ölçek (PC'de S=5)
+    var density = 1f
+    val spriteW get() = 12 * S
+    val spriteH get() = 9 * S
+    val pad get() = 2 * S
+    val canopyH get() = 9 * S
+    val winW get() = 16 * S
+    val winH get() = canopyH + spriteH
+    var L = 0; var T = 0; var R = 0; var B = 0
+
+    private val edges = HashMap<String, Pair<View, WindowManager.LayoutParams>>()
+    private val edgeColor = HashMap<String, Int>()
+    private var folderView: View? = null
+    private var folderLp: WindowManager.LayoutParams? = null
+    private var folderToken = 0
+    private var running = false
+    private var lastNs = 0L
+    private var acc = 0.0
+
+    override fun onBind(intent: Intent?) = null
+
+    override fun onCreate() {
+        super.onCreate()
+        startAsForeground()
+        if (!Settings.canDrawOverlays(this)) { stopSelf(); return }
+        wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        cfg = AppState.config(this)
+        density = resources.displayMetrics.density
+        S = max(6, (3.4f * density).roundToInt())
+        k = S / 5f
+        computeBounds()
+        net = Net(cfg.port, cacheDir, main, { ip, p -> cfg.contactFor(ip, p) }, ::receive, { toast(it) })
+        net.start()
+        createEdges()
+        own = Mascot(this, cfg.id, isOwn = true).also { it.color = cfg.color; mascots.add(it); it.attach() }
+        applyConfig()
+        AppState.service = this
+        running = true
+        Choreographer.getInstance().postFrameCallback(frame)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
+
+    override fun onDestroy() {
+        running = false
+        if (AppState.service === this) AppState.service = null
+        if (::net.isInitialized) net.stop()
+        mascots.toList().forEach { it.detach(); FileUtil.deleteAll(it.files + it.held) }
+        edges.values.forEach { (v, _) -> try { wm.removeView(v) } catch (_: Exception) {} }
+        hideFolder()
+        super.onDestroy()
+    }
+
+    private fun startAsForeground() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("maskot", "Maskot", NotificationManager.IMPORTANCE_LOW))
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE)
+        val exit = PendingIntent.getActivity(this, 1,
+            Intent(this, MainActivity::class.java).putExtra("ask_exit", true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n = Notification.Builder(this, "maskot")
+            .setSmallIcon(com.agmaskotu.R.drawable.ic_stat)   // tam ad: "R" burada sağ kenar değişkeni
+            .setContentTitle("Ağ Maskotu çalışıyor")
+            .setContentText("Ayarlar için dokun")
+            .setContentIntent(open)
+            .addAction(Notification.Action.Builder(null as Icon?, "Kapat", exit).build())
+            .setOngoing(true)
+            .build()
+        if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        else startForeground(1, n)
+    }
+
+    // ---------------------------------------------------- ekran
+    private fun computeBounds() {
+        val m = wm.currentWindowMetrics
+        val ins = m.windowInsets.getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+        L = ins.left; T = ins.top
+        R = m.bounds.width() - ins.right
+        B = m.bounds.height() - ins.bottom          // gezinme çubuğunun üstü = "görev çubuğu"
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!running) return
+        computeBounds()
+        layoutEdges()
+        for (m in mascots) {
+            m.x = m.x.coerceIn(L.toFloat(), (R - spriteW).toFloat())
+            m.y = minOf(m.y, (B - spriteH).toFloat())
+        }
+    }
+
+    fun overlayParams(w: Int, h: Int, touchable: Boolean) = WindowManager.LayoutParams(
+        w, h, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE),
+        PixelFormat.TRANSLUCENT,
+    ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        // Android 12+: dokunulamayan katman 0.8'den opaksa alttaki uygulamaya dokunuşu engeller
+        if (!touchable) alpha = 0.8f
+    }
+
+    /** Kenar şeritleri: dokunulmaz (telefonda kenarlar geri hareketi için kullanılıyor). */
+    private fun createEdges() {
+        for (side in listOf("left", "right")) {
+            val v = View(this).apply { setBackgroundColor(0xFF333333.toInt()) }
+            val lp = overlayParams(1, 1, touchable = false).apply { alpha = 0.75f }
+            try { wm.addView(v, lp); edges[side] = v to lp } catch (_: Exception) {}
+        }
+        layoutEdges()
+    }
+
+    private fun layoutEdges() {
+        val w = max(3, (3 * density).roundToInt())
+        for ((side, pair) in edges) {
+            val (v, lp) = pair
+            lp.width = w; lp.height = B - T
+            lp.x = if (side == "right") R - w else L
+            lp.y = T
+            try { wm.updateViewLayout(v, lp) } catch (_: Exception) {}
+        }
+    }
+
+    private fun updateEdges() {
+        for ((side, pair) in edges) {
+            val c = when {
+                net.peers[side] == null -> 0xFF333333.toInt()      // kimse seçilmemiş
+                net.isOnline(side) -> 0xFF3DDC84.toInt()           // bağlı
+                else -> 0xFF666666.toInt()                         // ulaşılamıyor
+            }
+            if (edgeColor[side] != c) { edgeColor[side] = c; pair.first.setBackgroundColor(c) }
+        }
+    }
+
+    // ---------------------------------------------------- döngü
+    private val frame = object : Choreographer.FrameCallback {
+        override fun doFrame(ns: Long) {
+            if (!running) return
+            if (lastNs == 0L) lastNs = ns
+            acc = minOf(acc + (ns - lastNs) / 1e9, 0.25)
+            lastNs = ns
+            var steps = 0
+            while (acc >= 1 / 60.0) {           // ekran 90/120 Hz olsa da fizik 60 Hz
+                acc -= 1 / 60.0
+                tick()
+                steps++
+            }
+            if (steps > 0) mascots.toList().forEach { it.render() }
+            updateEdges()
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    private fun tick() {
+        for (m in mascots.toList()) {
+            m.step()
+            if (m.deliverPending && !m.away && m.onGround() && !m.dragging) {
+                m.deliverPending = false
+                startDelivery(m)
+            }
+        }
+    }
+
+    // ---------------------------------------------------- ayarlar
+    fun applyConfig() {
+        for (side in listOf("left", "right")) net.setPeer(side, cfg.peerFor(side))
+        own.color = cfg.color
+    }
+
+    fun isNetReady() = ::net.isInitialized && ::own.isInitialized
+
+    fun previewColor(c: String) { if (::own.isInitialized) own.color = c }
+
+    fun openSettings() {
+        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
+
+    // ---------------------------------------------------- dosya yedirme
+    fun feed(items: List<Pair<File, String>>) {
+        if (items.isEmpty()) { toast("Dosya okunamadı"); return }
+        val m = own
+        if (m.away) { toast("Maskotun şu an arkadaşında; dönünce tekrar dene"); FileUtil.deleteAll(items); return }
+        if (m.busy) { toast("Maskot şu an meşgul, birazdan tekrar dene"); FileUtil.deleteAll(items); return }
+        m.mouthOpen = true
+        flyDoc((L + R) / 2f to T + 60f * density, m.mouthPos(), 18, 0f) {
+            m.files.addAll(items)
+            m.mouthOpen = false
+            m.blinkUntil = now() + 300
+            m.vy = -6f * k
+            val total = items.sumOf { it.first.length() }
+            val name = if (items.size == 1) items[0].second else "${items.size} dosya"
+            toast("Yuttum: $name (${humanSize(total)})")
+        }
+    }
+
+    fun giveBack() {
+        FileUtil.deleteAll(own.files)
+        own.files.clear()
+    }
+
+    // ---------------------------------------------------- gönderme / alma
+    private fun yRatio(m: Mascot) = ((m.y - T) / max(1, B - T - spriteH)).coerceIn(0f, 1f)
+
+    fun sendAway(m: Mascot, side: String) {
+        val addr = net.peers[side] ?: return
+        launch(m, addr, side, yRatio(m), abs(m.vx), m.vy, returning = false)
+    }
+
+    /** Misafir roketle ekrandan çıktı: evine gönder. Evde yukarıdan girer, paraşütle iner. */
+    fun returnHome(m: Mascot) {
+        val side = m.exitingSide ?: m.cameFrom
+        val h = m.home
+        if (h == null) { m.arrive(side, 0.15f, 10f * k, 0f); return }
+        launch(m, h, side, 0.15f, 10f * k, 0f, returning = true)
+    }
+
+    private fun launch(m: Mascot, addr: Pair<String, Int>, side: String, yr: Float, vx: Float, vy: Float,
+                       returning: Boolean) {
+        m.hide()
+        // eski alanlar aynen (0.2 bunları bekliyor); yeniler isteğe bağlı. Hızlar PC ölçeğinde.
+        val msg = JSONObject().put("type", "mascot").put("owner", m.owner).put("port", cfg.port)
+            .put("y", yr.toDouble()).put("vx", (vx / k).toDouble()).put("vy", (vy / k).toDouble())
+            .put("v", Ver.PROTOCOL).put("app", Ver.APP).put("color", m.color)
+        net.send(addr, msg, m.files.toList()) { ok ->
+            if (ok) {
+                FileUtil.deleteAll(m.files)          // bizim kopyalarımızdı, karşıya ulaştı
+                m.files.clear()
+                if (!m.isOwn) { m.detach(); mascots.remove(m) }   // misafir gitti
+            } else {
+                m.arrive(side, yr, vx, vy)           // ulaşılamadı: geri sek, dosyalar ağzında kalır
+                toast(if (returning) "Evime dönemedim, burada bekliyorum"
+                      else "Karşı taraf beni almadı (kişilerinde ekli mi?)")
+            }
+        }
+    }
+
+    private fun receive(msg: JSONObject, ip: String, sender: String, files: List<File>) {
+        fun num(key: String, d: Double): Double = msg.optDouble(key, d).let { if (it.isNaN()) d else it }
+        val side = cfg.sideOf(sender)
+        val owner = msg.optString("owner").ifEmpty { UUID.randomUUID().toString() }  // çok eski sürüm
+        val m = if (owner == cfg.id && own.away) own else
+            Mascot(this, owner, isOwn = false).also {
+                val c = msg.optString("color")
+                it.color = if (c in PALETTES) c else DEFAULT_COLOR        // 0.2 renk göndermez
+                mascots.add(it)
+            }
+        m.home = ip to msg.optInt("port", Ver.DEFAULT_PORT).let { if (it in 1..65535) it else Ver.DEFAULT_PORT }
+        m.cameFrom = side
+        m.files.clear()
+        m.files.addAll(files.map { it to it.name })
+        m.arrive(side, num("y", 0.5).toFloat().coerceIn(0f, 1f), num("vx", 8.0).toFloat() * k,
+                 num("vy", 0.0).toFloat() * k)
+        if (m.files.isNotEmpty()) m.deliverPending = true
+    }
+
+    // ---------------------------------------------------- teslimat sahnesi
+    private fun startDelivery(c: Mascot) {
+        c.busy = true
+        val host = own.takeIf { it !== c && !it.away && !it.dragging && !it.busy }
+        if (host == null) { spitToSelf(c); return }          // karşılayan yok: kendisi klasöre koyar
+        host.busy = true
+        host.walkDir = 0
+        val dir = if (host.x >= c.x) 1 else -1
+        val lo = L + spriteW + 10 * k
+        val hi = max(lo, R - 2 * spriteW - 10 * k)
+        val meet = ((host.x + c.x) / 2).coerceIn(lo, hi)
+        val gap = 12 * k
+        val ct = if (dir == 1) meet - spriteW - gap / 2 else meet + gap / 2
+        val ht = if (dir == 1) meet + gap / 2 else meet - spriteW - gap / 2
+        var arrived = 0
+        val one = {
+            arrived++
+            if (arrived == 2) main.postDelayed({ spit(c, host) }, 250)
+        }
+        c.walkTo(ct, one)
+        host.walkTo(ht, one)
+    }
+
+    private fun spit(c: Mascot, host: Mascot) {
+        c.mouthOpen = true
+        host.blinkUntil = now() + 300
+        main.postDelayed({
+            flyDoc(c.mouthPos(), host.headPos(), 28, 70 * k) {
+                host.held.addAll(c.files)
+                c.files.clear()
+                host.vy = -7 * k                              // yakalarken zıplar
+                main.postDelayed({ c.mouthOpen = false }, 150)
+                main.postDelayed({
+                    toFolder(host) { host.busy = false; afterDelivery(c) }
+                }, 500)
+            }
+        }, 350)
+    }
+
+    private fun spitToSelf(c: Mascot) {
+        c.mouthOpen = true
+        main.postDelayed({
+            c.held.addAll(c.files)
+            c.files.clear()
+            c.mouthOpen = false
+            toFolder(c) { afterDelivery(c) }
+        }, 400)
+    }
+
+    private fun afterDelivery(c: Mascot) {
+        if (c.isOwn) { c.busy = false; return }
+        c.vy = -9 * k                                         // el sallar gibi zıplar
+        main.postDelayed({                                    // yere inince rokete biner
+            c.exitingSide = c.cameFrom
+            c.rocket = if (c.cameFrom == "right") 1 else -1
+            c.vx = 0f; c.vy = 0f
+            c.y -= ROCKET_EXTRA_ROWS * S                      // roket gezinme çubuğuna gömülmesin
+            c.blinkUntil = now() + 300
+            main.postDelayed({ c.rocketLit = true; c.vy = -2 * k }, 600)   // ateşle, kalk
+        }, 800)
+    }
+
+    private fun toFolder(m: Mascot, after: () -> Unit) {
+        val fw = FOLDER[0].length * S
+        val fh = FOLDER.size * S
+        val towardCenter = if (m.x < (L + R) / 2f) 1 else -1
+        val fx = (m.x + spriteW / 2f + towardCenter * 130 * k - fw / 2f)
+            .coerceIn(L + 10 * k, max(L + 10 * k, R - fw - 10 * k))
+        val fy = (B - fh).toFloat()
+        showFolder(fx.toInt(), fy.toInt())
+        val stand = if (towardCenter == 1) fx - spriteW - 6 * k else fx + fw + 6 * k
+        m.walkTo(stand) {
+            main.postDelayed({
+                val files = m.held.toList()
+                val head = m.headPos()
+                m.held.clear()
+                flyDoc(head, fx + fw / 2f to fy + fh / 2f, 22, 50 * k) {
+                    folderBump()
+                    m.blinkUntil = now() + 300
+                    thread {                                   // büyük dosyada ekran donmasın
+                        val saved = files.mapNotNull { (f, n) -> saveToDownloads(f, n)?.let { n to it } }
+                        main.post {
+                            when {
+                                saved.isNotEmpty() -> {
+                                    toast((if (saved.size == 1) saved[0].first else "${saved.size} dosya") +
+                                        " → İndirilenler")
+                                    main.postDelayed({ openReceived(saved) }, 900)
+                                }
+                                files.isNotEmpty() -> toast("Dosya kaydedilemedi")
+                            }
+                        }
+                    }
+                    main.postDelayed(after, 300)
+                }
+            }, 200)
+        }
+    }
+
+    /** Teslimat bitince: tek resimse resim görüntüleyicide, değilse İndirilenler'de açılır. */
+    private fun openReceived(saved: List<Pair<String, Uri>>) {
+        val (name, uri) = saved[0]
+        val ext = name.substringAfterLast('.', "").lowercase()
+        try {
+            if (saved.size == 1 && ext in IMAGE_EXT) {
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "image/*"
+                startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            } else {
+                openDownloads()
+            }
+        } catch (_: Exception) {
+            openDownloads()                                // resim açacak uygulama yoksa
+        }
+    }
+
+    /** İndirilenler'e kaydeder. Aynı ad varsa Android "ad (1).uzantı" yapar; üzerine yazılmaz. */
+    private fun saveToDownloads(f: File, name: String): Uri? {
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+            contentResolver.openOutputStream(uri)!!.use { out -> f.inputStream().use { it.copyTo(out) } }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            contentResolver.update(uri, values, null, null)
+            FileUtil.deleteAll(listOf(f to name))
+            uri
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // ---------------------------------------------------- küçük görseller
+    private fun showFolder(x: Int, y: Int) {
+        hideFolder()
+        val v = SpriteView(this, FOLDER, FOLDER_COLORS, S).apply { setOnClickListener { openDownloads() } }
+        val lp = overlayParams(FOLDER[0].length * S, FOLDER.size * S, touchable = true).apply {
+            this.x = x; this.y = y
+        }
+        try { wm.addView(v, lp) } catch (_: Exception) { return }
+        folderView = v
+        folderLp = lp
+        val token = ++folderToken
+        main.postDelayed({ if (folderToken == token) hideFolder() }, 15000)
+    }
+
+    private fun hideFolder() {
+        folderView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        folderView = null
+    }
+
+    private fun folderBump() {
+        val v = folderView ?: return
+        val lp = folderLp ?: return
+        val y0 = lp.y
+        listOf(-6, -10, -6, -2, 0).forEachIndexed { i, dy ->
+            main.postDelayed({
+                if (folderView === v) {
+                    lp.y = y0 + (dy * k).toInt()
+                    try { wm.updateViewLayout(v, lp) } catch (_: Exception) {}
+                }
+            }, i * 40L)
+        }
+    }
+
+    private fun openDownloads() {
+        try {
+            startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            toast("İndirilenler açılamadı")
+        }
+    }
+
+    /** Bir dosya simgesini start'tan end'e kavis çizerek uçurur (merkez koordinatları). */
+    fun flyDoc(start: Pair<Float, Float>, end: Pair<Float, Float>, frames: Int, arc: Float, then: () -> Unit) {
+        val ds = max(2, (S * 0.8f).roundToInt())
+        val w = DOC[0].length * ds
+        val h = DOC.size * ds
+        val v = SpriteView(this, DOC, DOC_COLORS, ds)
+        val lp = overlayParams(w, h, touchable = false)
+        fun place(t: Float) {
+            lp.x = (start.first + (end.first - start.first) * t - w / 2f).toInt()
+            lp.y = (start.second + (end.second - start.second) * t - arc * 4 * t * (1 - t) - h / 2f).toInt()
+        }
+        place(0f)
+        try { wm.addView(v, lp) } catch (_: Exception) { then(); return }
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = frames * 16L
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                place(it.animatedValue as Float)
+                try { wm.updateViewLayout(v, lp) } catch (_: Exception) {}
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    try { wm.removeView(v) } catch (_: Exception) {}
+                    then()
+                }
+            })
+            start()
+        }
+    }
+}

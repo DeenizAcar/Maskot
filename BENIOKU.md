@@ -1,0 +1,61 @@
+# Ağ Maskotu
+
+Görev çubuğunda gezen küçük bir yaratık. Dosyayı yutar, arkadaşının ekranına taşır.
+
+## Kontroller
+- **Sürükle, bırak**: fırlatır. **Tıkla**: zıplar.
+- **Yukarı fırlat**: düşerken paraşüt açılır, görev çubuğuna süzülür.
+- **Dosyayı maskotun üstüne sürükle**: ağzını açar, yutar, yanakları şişer (birden çok dosya da olur).
+- **Sağ ya da sol kenardan fırlat**: ayarlarda o tarafa kim seçiliyse ona gider.
+  Kenardaki şerit: **yeşil** = ulaşılıyor, **gri** = ulaşılamıyor (geri seker), **koyu** = kimse seçilmemiş.
+- **Sağ tık**: ayarlar penceresi.
+
+## Karşı tarafta ne oluyor
+1. Senin maskotun ekranına girer (yüksekten gelirse paraşütle iner).
+2. Onun maskotuyla görev çubuğunda buluşur, ağzını açıp dosyayı ona fırlatır.
+3. Onun maskotu dosyayı başının üstünde taşır, yanında beliren klasöre bırakır.
+4. Dosya **İndirilenler**'e kaydedilir (aynı adda dosya varsa `ad (1).jpg` olur, üzerine yazılmaz).
+   Klasöre ya da çıkan yazıya tıklayınca Dosya Gezgini'nde açılır.
+5. Senin maskotun koşarak geldiği kenardan çıkar ve sana geri döner.
+
+Onun maskotu ekranda değilse (o da bir yere gitmişse) senin maskotun dosyayı klasöre kendisi koyar.
+
+## Ayarlar (sağ tık)
+- Benim adresim (Kopyala düğmesiyle arkadaşına gönder)
+- Kişiler: ekle / düzenle / sil
+- **Sola atınca** ve **Sağa atınca**: kime gideceği
+- Maskotun ağzındaki dosyaları geri verme (dosyalar yerinde kalır, sadece gönderilmez)
+- **Maskotu kapat**
+
+**Güvenlik:** sadece kişilerinde ekli adreslerden maskot ve dosya kabul edilir. Arkadaşın da seni
+eklemeli; eklemezse maskotun "beni almadı" deyip geri seker.
+
+## Kurulum
+```powershell
+py -m pip install tkinterdnd2
+```
+```powershell
+py maskot.py
+```
+İlk açılışta ayarlar açılır: arkadaşını ekle, sağ ya da sol tarafa ata. Windows Güvenlik Duvarı
+sorarsa izin ver (port 5050). Aynı ağda değilseniz ikiniz de [Tailscale](https://tailscale.com)
+kurun ve oradaki `100.x.x.x` adreslerini kullanın.
+
+### Aynı PC'de iki kopyayla deneme
+`config_a.json` ve `config_b.json` hazır (5050 ↔ 5051, A'nın sağı = B, B'nin solu = A):
+```powershell
+start pyw "maskot.py --config config_a.json"
+```
+```powershell
+start pyw "maskot.py --config config_b.json"
+```
+
+## Nasıl çalışıyor
+- **Pencereler**: her maskot, klasör, uçan dosya ayrı bir kenarlıksız, şeffaf, hep üstte pencere.
+- **Sürükle-bırak**: `tkinterdnd2` (Windows'un OLE sürükle-bırakını Tk'ya bağlar).
+- **Ağ**: her kopya hem dinler (sunucu) hem gönderir. Maskot geçerken tek bağlantıda önce bir JSON
+  satırı (`owner`, `y`, `vx`, `vy`, `files: [{name, size}]`), sonra dosyaların baytları gider.
+  Alıcı hepsini aldıysa `ok` döner; dönmezse maskot geri seker, dosya kaybolmaz.
+- **Kimlik**: her kurulumun `config.json` içinde rastgele bir `id`'si var. Gelen maskotun `owner`'ı
+  benim id'mse "benim maskotum eve döndü", değilse misafirdir.
+- **Sahne**: teslimat, sırayla tetiklenen küçük adımlar (`walk_to(x, then=...)`, `fly_doc(..., then=...)`).
