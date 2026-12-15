@@ -486,6 +486,7 @@ def load_config(path):
     cfg.setdefault("claude_jump", True)   # ekranda "Claude" yazısı çıkınca üstüne zıplasın mı
     cfg.setdefault("open_links", True)    # gelen bağlantılar tarayıcıda kendiliğinden açılsın mı
     cfg.setdefault("sounds", True)        # küçük sesler (kısık)
+    cfg.setdefault("autostart", True)     # Windows açılınca kendiliğinden başlasın
     if not valid_color(cfg.get("color")):  # hazır renk adı ya da "#rrggbb"
         cfg["color"] = DEFAULT_COLOR
     if cfg.get("hat") not in HATS:
@@ -714,6 +715,30 @@ def ask(parent, title, text, yes, no):
     d.focus_force()
     parent.wait_window(d)
     return result["v"]
+
+
+AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_NAME = "AgMaskotu"
+
+
+def set_autostart(on):
+    """Windows açılınca başlatma: kullanıcının Run anahtarına exe'nin yolunu yazar ya da siler.
+    Sadece exe'de (python ile çalışırken kayda dokunmaz). Yönetici izni gerekmez."""
+    if not getattr(sys, "frozen", False):
+        return
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0,
+                            winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE) as k:
+            if on:
+                winreg.SetValueEx(k, AUTOSTART_NAME, 0, winreg.REG_SZ, f'"{sys.executable}"')
+            else:
+                try:
+                    winreg.DeleteValue(k, AUTOSTART_NAME)
+                except FileNotFoundError:
+                    pass
+    except OSError as e:
+        print("otomatik başlatma ayarlanamadı:", e, file=sys.stderr)
 
 
 def version_tuple(text):
@@ -1724,7 +1749,8 @@ def paint_sprite(c, s, left, bottom, color, hat):
 class Settings:
     NOBODY = "(kimse)"
     TABS = ("Kişiler", "Mesaj", "Görünüm", "Genel")
-    STATE_KEYS = ("right", "left", "color", "hat", "name", "bubble", "claude_jump", "open_links", "sounds")
+    STATE_KEYS = ("right", "left", "color", "hat", "name", "bubble", "claude_jump", "open_links", "sounds",
+                  "autostart")
 
     def __init__(self, app, mascot, tab=None, to=None):
         self.app = app
@@ -1979,6 +2005,11 @@ class Settings:
     def build_general(self, p):
         self.section(p, "Davranış", top=0)
         cfg = self.app.cfg
+        self.autostart_var = tk.BooleanVar(value=cfg["autostart"])
+        self.check(p, self.autostart_var, "Windows açılınca başlat",
+                   "Bilgisayar açılıp oturum açınca maskot kendiliğinden gelir."
+                   if getattr(sys, "frozen", False) else "Sadece Maskot.exe ile çalışır.",
+                   state="normal" if getattr(sys, "frozen", False) else "disabled")
         self.sounds_var = tk.BooleanVar(value=cfg["sounds"])
         self.check(p, self.sounds_var, "Sesler", "Yutunca, fırlatınca, misafir ve mesaj gelince kısa, kısık sesler.")
         self.links_var = tk.BooleanVar(value=cfg["open_links"])
@@ -2145,7 +2176,7 @@ class Settings:
                 "color": self.color_var.get(), "hat": self.hat_var.get(),
                 "name": self.name_var.get().strip()[:NAME_MAX], "bubble": self.bubble_var.get(),
                 "claude_jump": self.claude_var.get(), "open_links": self.links_var.get(),
-                "sounds": self.sounds_var.get()}
+                "sounds": self.sounds_var.get(), "autostart": self.autostart_var.get()}
 
     def snapshot(self):
         return self.snapshot_of(self.current())
@@ -2422,6 +2453,7 @@ class Settings:
         if not cfg["claude_jump"] and own.perched:
             self.app.unperch(own)
         save_config(self.app.cfg_path, cfg)
+        set_autostart(cfg["autostart"])
         self.app.apply_peers()
         if removed:
             self.app.unpair(removed)
@@ -2495,6 +2527,7 @@ class App:
         self.update_declined = set()    # bu oturumda "Sonra" denen sürümler (bir daha sorma)
         self.update_running = False
         self.cleanup_old_exe()
+        set_autostart(self.cfg["autostart"])   # exe taşındıysa kayıttaki yolu da günceller
         root.after(5000, self.auto_check_updates)
         self.start_claude_watch()
         self.check_fullscreen()

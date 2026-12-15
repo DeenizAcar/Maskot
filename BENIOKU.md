@@ -108,7 +108,7 @@ PC'de sekmeli pencere (**Kişiler, Mesaj, Görünüm, Genel**), telefonda kartla
 - Kişiler: ekle / düzenle / sil; **Sola atınca** ve **Sağa atınca**: kime gideceği
 - Mesaj gönderme ve son mesajlar
 - Renk, aksesuar, ad (önizlemeyle; İptal edersen eski haline döner)
-- **Sesler**, **Gelen bağlantıları tarayıcıda hemen aç** (varsayılan açık)
+- **Windows açılınca başlat** / **Telefon açılınca başlat**, **Sesler**, **Gelen bağlantıları tarayıcıda hemen aç** (hepsi varsayılan açık)
 - PC: **"Claude" yazısına zıplasın** (açık), **"Yeni proje" baloncuğu kendiliğinden çıksın** (kapalı)
 - Maskotun ağzındaki dosyaları geri verme (dosyalar yerinde kalır, sadece gönderilmez)
 - **Maskotu kapat**

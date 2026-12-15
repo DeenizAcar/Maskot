@@ -160,6 +160,15 @@ class UpdateReceiver : BroadcastReceiver() {
 }
 
 /** Güncelleme kurulunca uygulama kapanır: maskotu yeniden başlat. */
+/** Telefon açılınca (ayar açıksa ve ekran üstü izni verilmişse) maskot kendiliğinden gelir. */
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        if (!AppState.config(ctx).autostart || !Settings.canDrawOverlays(ctx)) return
+        try { ctx.startForegroundService(Intent(ctx, MascotService::class.java)) } catch (_: Exception) {}
+    }
+}
+
 class PackageReplacedReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return

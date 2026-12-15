@@ -60,6 +60,7 @@ class Config(private val file: File) {
     var hat = DEFAULT_HAT                   // aksesuar
     var name = ""                           // maskotun adı
     var sounds = true                       // küçük sesler
+    var autostart = true                    // telefon açılınca kendiliğinden başlasın
     val msgLog = mutableListOf<JSONObject>()   // son mesajlar: {"id", "dir": in/out, "who", "text", "t", "ok"}
     var token = ""                          // sunucuda bu kurulumun gizli anahtarı (paylaşılmaz)
     val unpairTodo = mutableListOf<String>()   // silinmiş ama sunucuya henüz bildirilememiş eşleşmeler
@@ -79,6 +80,7 @@ class Config(private val file: File) {
         hat = raw.optString("hat", DEFAULT_HAT).let { if (it in HATS) it else DEFAULT_HAT }
         name = raw.optString("name", "").take(NAME_MAX)
         sounds = raw.optBoolean("sounds", true)
+        autostart = raw.optBoolean("autostart", true)
         msgLog.clear()
         raw.optJSONArray("msg_log")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { msgLog.add(it) } }
         right = raw.optNullString("right")
@@ -116,7 +118,7 @@ class Config(private val file: File) {
             }
         })
         raw.put("unpair_todo", JSONArray(unpairTodo))
-        raw.put("hat", hat).put("name", name).put("sounds", sounds)
+        raw.put("hat", hat).put("name", name).put("sounds", sounds).put("autostart", autostart)
         while (msgLog.size > MSG_LOG_MAX) msgLog.removeAt(0)
         raw.put("msg_log", JSONArray().apply { msgLog.forEach { put(it) } })
         // önce geçici dosyaya yaz, sonra tek hamlede değiştir: yarıda kalırsa eski ayar bozulmaz

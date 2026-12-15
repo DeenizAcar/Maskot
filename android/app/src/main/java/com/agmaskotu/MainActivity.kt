@@ -54,6 +54,7 @@ class MainActivity : Activity(), AppState.CloudListener {
     private var hat = DEFAULT_HAT
     private var mname = ""
     private var sounds = true
+    private var autostart = true
     private var saved = ""                       // kaydedilmiş hâlin özeti
     private var replyTo: String? = null          // baloncuktaki "cevap yaz": Kime bu kişi olsun
 
@@ -298,6 +299,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         hat = cfg.hat
         mname = cfg.name
         sounds = cfg.sounds
+        autostart = cfg.autostart
         markSaved()
     }
 
@@ -307,7 +309,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         saved = extras()
     }
 
-    private fun extras() = JSONArray().put(hat).put(mname).put(sounds).toString()
+    private fun extras() = JSONArray().put(hat).put(mname).put(sounds).put(autostart).toString()
 
     private fun snapshotOf(cs: List<Contact>, r: String?, l: String?, col: String, links: Boolean): String = JSONArray()
         .put(JSONArray().apply { cs.forEach { put(it.name + "\u0000" + it.addr + "\u0000" + (it.cloud ?: "")) } })
@@ -484,6 +486,11 @@ class MainActivity : Activity(), AppState.CloudListener {
             text = "Sesler (kısa, kısık)"
             isChecked = sounds
             setOnCheckedChangeListener { _, v -> sounds = v; changed() }
+        })
+        ec.addView(android.widget.CheckBox(this).apply {
+            text = "Telefon açılınca başlat"
+            isChecked = autostart
+            setOnCheckedChangeListener { _, v -> autostart = v; changed() }
         })
         ec.addView(android.widget.CheckBox(this).apply {
             text = "Gelen bağlantıları tarayıcıda hemen aç"
@@ -855,6 +862,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         cfg.hat = hat
         cfg.name = mname
         cfg.sounds = sounds
+        cfg.autostart = autostart
         cfg.save()
         AppState.service?.applyConfig()
         if (removed.isNotEmpty()) {
