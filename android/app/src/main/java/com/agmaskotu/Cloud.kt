@@ -44,6 +44,8 @@ class Cloud(
     @Volatile private var running = true
     @Volatile private var sock: Socket? = null
     private val writeLock = Any()
+    @Volatile var lastError = ""                                     // son gönderim neden olmadı
+        private set
 
     fun start() { thread(isDaemon = true, name = "maskot-bulut") { loop() } }
 
@@ -67,7 +69,8 @@ class Cloud(
     }
 
     /** Engelleyen çağrı: ana iş parçacığında kullanma. */
-    fun request(method: String, path: String, body: JSONObject? = null, file: File? = null): Reply {
+    fun request(method: String, path: String, body: JSONObject? = null, file: File? = null,
+                progress: ((Long) -> Unit)? = null): Reply {
         return try {
             val c = URL(base + path).openConnection() as HttpURLConnection
             c.requestMethod = method
@@ -85,7 +88,7 @@ class Cloud(
                     c.readTimeout = 300000
                     c.setRequestProperty("Content-Type", "application/octet-stream")
                     c.setFixedLengthStreamingMode(file.length())
-                    c.outputStream.use { out -> file.inputStream().use { it.copyTo(out, 65536) } }
+                    c.outputStream.use { out -> file.inputStream().use { Net.copyCounted(it, out, progress) } }
                 }
             }
             val code = c.responseCode
@@ -263,31 +266,37 @@ class Cloud(
     fun ack(msgId: String, ok: Boolean) = async("POST", "/ack", JSONObject().put("msgId", msgId).put("ok", ok))
 
     // ---------------------------------------------------- gönderme
-    fun send(to: String, msg: JSONObject, files: List<Pair<File, String>>, done: (Boolean) -> Unit) {
+    fun send(to: String, msg: JSONObject, files: List<Pair<File, String>>, progress: ((Long) -> Unit)?,
+             done: (Boolean) -> Unit) {
+        lastError = ""
         thread(isDaemon = true) {
             val addr = lan[to]                     // aynı ağdaysak önce doğrudan (hızlı, sunucusuz)
-            if (addr != null && Net.sendDirect(addr, JSONObject(msg.toString()), files, 1500)) {
+            if (addr != null && Net.sendDirect(addr, JSONObject(msg.toString()), files, 1500, progress)) {
                 main.post { done(true) }
                 return@thread
             }
-            if (!sendCloud(to, msg, files, done)) main.post { done(false) }
+            if (!sendCloud(to, msg, files, progress, done)) main.post { done(false) }
         }
     }
 
-    private fun sendCloud(to: String, msg: JSONObject, files: List<Pair<File, String>>, done: (Boolean) -> Unit): Boolean {
-        if (!connected) return false
+    private fun sendCloud(to: String, msg: JSONObject, files: List<Pair<File, String>>, progress: ((Long) -> Unit)?,
+                          done: (Boolean) -> Unit): Boolean {
+        if (!connected) { lastError = "internet bağlantısı yok"; return false }
         val arr = JSONArray()
         files.forEach { (f, n) -> arr.put(JSONObject().put("name", n).put("size", f.length())) }
         val m = JSONObject(msg.toString()).put("files", arr)
         val b = request("POST", "/send/begin", JSONObject().put("to", to).put("msg", m))
-        if (!b.ok) return false
+        if (!b.ok) { lastError = b.error; return false }
         val mid = b.json.optString("msgId")
         for ((i, p) in files.withIndex()) {
-            if (!request("PUT", "/send/file/$mid/$i", file = p.first).ok) return false
+            val r = request("PUT", "/send/file/$mid/$i", file = p.first, progress = progress)
+            if (!r.ok) { lastError = r.error; return false }
         }
         waiting[mid] = done
-        if (!request("POST", "/send/commit", JSONObject().put("msgId", mid)).ok) {
+        val r = request("POST", "/send/commit", JSONObject().put("msgId", mid))
+        if (!r.ok) {
             waiting.remove(mid)
+            lastError = r.error
             return false
         }
         main.postDelayed({ waiting.remove(mid)?.invoke(false) }, 300_000)   // hiç teslim alınmazsa geri gel

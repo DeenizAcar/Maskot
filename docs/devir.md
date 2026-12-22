@@ -2,12 +2,15 @@
 
 ## Şu anki durum (22.12.2026)
 - **Repo private** (kullanıcı istedi). Bu yüzden otomatik güncelleme çalışmıyor; program bunu elle denetlemede söylüyor.
-- Son iş: kod incelemesi + düzeltmeler, birden fazla özel renk, boyut ayarı. PC'de ve emülatörde denendi.
-- Derlemeler `dist/0.8.6/` içinde (gitignore'da) ve GitHub release v0.8.6 olarak yayında.
+- GitHub'da yayında olan son sürüm: **v0.8.6** (özel renkler, boyut, otomatik başlatma).
+- Son iş: **0.8.7**, derlendi ve denendi (`dist/0.8.7/`), henüz **yayınlanmadı**: "görüldü" bilgisi (`say_id` → dönüşte `said`+`seen`),
+  gönderim yüzdesi, gidememe nedeni, tam ekranda bekleyen mesaj, telefonda Kime listesinin tazelenmesi.
+- `araclar/maskot-guncelle.ps1`: masaüstündeki "Maskot Güncelle" kısayolu; dist'teki en yeni exe'yi kurar.
+- Kullanıcı kendi çizdiği aksesuarı (12x16 şeffaf PNG) verirse eklenecek; sadece kendi bilgisayarında kalacak.
 - Bekleyen onay: yok. Release yayınlamak her seferinde açık onay ister.
 
 ## Sıradaki fikirler
-- Mesajda "görüldü" bilgisi, büyük dosyada gönderim yüzdesi, Mac sürümü (şimdilik atlandı).
+- Güncellemeyi kendi Cloudflare sunucumuzdan dağıtmak (repo gizliyken de otomatik güncelleme); Mac sürümü (şimdilik atlandı).
 
 ## Dikkat
 - Sürüm yazısı kullanıcı diyene kadar 0.9'u geçmez.

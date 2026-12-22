@@ -197,7 +197,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         savedContacts = savedContacts + c.copy()
         if (side == "right") { if (right == null) right = c.name; savedRight = c.name }
         if (side == "left") { if (left == null) left = c.name; savedLeft = c.name }
-        refreshSpinners(); renderContacts(); changed()
+        refreshSpinners(); refreshTo(); renderContacts(); changed()
     }
 
     override fun cloudRemoved(id: String) {
@@ -208,7 +208,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         if (left in gone) left = null
         if (savedRight in gone) savedRight = null
         if (savedLeft in gone) savedLeft = null
-        refreshSpinners(); renderContacts(); changed()
+        refreshSpinners(); refreshTo(); renderContacts(); changed()
     }
 
     override fun cloudChanged() = renderContacts()
@@ -680,7 +680,7 @@ class MainActivity : Activity(), AppState.CloudListener {
             val okv = if (e.isNull("ok")) null else e.optBoolean("ok")
             val meta = (if (out) "Sen → ${e.optString("who")}" else e.optString("who")) + "  ·  " +
                 fmt.format(java.util.Date(e.optLong("t") * 1000)) +
-                (if (out) "  ·  " + when (okv) { true -> "✓ iletildi"; false -> "✗ gitmedi"; else -> "gidiyor…" } else "")
+                (if (out) "  ·  " + if (e.optBoolean("seen")) "✓✓ görüldü" else when (okv) { true -> "✓ iletildi"; false -> "✗ gitmedi"; else -> "gidiyor…" } else "")
             val g = if (out) Gravity.END else Gravity.START
             msgLogBox.addView(tv(meta, 11f).apply { gravity = g; setTextColor(0xFF8A8178.toInt()) },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))

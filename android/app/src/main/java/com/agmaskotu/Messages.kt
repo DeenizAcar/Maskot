@@ -75,6 +75,31 @@ object Sounds {
     }
 }
 
+/** Uzun süren gönderimin yüzdesi: bildirim olarak (1 saniyeden kısa sürende hiç çıkmaz). */
+class SendProgress(private val s: MascotService, private val who: String, private val total: Long) {
+    private val start = now()
+    private var sent = 0L
+    private var lastShown = 0L
+    private var closed = false
+    private val nm = s.getSystemService(android.app.NotificationManager::class.java)
+
+    @Synchronized fun add(n: Long) {               // ağ iş parçacığından gelir
+        sent += n
+        val t = now()
+        if (closed || t - start < 1000 || (t - lastShown < 500 && sent < total)) return
+        lastShown = t
+        val pct = minOf(100, sent * 100 / total).toInt()
+        nm.notify(ID, android.app.Notification.Builder(s, "maskot")
+            .setSmallIcon(com.agmaskotu.R.drawable.ic_stat)
+            .setContentTitle("$who: " + if (pct < 100) "gönderiliyor %$pct" else "teslim alınıyor…")
+            .setContentText(humanSize(total)).setProgress(100, pct, pct >= 100).setOngoing(true).setOnlyAlertOnce(true).build())
+    }
+
+    @Synchronized fun close() { closed = true; nm.cancel(ID) }
+
+    companion object { const val ID = 4 }
+}
+
 /** Misafirin başının üstünde, getirdiği mesajı gösteren baloncuk. Dokununca kapanır; "cevap yaz" ayarlara gider. */
 @SuppressLint("ClickableViewAccessibility", "SetTextI18n")
 class SayBubble(private val s: MascotService, private val m: Mascot, sender: String, text: String,
@@ -96,43 +121,51 @@ class SayBubble(private val s: MascotService, private val m: Mascot, sender: Str
         })
         addView(TextView(s).apply {
             // bağlantılar tıklanabilir (tarayıcıda açılır; baloncuk açık kalır), yazının geri kalanı kapatır
-            this.text = linkify(text) { linkHit = true; s.openLink(it) }; setTextColor(0xFF1F1F1F.toInt()); textSize = 15f; maxLines = 8
+            this.text = linkify(text) { linkHit = true; m.saySeen = true; s.openLink(it) }; setTextColor(0xFF1F1F1F.toInt()); textSize = 15f; maxLines = 8
             ellipsize = TextUtils.TruncateAt.END; setPadding(0, (2 * d).toInt(), 0, (4 * d).toInt())
             movementMethod = LinkMovementMethod.getInstance(); highlightColor = Color.TRANSPARENT
             // bağlantı dokunuşu önce işlenir (tıklama sonradan kuyruktan gelir): bağlantıysa kapatma
-            setOnClickListener { if (!linkHit) close(); linkHit = false }
+            setOnClickListener { if (!linkHit) tapped(); linkHit = false }
         })
         addView(LinearLayout(s).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(TextView(s).apply {
                 this.text = "↩ cevap yaz"; setTextColor(0xFF3D7FD9.toInt()); textSize = 13f
                 setPadding(0, (4 * d).toInt(), (16 * d).toInt(), (2 * d).toInt())
-                setOnClickListener { s.openSettings(replyTo = sender); close() }
+                setOnClickListener { s.openSettings(replyTo = sender); tapped() }
             })
             addView(View(s), LinearLayout.LayoutParams(0, 1, 1f))
             addView(TextView(s).apply {
                 this.text = "kapat ✕"; setTextColor(Color.GRAY); textSize = 13f; gravity = Gravity.END
                 setPadding((16 * d).toInt(), (4 * d).toInt(), 0, (2 * d).toInt())
-                setOnClickListener { close() }
+                setOnClickListener { tapped() }
             })
         })
-        setOnClickListener { close() }
+        setOnClickListener { tapped() }
     }
     private val lp = s.overlayParams(w, LinearLayout.LayoutParams.WRAP_CONTENT, touchable = true)
     private var shown = false
     private var closed = false
 
-    init {
-        place()
-        s.main.postDelayed({ close() }, ms)
-    }
+    private var left = ms                 // görünür kalacağı süre (tam ekranda durur)
+    private var last = now()
+
+    init { place() }
+
+    /** Kullanıcı kapattı ya da cevap yazdı: mesaj görülmüş demektir. */
+    private fun tapped() { m.saySeen = true; close() }
 
     fun place() {
         if (closed) return
+        val t = now()
+        val dt = t - last
+        last = t
         if (m.away || s.fsHidden) {
             if (shown) { try { s.wm.removeView(view) } catch (_: Exception) {}; shown = false }
             return
         }
+        left -= dt
+        if (left <= 0) { close(); return }
         val h = if (view.height > 0) view.height else (110 * d).toInt()
         lp.x = (m.x + s.spriteW / 2f - w / 2f).toInt().coerceIn(s.L, max(s.L, s.R - w))
         lp.y = max(s.T, (m.y - s.canopyH * 0.6f - h).toInt())

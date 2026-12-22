@@ -131,9 +131,9 @@ class Net(
     }
 
     // ---------------------------------------------------- gönderme
-    fun send(addr: Pair<String, Int>, msg: JSONObject, files: List<Pair<File, String>>, done: (Boolean) -> Unit) {
+    fun send(addr: Pair<String, Int>, msg: JSONObject, files: List<Pair<File, String>>, progress: ((Long) -> Unit)?, done: (Boolean) -> Unit) {
         thread(isDaemon = true) {
-            val ok = sendDirect(addr, msg, files, 3000)
+            val ok = sendDirect(addr, msg, files, 3000, progress)
             main.post { done(ok) }
         }
     }
@@ -170,7 +170,8 @@ class Net(
 
     companion object {
         /** Aynı ağdaki maskota doğrudan TCP ile gönder (engelleyen çağrı). Alındıysa true. */
-        fun sendDirect(addr: Pair<String, Int>, msg: JSONObject, files: List<Pair<File, String>>, connectMs: Int): Boolean =
+        fun sendDirect(addr: Pair<String, Int>, msg: JSONObject, files: List<Pair<File, String>>, connectMs: Int,
+                       progress: ((Long) -> Unit)? = null): Boolean =
             try {
                 val arr = JSONArray()
                 files.forEach { (f, n) -> arr.put(JSONObject().put("name", n).put("size", f.length())) }
@@ -180,13 +181,24 @@ class Net(
                     s.soTimeout = 30000
                     val out = BufferedOutputStream(s.getOutputStream(), 65536)
                     out.write((msg.toString() + "\n").toByteArray())
-                    files.forEach { (f, _) -> f.inputStream().use { it.copyTo(out, 65536) } }
+                    files.forEach { (f, _) -> f.inputStream().use { copyCounted(it, out, progress) } }
                     out.flush()
                     readLine(s.getInputStream())?.trim() == "ok"
                 }
             } catch (_: Exception) {
                 false
             }
+
+        /** Kopyalarken giden baytları bildirir (gönderim yüzdesi için). */
+        fun copyCounted(inp: InputStream, out: java.io.OutputStream, progress: ((Long) -> Unit)?) {
+            val buf = ByteArray(65536)
+            while (true) {
+                val n = inp.read(buf)
+                if (n < 0) return
+                out.write(buf, 0, n)
+                progress?.invoke(n.toLong())
+            }
+        }
 
         fun readLine(inp: InputStream): String? {
             val buf = ByteArrayOutputStream()

@@ -276,7 +276,7 @@ class MascotService : Service() {
             if (m.deliverPending && !m.away && m.onGround() && !m.dragging) {
                 m.deliverPending = false
                 startDelivery(m)
-            } else if (m.sayText != null && m.sayBubble == null && !m.away && m.onGround() && !m.dragging &&
+            } else if (m.sayText != null && m.sayBubble == null && !fsHidden && !m.away && m.onGround() && !m.dragging &&
                        !m.busy && !m.deliverPending) {
                 startSay(m)
             } else if (m.idleGuest()) {
@@ -461,7 +461,7 @@ class MascotService : Service() {
 
     /** addr: aynı ağdaki adres (eski yol); cloudId: internetten eşleşmiş kişi (öncelikli). */
     private fun launch(m: Mascot, addr: Pair<String, Int>?, cloudId: String?, side: String, yr: Float, vx: Float,
-                       vy: Float, returning: Boolean, say: String? = null) {
+                       vy: Float, returning: Boolean, say: SayTo? = null) {
         m.hide()
         // eski alanlar aynen (0.2 bunları bekliyor); yeniler isteğe bağlı. Hızlar PC ölçeğinde.
         val msg = JSONObject().put("type", "mascot").put("owner", m.owner).put("port", cfg.port)
@@ -469,8 +469,13 @@ class MascotService : Service() {
             .put("v", Ver.PROTOCOL).put("app", Ver.APP).put("color", m.color)
             .put("cloud", cfg.id)                      // internet kişisiysem dönüş adresim
             .put("hat", m.hat).put("mname", m.mname)   // 0.8: aksesuar ve ad
-        if (say != null) msg.put("say", say)
+        if (say != null) msg.put("say", say.text).put("say_id", say.mid)
+        if (returning && m.sayId.isNotEmpty()) msg.put("said", m.sayId).put("seen", m.saySeen)   // 0.8.7: görüldü mü
+        val who = (if (cloudId != null) cfg.contactByCloud(cloudId)?.name else cfg.contactBySide(side)?.name) ?: "Arkadaşın"
+        val progress = m.files.sumOf { it.first.length() }.takeIf { it > 0 }?.let { SendProgress(this, who, it) }
         val done: (Boolean) -> Unit = { ok ->
+            progress?.close()
+            val why = if (cloudId != null) cloud.lastError else ""
             val st = m.sayTo
             if (st != null) {                           // mesaj götürüyordu
                 m.sayTo = null
@@ -482,18 +487,19 @@ class MascotService : Service() {
                 if (!m.isOwn) { m.detach(); mascots.remove(m) }   // misafir gitti
             } else if (st != null) {
                 m.arrive(side, yr, vx, vy)           // mesaj gitmedi: geri seker
-                toast("${st.name}: ulaşamadım, mesaj gitmedi")
+                toast("${st.name}: ${why.ifEmpty { "ulaşamadım" }}, mesaj gitmedi")
                 AppState.bouncedDraft = st.name to st.text; AppState.ui?.messageBounced(st.name, st.text)
             } else {
                 m.arrive(side, yr, vx, vy)           // ulaşılamadı: geri sek, dosyalar ağzında kalır
                 if (returning) m.lastTouch = now() + RETRY_HOME_AFTER_MS   // sonra tekrar dener
                 toast(if (returning) "Evime dönemedim, burada bekliyorum"
+                      else if (why.isNotEmpty()) "Gidemedim: $why"
                       else "Karşı taraf beni almadı (kişilerinde ekli mi?)")
             }
         }
         when {
-            cloudId != null -> cloud.send(cloudId, msg, m.files.toList(), done)
-            addr != null -> net.send(addr, msg, m.files.toList(), done)
+            cloudId != null -> cloud.send(cloudId, msg, m.files.toList(), progress?.let { it::add }, done)
+            addr != null -> net.send(addr, msg, m.files.toList(), progress?.let { it::add }, done)
             else -> done(false)
         }
     }
@@ -502,6 +508,7 @@ class MascotService : Service() {
         fun num(key: String, d: Double): Double = msg.optDouble(key, d).let { if (it.isNaN()) d else it }
         val side = cfg.sideOf(sender)
         val owner = msg.optString("owner").ifEmpty { UUID.randomUUID().toString() }  // çok eski sürüm
+        if (owner == cfg.id) messageSaid(msg)
         if (owner == cfg.id && !own.away) {
             // maskotum dışarıdayken uygulama yeniden başlamış: dönen, kendisinin ikizi olmasın
             own.files.addAll(files.map { it to it.name })
@@ -519,6 +526,7 @@ class MascotService : Service() {
                 if (say.isNotEmpty()) {
                     it.sayText = say.take(MSG_MAX)
                     it.sayFrom = sender
+                    it.sayId = msg.optString("say_id").take(40)
                     logMessage("in", sender, it.sayText!!, true)
                 }
                 mascots.add(it)
@@ -600,6 +608,17 @@ class MascotService : Service() {
         return id
     }
 
+    /** Maskotum mesajdan döndü: arkadaşım baloncuğa dokunduysa mesaj "görüldü" olur. */
+    private fun messageSaid(msg: JSONObject) {
+        val id = msg.optString("said")
+        if (id.isEmpty() || !msg.optBoolean("seen")) return
+        val e = cfg.msgLog.firstOrNull { it.optString("id") == id && it.optString("dir") == "out" } ?: return
+        e.put("ok", true).put("seen", true)
+        cfg.save()
+        AppState.ui?.messagesChanged()
+        main.postDelayed({ toast("${e.optString("who")} mesajını gördü ✓✓") }, 1500)
+    }
+
     private fun setMessageOk(id: String, ok: Boolean) {
         cfg.msgLog.firstOrNull { it.optString("id") == id }?.put("ok", ok)
         cfg.save()
@@ -655,7 +674,7 @@ class MascotService : Service() {
             }, 900)
             return
         }
-        launch(m, st.addr, st.cloudId, st.side, 0.3f, 12f * k, 0f, returning = false, say = st.text)
+        launch(m, st.addr, st.cloudId, st.side, 0.3f, 12f * k, 0f, returning = false, say = st)
     }
 
     private fun startSay(m: Mascot) {
@@ -706,7 +725,8 @@ class MascotService : Service() {
                     m.blinkUntil = now() + 300
                     thread {                                   // büyük dosyada ekran donmasın
                         // bağlantılar (.url) kaydedilmez, doğrudan tarayıcıda açılır
-                        val links = if (cfg.openLinks) files.mapNotNull { (f, _) -> urlOf(f)?.also { f.delete() } } else emptyList()
+                        val quiet = fsHidden                     // tam ekranda araya pencere girmesin, dosya olarak kalsın
+                        val links = if (cfg.openLinks && !quiet) files.mapNotNull { (f, _) -> urlOf(f)?.also { f.delete() } } else emptyList()
                         val rest = if (links.isEmpty()) files else files.filter { it.first.exists() }
                         val saved = rest.mapNotNull { (f, n) -> saveToDownloads(f, n)?.let { n to it } }
                         main.post {
@@ -718,7 +738,7 @@ class MascotService : Service() {
                                 saved.isNotEmpty() -> {
                                     toast((if (saved.size == 1) saved[0].first else "${saved.size} dosya") +
                                         " → İndirilenler")
-                                    main.postDelayed({ openReceived(saved) }, 900)
+                                    if (!quiet) main.postDelayed({ openReceived(saved) }, 900)
                                 }
                                 rest.isNotEmpty() -> toast("Dosya kaydedilemedi")
                             }

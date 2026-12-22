@@ -23,6 +23,9 @@ Onun maskotu ekranda değilse (o da bir yere gitmişse) senin maskotun dosyayı 
 Dosyasız giden (ya da teslimatı biten) maskot karşı ekranda **10 saniye** kimse ona dokunmazsa
 (sürükleme, tıklama, dosya bırakma) rokete binip evine uçar. Eve ulaşamazsa 20 saniye sonra tekrar dener.
 
+Gönderim 1 saniyeden uzun sürerse yüzdesi görünür (PC'de kenarda, telefonda bildirimde). Gönderilemezse nedeni yazılır.
+İnternetten bir dosya en çok 95 MB olabilir. Tam ekrandayken gelen dosyalar kaydedilir ama kendiliğinden açılmaz.
+
 ## Birden fazla monitör
 Maskot tüm monitörlerde dolaşır: ekranlar arasında yürür, her ekranda o ekranın görev çubuğunun üstüne iner
 (yükseklik farkı büyükse aradaki geçiş duvar gibidir). Gönderme şeritleri en soldaki ve en sağdaki
@@ -64,7 +67,9 @@ Claude masaüstü uygulaması ve `py -m pip install uiautomation`. Bunlardan bir
 
 ## Otomatik güncelleme
 > **Şu an kapalı:** repo gizli (private) olduğu için sürüm sayfası dışarıdan görünmez, program yeni sürüm bulamaz.
-> Yeni dosyayı elle değiştirmek gerekir. Repo yeniden herkese açılırsa aşağıdaki düzen kendiliğinden çalışır.
+> Derlemenin yapıldığı bilgisayarda masaüstündeki **Maskot Güncelle** kısayolu `dist/` içindeki en yeni exe'yi kurar
+> (kurmak için: `powershell -ExecutionPolicy Bypass -File araclar\maskot-guncelle.ps1 -KisayolKur`).
+> Diğer cihazlarda yeni dosyayı elle değiştirmek gerekir. Repo yeniden herkese açılırsa aşağıdaki düzen kendiliğinden çalışır.
 
 Program açılışta ve 6 saatte bir GitHub'daki [son sürüme](https://github.com/DeenizAcar/Maskot/releases/latest)
 bakar. Daha yeni bir sürüm varsa notlarını gösterip sorar; "Güncelle" denirse:
@@ -89,8 +94,10 @@ Ayarlarda **Mesaj** bölümünde kişiyi seç, mesajını yaz (en çok 500 harf)
 Maskotun başında bir zarfla zıplar, roketle o tarafa uçar, arkadaşının ekranında yere inip mesajı bir
 konuşma baloncuğunda söyler, sonra evine döner. Baloncuktaki **↩ cevap yaz** cevap ekranını o kişiyle açar.
 Arkadaşın çevrimdışıysa ya da ulaşılamazsa maskot **geri seker**; mesajın kaybolmaz, yazdığın kutuya geri konur.
-**Son mesajlar** listesinde gidenler (✓ iletildi / ✗ gitmedi) ve gelenler görünür; **Geçmişi temizle** onay ister.
+**Son mesajlar** listesinde gidenler (✓ iletildi / ✓✓ görüldü / ✗ gitmedi) ve gelenler görünür; **Geçmişi temizle** onay ister.
 Ağzında dosya varken mesaj gönderirsen önce sorar: dosyalar da mesajla birlikte gider.
+**Görüldü**: arkadaşın baloncuğa dokunursa (kapatma, cevap yazma, bağlantı açma) maskotun dönünce "✓✓ görüldü" olur;
+kendiliğinden kapanırsa "iletildi" kalır. İki tarafta da 0.8.7 gerekir. Tam ekrandayken gelen mesaj, tam ekrandan çıkınca söylenir.
 Mesajdaki bağlantılar (baloncukta ve **Son mesajlar**'da) mavi ve tıklanabilir; tarayıcıda açılır, baloncuk kapanmaz.
 `https://` yazmasan da olur: `youtube.com/watch?v=...` gibi adresler de bağlantı sayılır (maskota sürüklenen ya da paylaşılan yazıda da).
 
