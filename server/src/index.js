@@ -15,6 +15,8 @@
  *   (Ayşe) GET /file/<msgId>/<i>      dosyaları indirir
  *   (Ayşe) POST /ack {msgId, ok}      parçalar silinir, Ali'ye "sent" olayı gider
  *
+ * Bağlantı kopukken kaçan "mascot" ve "sent" olayları yeniden bağlanınca bir kez daha gönderilir.
+ *
  * Aynı ağ: iki arkadaş aynı genel IP'den bağlıysa birbirlerinin yerel adresini (lan) alırlar;
  * istemci o zaman doğrudan (eski, IP'li) yoldan gönderir. Genel IP istemciye hiç verilmez.
  */
@@ -23,9 +25,21 @@ import { DurableObject } from "cloudflare:workers";
 const CHUNK = 1024 * 1024;                 // DO deposunda tek değer en çok 2 MB
 const MAX_FILE = 95 * 1024 * 1024;         // Worker istek gövdesi sınırı 100 MB
 const MAX_FILES = 50;
+const MAX_MSG = 64 * 1024;                 // maskot bilgisi (mesaj, dosya adları...) en çok bu kadar harf
+const MAX_BODY = 1024 * 1024;              // JSON istekleri (dosyalar PUT ile gider)
+const MAX_BOX = 900 * 1024 * 1024;         // bir kutuda bekleyen toplam (ücretsiz planda nesne başına 1 GB)
+const MAX_FRIENDS = 100;                   // her bağlanma, arkadaş başına bir istek demek
 const MSG_TTL = 60 * 60 * 1000;            // teslim edilmeyen mesaj/dosya 1 saat sonra silinir
+const RESEND_TTL = 200 * 1000;             // kaçan maskot bu süre içinde yeniden yollanır (gönderen 300 sn bekler)
+const PING_DEAD = 100 * 1000;              // istemci 30-40 sn'de bir ping atar; bu kadar susan bağlantı ölüdür
+const PHONE_DEAD = 15 * 60 * 1000;         // ekranı kapalı telefon ping atamaz ama gelen olay onu uyandırabilir
 const CODE_TTL = 10 * 60 * 1000;           // eşleşme kodu 10 dakika geçerli
+const FAIL_TTL = 60 * 60 * 1000;           // yanlış kod sayaçları bu sürede sıfırlanır
+const MAX_FAILS = 10;                      // kurulum başına yanlış kod
+const MAX_FAILS_IP = 100;                  // genel IP başına yanlış kod (okulda çok kişi aynı IP'den çıkar)
 const ID_RE = /^[A-Za-z0-9]{8,64}$/;
+const MSG_RE = /^[0-9a-f]{32}$/;
+const LAN_RE = /^(?!0|127\.)\d{1,3}(\.\d{1,3}){3}:\d{1,5}$/;
 const WORDS = ["mavi", "kedi", "elma", "bulut", "deniz", "yildiz", "limon", "kartal", "roket", "kalem",
   "orman", "nehir", "tavsan", "balon", "cicek", "kum", "dag", "gunes", "ruzgar", "mantar", "kirpi",
   "zeytin", "portakal", "kurbaga", "pamuk", "fener", "kaktus", "penguen", "ceviz", "kiraz"];
@@ -43,7 +57,46 @@ function rand(n) {
   return crypto.getRandomValues(new Uint32Array(1))[0] % n;
 }
 
+/** Nesnenin kendi alanı mı ("constructor" gibi hazır adlar arkadaş sayılmasın). */
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const plain = (o) => (o && typeof o === "object" && !Array.isArray(o) ? o : {});
+
+/** İlk n harf; emoji ortadan bölünmez. */
+const clip = (s, n) => [...String(s).slice(0, n * 2)].slice(0, n).join("").toWellFormed();
+
+/** En çok 200 harflik dosya adı; uzunsa sonundaki uzantı korunur. */
+function fileName(n) {
+  n = String(n || "dosya");
+  if (n.length <= 200) return n;
+  const ext = (n.match(/\.[^.\\/]{1,15}$/) || [""])[0];
+  return clip(n, 200 - ext.length) + ext;
+}
+
+/** İstek gövdesi: her zaman düz bir nesne (bozuksa boş). Yarım emoji (tek vekil) istemcinin dosyasını bozmasın. */
+async function readBody(req) {
+  try {
+    return plain(JSON.parse(await req.text(), (k, v) => (typeof v === "string" ? v.toWellFormed() : v)));
+  } catch { return {}; }
+}
+
+/** Aynı ağı gösteren anahtar: IPv4'te adresin kendisi, IPv6'da ilk n×16 bit (aynı evdeki cihazların sonu farklıdır). */
+function netKey(ip, n = 4) {
+  ip = String(ip || "").toLowerCase().replace(/^::ffff:(?=\d+\.)/, "");
+  if (!ip.includes(":")) return ip;
+  const [head, tail] = ip.split("::");
+  const h = head ? head.split(":") : [], t = tail ? tail.split(":") : [];
+  while (tail !== undefined && h.length + t.length < 8) h.push("0");
+  return [...h, ...t].slice(0, n).map((x) => parseInt(x, 16).toString(16)).join(":") + "::";
+}
+
+/** Söylenen kodu sunucudaki yazıma çevir: "Çiçek - KEDİ 42" → "cicek-kedi-42". */
+function normalCode(s) {
+  s = String(s || "").slice(0, 100).replace(/[ıİI]/g, "i").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  return (s.match(/[a-z]+|\d+/g) || []).join("-");
+}
+
 const userStub = (env, id) => env.USER.get(env.USER.idFromName(id));
+const pairsStub = (env) => env.PAIRS.get(env.PAIRS.idFromName("pairs"));
 
 /** Nesneler arası çağrı (yalnızca sunucu içinde; dışarıdan /_/ yollarına erişilemez). */
 async function call(stub, path, body) {
@@ -65,7 +118,20 @@ export default {
     if (!ID_RE.test(id) || token.length < 16 || token.length > 128) return err("kimlik eksik", 401);
     const h = new Headers(req.headers);
     h.set("X-Ip", req.headers.get("CF-Connecting-IP") || "");
-    return userStub(env, id).fetch(new Request(req, { headers: h }));
+    if (req.method === "POST" && Number(req.headers.get("content-length")) > MAX_BODY) return err("istek çok büyük", 413);
+    // Dosya: gönderenin kutusuna yalnızca "kime?" diye sorulur, baytlar doğrudan alıcının kutusuna akar
+    // (yoksa yükleme boyunca iki nesne birden açık kalır)
+    const m = req.method === "PUT" && url.pathname.match(/^\/send\/file\/([0-9a-f]{32})\/(\d{1,4})$/);
+    try {
+      if (!m) return await userStub(env, id).fetch(new Request(req, { headers: h }));
+      const r = await userStub(env, id).fetch(`https://do/send/to/${m[1]}`, { headers: { "X-Id": id, "X-Token": token } });
+      if (r.status !== 200) return r;
+      return await userStub(env, (await r.json()).to).fetch(`https://do/_/file/${id}/${m[1]}/${m[2]}`,
+        { method: "PUT", body: req.body });
+    } catch (e) {                          // günlük sınır doldu ya da nesne aşırı yüklü
+      console.error(url.pathname, e);
+      return err("sunucu şu an yanıt veremiyor, biraz sonra dene", 503);
+    }
   },
 };
 
@@ -75,6 +141,9 @@ export class User extends DurableObject {
     super(ctx, env);
     // istemcinin 30 sn'de bir gönderdiği "ping"e nesneyi uyandırmadan "pong" denir
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    this.joining = 0;                      // sonucu beklenen kod denemeleri
+    this.uploading = new Set();            // şu an yüklenen dosyalar (msgId:sıra)
+    this.fetching = new Set();             // indirilmeye başlanan gelen maskotlar
   }
 
   async fetch(req) {
@@ -85,7 +154,9 @@ export class User extends DurableObject {
       if (!(await this.authed(req))) return err("anahtar yanlış", 403);
       return await this.external(req, p);
     } catch (e) {
-      return err(String((e && e.message) || e), 500);
+      console.error(p, e);                 // ayrıntı günlükte kalsın, istemciye gitmesin
+      if (String(e && e.message).includes("SQLITE_FULL")) return err("sunucudaki kutu dolu, biraz sonra dene", 507);
+      return err("sunucuda hata oldu, biraz sonra dene", 500);
     }
   }
 
@@ -103,8 +174,36 @@ export class User extends DurableObject {
   // ---- yardımcılar
   async friends() { return (await this.ctx.storage.get("friends")) || {}; }
   async me() { return this.ctx.storage.get("me"); }
-  sockets(except) { return this.ctx.getWebSockets().filter((w) => w !== except); }
+
+  /** Canlı bağlantılar, en son ses gelen (ping ya da bağlanma) önde. Ağı değişen ya da uyuyan
+   *  bilgisayarın bağlantısı kapanmadan ölür: uzun süredir ping gelmediyse sayılmaz. */
+  sockets(except) {
+    const live = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === except || ws.readyState !== 1) continue;
+      const { at = 0, dead = PING_DEAD } = ws.deserializeAttachment() || {};
+      const ping = this.ctx.getWebSocketAutoResponseTimestamp(ws);
+      const seen = Math.max(at, ping ? ping.getTime() : 0);
+      if (Date.now() - seen < dead) live.push({ ws, seen });
+    }
+    return live.sort((a, b) => b.seen - a.seen).map((x) => x.ws);
+  }
   online(except) { return this.sockets(except).length > 0; }
+
+  /** Ölü bağlantıları kapat; kapanan oldu mu? */
+  sweep() {
+    const live = new Set(this.sockets());
+    const dead = this.ctx.getWebSockets().filter((w) => w.readyState === 1 && !live.has(w));
+    for (const w of dead) try { w.close(1001, "ses yok"); } catch { /* zaten kapalı */ }
+    return dead.length > 0;
+  }
+
+  /** Çevrimdışı mıyım? Ölü bağlantı yüzünden "çevrimiçi" görünüyorsam arkadaşlara doğrusunu da söyle. */
+  offline() {
+    if (this.online()) return false;
+    if (this.sweep()) this.ctx.waitUntil(this.broadcastPresence());
+    return true;
+  }
 
   push(ev) {
     const s = JSON.stringify(ev);
@@ -121,7 +220,7 @@ export class User extends DurableObject {
   /** Arkadaşın durumunu istemciye bildir. Aynı genel IP'deysek yerel adresini de ver. */
   async presenceEvent(fid, theirs) {
     const mine = (await this.ctx.storage.get("pres")) || {};
-    const same = !!(theirs.online && theirs.ip && mine.ip && theirs.ip === mine.ip);
+    const same = !!(theirs.online && theirs.ip && mine.ip && netKey(theirs.ip) === netKey(mine.ip));
     this.push({ type: "presence", id: fid, online: !!theirs.online, same_net: same, lan: same ? theirs.lan || "" : "" });
   }
 
@@ -138,30 +237,66 @@ export class User extends DurableObject {
     }));
   }
 
-  async deleteMsg(msgId) {
-    for (;;) {
-      const keys = [...(await this.ctx.storage.list({ prefix: `c:${msgId}:`, limit: 128 })).keys()];
-      if (!keys.length) break;
-      await this.ctx.storage.delete(keys);
+  /** Bir dosyanın ilk n parçasını sil (anahtarlar hesapla bulunur: list() parçaların içeriğini de belleğe alırdı). */
+  async dropChunks(msgId, i, n) {
+    for (let k = 0; k < n; k += 128) {
+      await this.ctx.storage.delete(Array.from({ length: Math.min(128, n - k) }, (_, j) => `c:${msgId}:${i}:${k + j}`));
     }
+  }
+
+  async deleteMsg(msgId, rec) {
+    for (const [i, f] of rec.msg.files.entries()) await this.dropChunks(msgId, i, rec.chunks[i] ?? Math.ceil(f.size / CHUNK));
     await this.ctx.storage.delete(`in:${msgId}`);
+    this.fetching.delete(msgId);
   }
 
   async ensureAlarm() {
     if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + MSG_TTL);
   }
 
-  /** Süresi geçmiş (teslim edilmemiş) gelen ve giden kayıtları temizle. */
+  /** Verilen önekle başlayan kayıtlar; hepsi birden belleğe alınmaz. */
+  async *records(prefix) {
+    for (let startAfter; ;) {
+      const page = await this.ctx.storage.list({ prefix, limit: 100, ...(startAfter && { startAfter }) });
+      yield* page;
+      if (page.size < 100) return;
+      startAfter = [...page.keys()].at(-1);
+    }
+  }
+
+  /** Süresi geçmiş (teslim edilmemiş) gelen ve giden kayıtları temizle; sıradaki süre dolunca yine uyan. */
   async alarm() {
     const old = Date.now() - MSG_TTL;
-    let left = false;
-    for (const [k, v] of await this.ctx.storage.list({ prefix: "in:" })) {
-      if (v.at < old) await this.deleteMsg(k.slice(3)); else left = true;
+    let next = Infinity;
+    for await (const [k, v] of this.records("in:")) {
+      if (v.at <= old) await this.deleteMsg(k.slice(3), v); else next = Math.min(next, v.at);
     }
-    for (const [k, v] of await this.ctx.storage.list({ prefix: "out:" })) {
-      if (v.at < old) await this.ctx.storage.delete(k); else left = true;
+    for await (const [k, v] of this.records("out:")) {
+      if (v.at <= old) await this.ctx.storage.delete(k); else next = Math.min(next, v.at);
     }
-    if (left) await this.ctx.storage.setAlarm(Date.now() + MSG_TTL);
+    if (next < Infinity) await this.ctx.storage.setAlarm(next + MSG_TTL);
+  }
+
+  mascotEvent(msgId, rec, name) {
+    return JSON.stringify({ type: "mascot", msgId, from: rec.from, name: name || "", msg: rec.msg });
+  }
+
+  /** Yeni bağlanana, bağlantısı yokken (ya da ölüyken) kaçan olayları yolla. İstemciler tanımadığı "sent"i yok sayar. */
+  async resend(ws) {
+    const done = [];
+    for await (const [k, v] of this.records("out:")) {
+      if (v.ok === undefined) continue;
+      ws.send(JSON.stringify({ type: "sent", msgId: k.slice(4), ok: v.ok }));
+      done.push(k);
+    }
+    for (let i = 0; i < done.length; i += 128) await this.ctx.storage.delete(done.slice(i, i + 128));
+    const fr = await this.friends();
+    for await (const [k, v] of this.records("in:")) {
+      const msgId = k.slice(3);
+      if (v.ready && own(fr, v.from) && Date.now() - v.sentAt < RESEND_TTL && !this.fetching.has(msgId)) {
+        ws.send(this.mascotEvent(msgId, v, fr[v.from]));
+      }
+    }
   }
 
   // ---- WebSocket (uyuyabilen)
@@ -179,69 +314,84 @@ export class User extends DurableObject {
   // ---- istemciden gelenler
   async external(req, p) {
     const me = await this.me();
-    const body = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+    const post = req.method === "POST";
+    const body = post ? await readBody(req) : {};
 
     if (p === "/ws") {
       if (req.headers.get("Upgrade") !== "websocket") return err("websocket bekleniyor", 426);
+      const ip = req.headers.get("X-Ip") || "", lan = req.headers.get("X-Lan") || "";
+      const pres = { ip, lan: LAN_RE.test(lan) ? lan : "" };
+      let name = "";
+      try { name = clip(decodeURIComponent(req.headers.get("X-Name") || ""), 40); } catch { /* bozuk ad: eskisi kalsın */ }
+      const was = await this.ctx.storage.get(["pres", "name"]);
+      const p0 = was.get("pres") || {}, put = {};
+      if (p0.ip !== pres.ip || p0.lan !== pres.lan) put.pres = pres;     // değişmediyse yazma
+      if (name && name !== was.get("name")) put.name = name;
+      if (Object.keys(put).length) await this.ctx.storage.put(put);
+      this.sweep();
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1]);
-      await this.ctx.storage.put("pres", {
-        ip: req.headers.get("X-Ip") || "", lan: (req.headers.get("X-Lan") || "").slice(0, 64),
-      });
-      const name = decodeURIComponent(req.headers.get("X-Name") || "").slice(0, 40);
-      if (name) await this.ctx.storage.put("name", name);
+      const phone = (req.headers.get("User-Agent") || "").includes("Android");
+      pair[1].serializeAttachment({ at: Date.now(), dead: phone ? PHONE_DEAD : PING_DEAD });
+      await this.resend(pair[1]);
       this.ctx.waitUntil(this.broadcastPresence());
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
 
     if (p === "/friends") return json({ friends: await this.friends() });
 
-    if (p === "/pair/create") {
-      const name = String(body.name || (await this.ctx.storage.get("name")) || "Arkadaş").slice(0, 40);
-      const r = await call(this.env.PAIRS.get(this.env.PAIRS.idFromName("pairs")), "/_/create", { id: me, name });
+    if (post && p === "/pair/create") {
+      const name = clip(body.name || (await this.ctx.storage.get("name")) || "Arkadaş", 40);
+      const r = await call(pairsStub(this.env), "/_/create", { id: me, name });
       return json(r.data, r.status);
     }
 
-    if (p === "/pair/join") {
-      // kod tahminini zorlaştır: saatte en çok 10 yanlış deneme
-      const fails = ((await this.ctx.storage.get("joinFails")) || []).filter((t) => t > Date.now() - 3600e3);
-      if (fails.length >= 10) return err("çok fazla yanlış kod, biraz sonra dene", 429);
-      const r = await call(this.env.PAIRS.get(this.env.PAIRS.idFromName("pairs")), "/_/take", { code: body.code });
-      if (r.status !== 200) {
-        fails.push(Date.now());
-        await this.ctx.storage.put("joinFails", fails);
-        return err("kod yanlış ya da süresi dolmuş", 404);
-      }
+    if (post && p === "/pair/join") {
+      if (Object.keys(await this.friends()).length >= MAX_FRIENDS) return err(`en çok ${MAX_FRIENDS} arkadaş`, 409);
+      // kod tahminini zorlaştır: sonucu beklenenler de sayılır (aynı anda yüzlerce istek sınırı atlatamasın)
+      const recent = async () => ((await this.ctx.storage.get("joinFails")) || []).filter((t) => t > Date.now() - FAIL_TTL);
+      if ((await recent()).length + this.joining >= MAX_FAILS) return err("çok fazla yanlış kod, biraz sonra dene", 429);
+      let r;
+      this.joining++;
+      try {
+        r = await call(pairsStub(this.env), "/_/take", { code: body.code, id: me, net: netKey(req.headers.get("X-Ip"), 3) });   // IPv6: tek kişide binlerce /64 olabilir
+        if (r.status === 404) await this.ctx.storage.put("joinFails", [...await recent(), Date.now()]);
+      } finally { this.joining--; }
+      if (r.status !== 200) return err(r.data.error || "eşleşilemedi", r.status);
       const other = r.data.id;
-      if (other === me) return err("kendi kodunu girdin", 400);
-      const myName = String(body.name || (await this.ctx.storage.get("name")) || "Arkadaş").slice(0, 40);
+      const myName = clip(body.name || (await this.ctx.storage.get("name")) || "Arkadaş", 40);
+      const pr = await call(userStub(this.env, other), "/_/paired", { id: me, name: myName });
+      if (pr.status !== 200) return err(pr.data.error || "eşleşilemedi, yeni kod iste", 409);
       const fr = await this.friends();
       fr[other] = r.data.name;
       await this.ctx.storage.put("friends", fr);
-      await call(userStub(this.env, other), "/_/paired", { id: me, name: myName });
       this.ctx.waitUntil(this.broadcastPresence());
       return json({ id: other, name: r.data.name });
     }
 
-    if (p === "/unpair") {
+    if (post && p === "/unpair") {
       const fr = await this.friends();
       const fid = String(body.id || "");
-      delete fr[fid];
-      await this.ctx.storage.put("friends", fr);
+      if (own(fr, fid)) {
+        delete fr[fid];
+        await this.ctx.storage.put("friends", fr);
+      }
       if (ID_RE.test(fid)) await call(userStub(this.env, fid), "/_/unpaired", { id: me });
       return json({ ok: true });
     }
 
-    if (p === "/send/begin") {
+    if (post && p === "/send/begin") {
       const to = String(body.to || "");
       const fr = await this.friends();
-      if (!(to in fr)) return err("bu kişiyle eşleşme yok", 403);
-      const msg = body.msg && typeof body.msg === "object" ? body.msg : {};
-      const files = Array.isArray(msg.files) ? msg.files : [];
+      if (!own(fr, to)) return err("bu kişiyle eşleşme yok", 403);
+      const msg = plain(body.msg);
+      const files = (Array.isArray(msg.files) ? msg.files : []).map(plain)
+        .map((f) => ({ ...f, name: fileName(f.name), size: Number(f.size) }));   // "folder" gibi ek alanlar kalır
       if (files.length > MAX_FILES) return err(`en çok ${MAX_FILES} dosya`, 413);
-      if (files.some((f) => !(Number(f.size) >= 0) || Number(f.size) > MAX_FILE)) {
-        return err(`bir dosya en çok ${MAX_FILE / 1048576} MB olabilir`, 413);
-      }
+      if (files.some((f) => f.size > MAX_FILE)) return err(`bir dosya en çok ${MAX_FILE / 1048576} MB olabilir`, 413);
+      if (files.some((f) => !Number.isInteger(f.size) || f.size < 0)) return err("dosya boyutu bozuk", 400);
+      msg.files = files;
+      if (JSON.stringify(msg).length > MAX_MSG) return err("mesaj çok uzun", 413);
       const msgId = crypto.randomUUID().replace(/-/g, "");
       const r = await call(userStub(this.env, to), "/_/begin", { from: me, msgId, msg });
       if (r.status !== 200) return json({ error: r.data.error || "ulaşılamadı" }, 409);
@@ -250,28 +400,28 @@ export class User extends DurableObject {
       return json({ msgId });
     }
 
-    let m = p.match(/^\/send\/file\/([0-9a-f]{32})\/(\d+)$/);
-    if (m && req.method === "PUT") {
+    let m = p.match(/^\/send\/to\/([0-9a-f]{32})$/);       // Worker sorar: bu gönderim kime?
+    if (m) {
       const out = await this.ctx.storage.get(`out:${m[1]}`);
-      if (!out) return err("gönderim yok", 404);
-      const r = await userStub(this.env, out.to).fetch(`https://do/_/file/${me}/${m[1]}/${m[2]}`,
-        { method: "PUT", body: req.body });
-      return new Response(r.body, { status: r.status, headers: r.headers });
+      return out ? json({ to: out.to }) : err("gönderim yok", 404);
     }
 
-    if (p === "/send/commit") {
-      const out = await this.ctx.storage.get(`out:${body.msgId}`);
+    const msgId = MSG_RE.test(body.msgId) ? body.msgId : "yok";
+    if (post && p === "/send/commit") {
+      const out = await this.ctx.storage.get(`out:${msgId}`);
       if (!out) return err("gönderim yok", 404);
-      const r = await call(userStub(this.env, out.to), "/_/deliver", { from: me, msgId: body.msgId });
-      if (r.status !== 200) await this.ctx.storage.delete(`out:${body.msgId}`);
+      if (out.ok !== undefined) return json({ ok: true });   // zaten teslim alınmış
+      const r = await call(userStub(this.env, out.to), "/_/deliver", { from: me, msgId });
+      if (r.status !== 200) await this.ctx.storage.delete(`out:${msgId}`);
       return json(r.data, r.status);
     }
 
-    m = p.match(/^\/file\/([0-9a-f]{32})\/(\d+)$/);
+    m = p.match(/^\/file\/([0-9a-f]{32})\/(\d{1,4})$/);
     if (m && req.method === "GET") {
       const rec = await this.ctx.storage.get(`in:${m[1]}`);
       const i = Number(m[2]);
-      if (!rec || !rec.ready || i >= rec.files.length) return err("dosya yok", 404);
+      if (!rec || !rec.ready || i >= rec.chunks.length) return err("dosya yok", 404);
+      this.fetching.add(m[1]);
       const n = rec.chunks[i] || 0;
       const st = this.ctx.storage;
       let k = 0;
@@ -279,17 +429,19 @@ export class User extends DurableObject {
         async pull(c) {
           if (k >= n) { c.close(); return; }
           const v = await st.get(`c:${m[1]}:${i}:${k++}`);
-          c.enqueue(v instanceof Uint8Array ? v : new Uint8Array(v));
+          // indirirken silindiyse bağlantıyı kopar: istemci eksik dosyayı tam sanmasın
+          if (v) c.enqueue(v); else c.error(new Error("dosya silindi"));
         },
+        cancel: () => { this.fetching.delete(m[1]); },   // indirme koptu: yeniden bağlanınca maskot tekrar yollanabilir
       });
       return new Response(stream, { headers: { "content-type": "application/octet-stream" } });
     }
 
-    if (p === "/ack") {
-      const rec = await this.ctx.storage.get(`in:${body.msgId}`);
+    if (post && p === "/ack") {
+      const rec = await this.ctx.storage.get(`in:${msgId}`);
       if (!rec) return json({ ok: true });
-      await this.deleteMsg(body.msgId);
-      await call(userStub(this.env, rec.from), "/_/sent", { msgId: body.msgId, ok: !!body.ok });
+      await Promise.all([this.deleteMsg(msgId, rec),
+        call(userStub(this.env, rec.from), "/_/sent", { msgId, ok: !!body.ok })]);
       return json({ ok: true });
     }
 
@@ -299,33 +451,37 @@ export class User extends DurableObject {
   // ---- başka posta kutularından gelenler
   async internal(req, p) {
     const m = p.match(/^\/_\/file\/([A-Za-z0-9]{8,64})\/([0-9a-f]{32})\/(\d+)$/);
-    if (m) return this.receiveFile(req, m[1], m[2], Number(m[3]));
+    if (m) return await this.receiveFile(req, m[1], m[2], Number(m[3]));
     const b = await req.json().catch(() => ({}));
     const fr = await this.friends();
 
     if (p === "/_/presence") {
-      if (!(b.from in fr)) return err("eşleşme yok", 403);
+      if (!own(fr, b.from)) return err("eşleşme yok", 403);
       if (this.online()) await this.presenceEvent(b.from, b);
       return json(await this.presence());
     }
     if (p === "/_/paired") {
-      fr[b.id] = String(b.name || "Arkadaş").slice(0, 40);
+      if (!own(fr, b.id) && Object.keys(fr).length >= MAX_FRIENDS) return err("arkadaşının kişi listesi dolu", 409);
+      fr[b.id] = b.name || "Arkadaş";
       await this.ctx.storage.put("friends", fr);
       this.push({ type: "paired", id: b.id, name: fr[b.id] });
       return json({ ok: true });
     }
     if (p === "/_/unpaired") {
+      if (!own(fr, b.id)) return json({ ok: true });
       delete fr[b.id];
       await this.ctx.storage.put("friends", fr);
       this.push({ type: "unpaired", id: b.id });
       return json({ ok: true });
     }
     if (p === "/_/begin") {
-      if (!(b.from in fr)) return err("seni arkadaşı olarak eklememiş", 403);
-      if (!this.online()) return err("çevrimdışı", 409);
-      const files = (b.msg.files || []).map((f) => ({ name: String(f.name || "dosya").slice(0, 200), size: Number(f.size) }));
+      if (!own(fr, b.from)) return err("seni arkadaşı olarak eklememiş", 403);
+      if (this.offline()) return err("çevrimdışı", 409);
+      const total = b.msg.files.reduce((n, f) => n + f.size, 0);
+      if (total > MAX_BOX) return err(`bir seferde en çok ${MAX_BOX / 1048576} MB gönderilebilir`, 413);
+      if (this.ctx.storage.sql.databaseSize + total > MAX_BOX) return err("arkadaşının kutusu dolu, biraz sonra dene", 409);
       await this.ctx.storage.put(`in:${b.msgId}`, {
-        from: b.from, msg: { ...b.msg, files }, files, chunks: files.map(() => null), at: Date.now(), ready: false,
+        from: b.from, msg: b.msg, chunks: b.msg.files.map(() => null), at: Date.now(), ready: false,
       });
       await this.ensureAlarm();
       return json({ ok: true });
@@ -333,48 +489,64 @@ export class User extends DurableObject {
     if (p === "/_/deliver") {
       const rec = await this.ctx.storage.get(`in:${b.msgId}`);
       if (!rec || rec.from !== b.from) return err("gönderim yok", 404);
-      if (rec.chunks.some((c) => c === null)) return err("dosyalar eksik", 409);
-      if (!this.online()) { await this.deleteMsg(b.msgId); return err("çevrimdışı", 409); }
+      if (rec.ready) return json({ ok: true });              // tekrar: maskot ikinci kez gelmesin
+      const why = rec.chunks.some((c) => c === null) ? "dosyalar eksik"
+        : !own(fr, b.from) ? "seni arkadaşı olarak eklememiş" : this.offline() ? "çevrimdışı" : "";
+      if (why) { await this.deleteMsg(b.msgId, rec); return err(why, 409); }
       rec.ready = true;
+      rec.sentAt = Date.now();
       await this.ctx.storage.put(`in:${b.msgId}`, rec);
-      this.push({ type: "mascot", msgId: b.msgId, from: b.from, name: fr[b.from] || "", msg: rec.msg });
+      // birden çok bağlantı varsa yalnızca en taze olana: maskot iki kez gelmesin
+      try { this.sockets()[0].send(this.mascotEvent(b.msgId, rec, fr[b.from])); } catch { /* koptu: bağlanınca yeniden gider */ }
       return json({ ok: true });
     }
     if (p === "/_/sent") {
-      await this.ctx.storage.delete(`out:${b.msgId}`);
+      // silinmez, işaretlenir: gönderenin bağlantısı o an kopuksa olay bağlanınca yeniden gider
+      const out = await this.ctx.storage.get(`out:${b.msgId}`);
+      if (!out) return json({ ok: true });
+      await this.ctx.storage.put(`out:${b.msgId}`, { ...out, ok: !!b.ok });
       this.push({ type: "sent", msgId: b.msgId, ok: !!b.ok });
       return json({ ok: true });
     }
     return err("yok", 404);
   }
 
-  /** Gelen dosyayı 1 MB'lık parçalar hâlinde depoya yaz. */
+  /** Gelen dosyayı 1 MB'lık parçalar hâlinde depoya yaz. Olmazsa yazdıklarını siler. */
   async receiveFile(req, from, msgId, i) {
-    const rec = await this.ctx.storage.get(`in:${msgId}`);
-    if (!rec || rec.from !== from || i >= rec.files.length) return err("gönderim yok", 404);
-    let buf = new Uint8Array(CHUNK);
-    let fill = 0, k = 0, total = 0;
-    const flush = async (part) => { await this.ctx.storage.put(`c:${msgId}:${i}:${k++}`, part); };
-    if (req.body) {
-      const reader = req.body.getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        let off = 0;
-        while (off < value.length) {
-          const n = Math.min(CHUNK - fill, value.length - off);
-          buf.set(value.subarray(off, off + n), fill);
-          fill += n; off += n; total += n;
-          if (total > MAX_FILE) return err("dosya çok büyük", 413);
-          if (fill === CHUNK) { await flush(buf); buf = new Uint8Array(CHUNK); fill = 0; }
+    const key = `in:${msgId}`, up = `${msgId}:${i}`;
+    const rec = await this.ctx.storage.get(key);
+    if (!rec || rec.from !== from || i >= rec.chunks.length) return err("gönderim yok", 404);
+    if (rec.ready || this.uploading.has(up)) return err("dosya zaten gönderildi", 409);
+    this.uploading.add(up);
+    const size = rec.msg.files[i].size;
+    let k = 0, total = 0;
+    try {
+      if (rec.chunks[i] !== null) {        // aynı dosya yeniden: eskisi geçersiz
+        rec.chunks[i] = null;
+        await this.ctx.storage.put(key, rec);
+      }
+      if (req.body) {
+        const reader = req.body.getReader({ mode: "byob" });
+        for (let done = false; !done && total <= size;) {
+          const r = await reader.readAtLeast(CHUNK, new Uint8Array(CHUNK));
+          const n = r.value ? r.value.byteLength : 0;
+          done = r.done || n < CHUNK;
+          total += n;
+          if (n && total <= size) await this.ctx.storage.put(`c:${msgId}:${i}:${k++}`, n < CHUNK ? r.value.slice() : r.value);
         }
       }
+      if (total !== size) return err(total > size ? "dosya boyutu tutmuyor" : "dosya eksik geldi", 400);
+      // kayıt bu arada değişmiş olabilir (yandaki dosya bitti, gönderim silindi): tazesini güncelle
+      const now = await this.ctx.storage.get(key);
+      if (!now) return err("gönderim yok", 404);
+      now.chunks[i] = k;
+      await this.ctx.storage.put(key, now);
+      k = 0;                               // başarılı: aşağıda silinecek parça yok
+      return json({ ok: true, size: total });
+    } finally {
+      this.uploading.delete(up);
+      await this.dropChunks(msgId, i, k);
     }
-    if (fill > 0) await flush(buf.slice(0, fill));
-    if (total !== rec.files[i].size) return err("dosya eksik geldi", 400);
-    rec.chunks[i] = k;
-    await this.ctx.storage.put(`in:${msgId}`, rec);
-    return json({ ok: true, size: total });
   }
 }
 
@@ -383,26 +555,54 @@ export class Pairs extends DurableObject {
   async fetch(req) {
     const p = new URL(req.url).pathname;
     const b = await req.json().catch(() => ({}));
-    const now = Date.now();
+    const now = Date.now(), st = this.ctx.storage;
     if (p === "/_/create") {
-      for (const [k, v] of await this.ctx.storage.list({ prefix: "code:" })) {
-        if (v.exp < now || v.id === b.id) await this.ctx.storage.delete(k);   // eskiler ve önceki kodum
-      }
+      const old = await st.get(`own:${b.id}`);               // yeni kod isteyince önceki geçersiz olur
+      if (old && ((await st.get(`code:${old.code}`)) || {}).id === b.id) await st.delete(`code:${old.code}`);
       let code = "";
-      for (let t = 0; t < 20; t++) {
-        code = `${WORDS[rand(WORDS.length)]}-${WORDS[rand(WORDS.length)]}-${10 + rand(90)}`;
-        if (!(await this.ctx.storage.get("code:" + code))) break;
+      for (let t = 0; t < 20 && !code; t++) {
+        const c = `${WORDS[rand(WORDS.length)]}-${WORDS[rand(WORDS.length)]}-${10 + rand(90)}`;
+        const v = await st.get(`code:${c}`);
+        if (!v || v.exp < now) code = c;
       }
-      await this.ctx.storage.put("code:" + code, { id: b.id, name: b.name, exp: now + CODE_TTL });
+      if (!code) return err("şu an kod üretilemedi, biraz sonra dene", 503);   // başkasının kodunun üstüne yazma
+      const exp = now + CODE_TTL;
+      await st.put({ [`code:${code}`]: { id: b.id, name: b.name, exp }, [`own:${b.id}`]: { code, exp } });
+      await this.ensureAlarm();
       return json({ code, minutes: CODE_TTL / 60000 });
     }
     if (p === "/_/take") {
-      const code = String(b.code || "").trim().toLowerCase().replace(/\s+/g, "-");
-      const v = await this.ctx.storage.get("code:" + code);
-      if (!v || v.exp < now) return err("kod yok", 404);
-      await this.ctx.storage.delete("code:" + code);
+      // kurulum kimliği bedava olduğundan sınır genel IP'ye de konur
+      const fk = `fail:${b.net}`, f = b.net ? await st.get(fk) : null;
+      const n = f && f.exp > now ? f.n : 0;
+      if (n >= MAX_FAILS_IP) return err("çok fazla yanlış kod, biraz sonra dene", 429);
+      const key = `code:${normalCode(b.code)}`;
+      const v = await st.get(key);
+      if (!v || v.exp < now) {
+        if (b.net) {
+          await st.put(fk, { n: n + 1, exp: n ? f.exp : now + FAIL_TTL });
+          await this.ensureAlarm();
+        }
+        return err("kod yanlış ya da süresi dolmuş", 404);
+      }
+      if (v.id === b.id) return err("kendi kodunu girdin", 400);               // kod boşa harcanmasın
+      await st.delete([key, `own:${v.id}`]);
       return json({ id: v.id, name: v.name });
     }
     return err("yok", 404);
+  }
+
+  async ensureAlarm() {
+    if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + CODE_TTL);
+  }
+
+  /** Süresi geçen kodları ve sayaçları sil. */
+  async alarm() {
+    const now = Date.now();
+    let left = false;
+    for (const [k, v] of await this.ctx.storage.list()) {
+      if (v.exp < now) await this.ctx.storage.delete(k); else left = true;
+    }
+    if (left) await this.ctx.storage.setAlarm(now + CODE_TTL);
   }
 }
