@@ -18,6 +18,9 @@ import java.net.URLEncoder
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import kotlin.concurrent.thread
 
@@ -44,6 +47,7 @@ class Cloud(
     @Volatile private var running = true
     @Volatile private var sock: Socket? = null
     private val writeLock = Any()
+    private val retryNow = Semaphore(0)
     @Volatile var lastError = ""                                     // son gönderim neden olmadı
         private set
 
@@ -52,6 +56,13 @@ class Cloud(
     fun stop() {
         running = false
         try { sock?.close() } catch (_: Exception) {}
+        retryNow.release()
+    }
+
+    /** İnternet geldi ya da ağ değişti: bekleme süresini atla; eski ağdaki bağlantı ölüdür, onu da bırak. */
+    fun networkChanged(reconnect: Boolean) {
+        if (reconnect) thread(isDaemon = true) { try { sock?.close() } catch (_: Exception) {} }
+        retryNow.release()
     }
 
     // ---------------------------------------------------- HTTP
@@ -114,7 +125,7 @@ class Cloud(
             val started = System.currentTimeMillis()
             try {
                 session()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {                 // Throwable: bozuk (aşırı iç içe) bir JSON uygulamayı kapatmasın
             } finally {
                 try { sock?.close() } catch (_: Exception) {}
                 sock = null
@@ -125,8 +136,10 @@ class Cloud(
             }
             if (!running) break
             if (System.currentTimeMillis() - started > 60000) delay = 2000
-            try { Thread.sleep(delay) } catch (_: InterruptedException) { break }
-            delay = minOf(delay * 2, 60000)
+            try {
+                delay = if (retryNow.tryAcquire(delay, TimeUnit.MILLISECONDS)) 2000 else minOf(delay * 2, 60000)
+                retryNow.drainPermits()
+            } catch (_: InterruptedException) { break }
         }
     }
 
@@ -136,6 +149,8 @@ class Cloud(
         val s = SSLSocketFactory.getDefault().createSocket(url.host, port)
         sock = s
         s.soTimeout = 15000
+        // düz SSLSocket sertifikanın BU sunucuya ait olduğuna bakmaz: araya giren biri gizli anahtarı alabilirdi
+        (s as? SSLSocket)?.let { it.sslParameters = it.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" } }
         val out = s.getOutputStream()
         val inp = BufferedInputStream(s.getInputStream())
         val key = Base64.encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP)
@@ -242,12 +257,13 @@ class Cloud(
         val arr = ev.optJSONObject("msg")?.optJSONArray("files") ?: JSONArray()
         val dir = File(cacheDir, "in_" + UUID.randomUUID().toString().take(8))
         val files = mutableListOf<File>()
+        val folders = mutableListOf<String>()
         try {
             if (arr.length() > 0) dir.mkdirs()
             for (i in 0 until arr.length()) {
                 val info = arr.optJSONObject(i) ?: JSONObject()
                 val f = uniqueFile(dir, safeName(info.optString("name", "dosya")))
-                if (info.optBoolean("folder")) AppState.folderZips.add(f.path)
+                if (info.optBoolean("folder")) folders.add(f.name)
                 val c = URL("$base/file/$msgId/$i").openConnection() as HttpURLConnection
                 c.auth()
                 if (c.responseCode != 200) throw IOException("indirilemedi")
@@ -255,6 +271,7 @@ class Cloud(
                 c.disconnect()
                 files.add(f)
             }
+            if (files.isNotEmpty()) Net.received(dir, files, folders)
         } catch (_: Exception) {
             dir.deleteRecursively()
             ack(msgId, false)
@@ -271,10 +288,13 @@ class Cloud(
         lastError = ""
         thread(isDaemon = true) {
             val addr = lan[to]                     // aynı ağdaysak önce doğrudan (hızlı, sunucusuz)
-            if (addr != null && Net.sendDirect(addr, JSONObject(msg.toString()), files, 1500, progress)) {
+            var sent = 0L
+            val count = progress?.let { p -> { n: Long -> sent += n; p(n) } }
+            if (addr != null && Net.sendDirect(addr, JSONObject(msg.toString()), files, 1500, count)) {
                 main.post { done(true) }
                 return@thread
             }
+            if (sent > 0) progress?.invoke(-sent)  // doğrudan yol yarıda kaldıysa yüzde baştan saysın
             if (!sendCloud(to, msg, files, progress, done)) main.post { done(false) }
         }
     }

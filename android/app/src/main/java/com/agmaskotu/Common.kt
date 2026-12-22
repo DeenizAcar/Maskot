@@ -70,7 +70,7 @@ class Config(private val file: File) {
 
     fun load() {
         raw = try {
-            JSONObject(file.readText().removePrefix("﻿"))
+            JSONObject(file.readText().removePrefix("\uFEFF"))
         } catch (e: Exception) {
             // bozuk dosya: varsayılanla açıl ama eskisi kenarda dursun
             if (file.exists()) try { file.copyTo(File(file.path + ".bozuk"), overwrite = true) } catch (_: Exception) {}
@@ -235,7 +235,25 @@ fun paletteOf(c: String?): Palette {
 }
 
 /** Aksesuarlar (PC ile aynı): başladığı satır (eksi = başın üstü), satırlar, renkler. */
-class Hat(val label: String, val row: Int, val lines: List<String>, val colors: Map<Char, Int>)
+class Hat(val label: String, val row: Int, val lines: List<String>, val colors: Map<Char, Int>) {
+    val runs = runsOf(lines, colors)
+}
+
+/** Piksel resmini yan yana aynı renkli parçalara böler: [satır, sütun, uzunluk, renk] dörtlüleri.
+ *  Her parça tek dikdörtgenle çizilir; çizerken nesne üretilmez (PC'deki runs() ile aynı fikir). */
+fun runsOf(rows: List<String>, colors: Map<Char, Int>): IntArray {
+    val out = ArrayList<Int>()
+    for ((r, line) in rows.withIndex()) {
+        var c = 0
+        while (c < line.length) {
+            val v = colors[line[c]]
+            val from = c
+            while (c < line.length && colors[line[c]] == v) c++
+            if (v != null) { out.add(r); out.add(from); out.add(c - from); out.add(v) }
+        }
+    }
+    return out.toIntArray()
+}
 
 const val DEFAULT_HAT = "yok"
 
@@ -262,6 +280,7 @@ const val MSG_MAX = 500
 const val MSG_LOG_MAX = 60
 val ENVELOPE = listOf("GGGGGGG", "GGWWWGG", "GWGRGWG", "GWWWWWG", "GGGGGGG")
 val ENVELOPE_COLORS = mapOf('G' to 0xFF7D8591.toInt(), 'W' to 0xFFFDFDFD.toInt(), 'R' to 0xFFD63A3A.toInt())
+val ENVELOPE_RUNS = runsOf(ENVELOPE, ENVELOPE_COLORS)
 val DUST_COLOR = 0xFFB9B2A8.toInt()
 
 val SPRITE_BODY = listOf(
@@ -275,8 +294,15 @@ val SPRITE_BODY = listOf(
 )
 val LEGS_A = listOf(".X.X....X.X.", ".X.X....X.X.")
 val LEGS_B = listOf("X.X......X.X", "X.X......X.X")
-val MOUTH_PIXELS = listOf(4 to 4, 4 to 5, 4 to 6, 4 to 7, 5 to 5, 5 to 6)
-val CHEEK_ROWS = listOf(3, 4, 5)
+val CHEEK_ROWS = intArrayOf(3, 4, 5)
+
+// çizim için hazır parçalar (renk 0: rengi çizerken verilir)
+private val ONE_COLOR = mapOf('X' to 0, 'E' to 0)
+val BODY_RUNS = runsOf(SPRITE_BODY, ONE_COLOR)
+val LEGS_A_RUNS = runsOf(LEGS_A, ONE_COLOR)
+val LEGS_B_RUNS = runsOf(LEGS_B, ONE_COLOR)
+val EYE_RUNS = runsOf(SPRITE_BODY, mapOf('E' to 0))
+val MOUTH_RUNS = intArrayOf(4, 4, 4, 0, 5, 5, 2, 0)
 
 val CANOPY = listOf(
     ".....WWCCWW.....",
@@ -288,6 +314,7 @@ val CANOPY = listOf(
 val CHUTE_ORANGE = 0xFFD4643C.toInt()
 val CHUTE_CREAM = 0xFFF2DCC0.toInt()
 val STRING_COLOR = 0xFF9A9A9A.toInt()
+val CANOPY_RUNS = runsOf(CANOPY, mapOf('C' to CHUTE_ORANGE, 'W' to CHUTE_CREAM))
 
 // Roket (sağa bakan hâli; sola giderken aynalanır). Gövdenin 7. satırından başlar, bacakların yerini alır.
 val ROCKET = listOf(
@@ -298,15 +325,19 @@ val ROCKET = listOf(
 )
 val ROCKET_COLORS = mapOf('W' to 0xFFE8E8EC.toInt(), 'R' to 0xFFD63A3A.toInt(), 'B' to 0xFF4AA3DF.toInt())
 val FLAME_COLORS = intArrayOf(0xFFFFB020.toInt(), 0xFFFF6A00.toInt())
+val ROCKET_RIGHT_RUNS = runsOf(ROCKET, ROCKET_COLORS + ('F' to 0))                      // 0: alev (rengi titrer)
+val ROCKET_LEFT_RUNS = runsOf(ROCKET.map { it.reversed() }, ROCKET_COLORS + ('F' to 0))
 const val ROCKET_ROW = 7
 const val ROCKET_EXTRA_ROWS = 2          // gövdenin altına taşan satır
 val IMAGE_EXT = setOf("jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "heif", "tif", "tiff")
 
 val DOC = listOf("WWWW.", "WWWWW", "WGGGW", "WWWWW", "WGGGW", "WWWWW")
 val DOC_COLORS = mapOf('W' to 0xFFF4F4F4.toInt(), 'G' to 0xFF9AA4B0.toInt())
+val DOC_RUNS = runsOf(DOC, DOC_COLORS)
 /** Dosya taşıyan maskotun başındaki ünlem. */
 val EXCL = listOf("KKK", "KYK", "KYK", "KYK", "KKK", "...", "KKK", "KYK", "KKK")
 val EXCL_COLORS = mapOf('K' to 0xFF2B2B2B.toInt(), 'Y' to 0xFFFFCC00.toInt())
+val EXCL_RUNS = runsOf(EXCL, EXCL_COLORS)
 val FOLDER = listOf(
     "YYYY......",
     "YYYYYYYYYY",
@@ -319,9 +350,20 @@ val FOLDER = listOf(
 val FOLDER_COLORS = mapOf('Y' to 0xFFD99A1E.toInt(), 'L' to 0xFFF5C94A.toInt())
 
 // ------------------------------------------------------------------ dosya yardımcıları
-fun safeName(n: String): String =
-    n.substringAfterLast('/').substringAfterLast('\\')
-        .replace(Regex("[\\u0000-\\u001f:*?\"<>|]"), "_").trim().ifEmpty { "dosya" }
+private val BAD_CHARS = Regex("[\\u0000-\\u001f:*?\"<>|]")
+private const val NAME_BYTES = 200        // Android'de dosya adı en çok 255 BAYT (Türkçe harf 2 bayt); " (1)" payı kalsın
+
+fun safeName(n: String): String {
+    val name = n.substringAfterLast('/').substringAfterLast('\\').replace(BAD_CHARS, "_").trim()
+        .ifEmpty { "dosya" }.let { if (it.all { c -> c == '.' }) "dosya" else it }      // "." ve ".." klasördür
+    if (name.toByteArray().size <= NAME_BYTES) return name
+    val dot = name.lastIndexOf('.')           // uzun adı kısalt, uzantısı kalsın
+    val ext = if (dot > 0 && name.length - dot <= 12) name.substring(dot) else ""
+    var base = name.removeSuffix(ext)
+    while (base.isNotEmpty() && (base + ext).toByteArray().size > NAME_BYTES)
+        base = base.dropLast(if (base.length > 1 && base.last().isLowSurrogate()) 2 else 1)
+    return base.trim() + ext
+}
 
 /** Var olan dosyanın üzerine yazmamak için "ad (1).uzantı" gibi yeni ad bulur. */
 fun uniqueFile(dir: File, name: String): File {
@@ -365,6 +407,8 @@ object FileUtil {
             val name = displayName(ctx, u)
             val f = uniqueFile(dir, name)
             try {
+                // sadece content: file:// ile kendi gizli dosyalarımız (config.json) maskota yedirilebilirdi
+                if (u.scheme != "content") throw java.io.IOException("desteklenmeyen adres")
                 ctx.contentResolver.openInputStream(u)!!.use { inp -> f.outputStream().use { inp.copyTo(it) } }
                 f to name
             } catch (_: Exception) {
@@ -412,7 +456,7 @@ object FileUtil {
             val words = t.lineSequence().first().replace(Regex("[^\\p{L}\\p{N}\\s-]"), "").split(Regex("\\s+"))
                 .filter { it.isNotEmpty() }.take(5)
             val name = (words.joinToString("-").take(40).ifEmpty { "not" }) + ".txt"
-            File(dir, name).apply { writeText("﻿" + t) } to name
+            File(dir, name).apply { writeText("\uFEFF" + t) } to name
         }
     }
 

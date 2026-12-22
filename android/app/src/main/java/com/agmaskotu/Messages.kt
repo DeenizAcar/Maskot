@@ -167,10 +167,12 @@ class SayBubble(private val s: MascotService, private val m: Mascot, sender: Str
         left -= dt
         if (left <= 0) { close(); return }
         val h = if (view.height > 0) view.height else (110 * d).toInt()
-        lp.x = (m.x + s.spriteW / 2f - w / 2f).toInt().coerceIn(s.L, max(s.L, s.R - w))
-        lp.y = max(s.T, (m.y - s.canopyH * 0.6f - h).toInt())
+        val x = (m.x + s.spriteW / 2f - w / 2f).toInt().coerceIn(s.L, max(s.L, s.R - w))
+        val y = max(s.T, (m.y - s.canopyH * 0.6f - h).toInt())
+        val moved = x != lp.x || y != lp.y
+        lp.x = x; lp.y = y
         try {
-            if (!shown) { s.wm.addView(view, lp); shown = true } else s.wm.updateViewLayout(view, lp)
+            if (!shown) { s.wm.addView(view, lp); shown = true } else if (moved) s.wm.updateViewLayout(view, lp)
         } catch (_: Exception) {}
     }
 
@@ -203,14 +205,16 @@ class SpritePreview(ctx: android.content.Context) : View(ctx) {
         val s = minOf(width / 13f, (height - labelH) / rows).coerceAtLeast(1f)
         val x0 = (width - 12 * s) / 2
         val y0 = (height - labelH - rows * s) / 2 - top * s
-        fun px(r: Int, col: Int, v: Int) {
-            p.color = v
-            c.drawRect(x0 + col * s, y0 + r * s, x0 + (col + 1) * s + 0.5f, y0 + (r + 1) * s + 0.5f, p)
+        fun runs(rs: IntArray, row: Int, own: Int) {
+            for (i in rs.indices step 4) {
+                p.color = if (rs[i + 3] != 0) rs[i + 3] else own
+                val x = x0 + rs[i + 1] * s; val y = y0 + (row + rs[i]) * s
+                c.drawRect(x, y, x + rs[i + 2] * s + 0.5f, y + s + 0.5f, p)
+            }
         }
-        (SPRITE_BODY + LEGS_A).forEachIndexed { r, line ->
-            line.forEachIndexed { col, ch -> if (ch != '.') px(r, col, if (ch == 'E') pal.eye else pal.body) }
-        }
-        h?.let { for ((r, line) in it.lines.withIndex()) for ((col, ch) in line.withIndex()) it.colors[ch]?.let { v -> px(it.row + r, col, v) } }
+        p.isAntiAlias = false                              // yazıdan kalan yumuşatma pikseller arasında çizgi bırakıyordu
+        runs(BODY_RUNS, 0, pal.body); runs(LEGS_A_RUNS, SPRITE_BODY.size, pal.body); runs(EYE_RUNS, 0, pal.eye)
+        h?.let { runs(it.runs, it.row, 0) }
         label?.let {
             p.color = 0xFF2B2B2B.toInt(); p.textSize = 14 * resources.displayMetrics.density
             p.textAlign = android.graphics.Paint.Align.CENTER; p.isAntiAlias = true

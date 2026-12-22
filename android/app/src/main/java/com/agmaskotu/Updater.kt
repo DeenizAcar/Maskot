@@ -161,7 +161,6 @@ class UpdateReceiver : BroadcastReceiver() {
     }
 }
 
-/** Güncelleme kurulunca uygulama kapanır: maskotu yeniden başlat. */
 /** Telefon açılınca (ayar açıksa ve ekran üstü izni verilmişse) maskot kendiliğinden gelir. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
@@ -171,6 +170,7 @@ class BootReceiver : BroadcastReceiver() {
     }
 }
 
+/** Güncelleme kurulunca uygulama kapanır: maskotu yeniden başlat. */
 class PackageReplacedReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return

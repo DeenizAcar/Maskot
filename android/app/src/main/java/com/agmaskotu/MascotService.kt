@@ -9,18 +9,26 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.drawable.Icon
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.Choreographer
@@ -49,6 +57,7 @@ class MascotService : Service() {
     val main = Handler(Looper.getMainLooper())
     val mascots = mutableListOf<Mascot>()
 
+    private var sizeName = DEFAULT_SIZE
     var S = 10              // bir sprite pikseli kaç ekran pikseli
     var k = 2f              // PC'ye göre ölçek (PC'de S=5)
     var density = 1f
@@ -63,6 +72,9 @@ class MascotService : Service() {
     /** Önde tam ekran bir uygulama var (durum çubuğu gizli): maskotlar, şeritler, klasör görünmez. */
     var fsHidden = false
         private set
+    private var screenOn = true
+    /** Kimse görmüyor (ekran kapalı ya da tam ekran uygulama): maskotlar boşuna gezinmez. */
+    val hidden get() = fsHidden || !screenOn
     private var fsProbe: View? = null
 
     private val edges = HashMap<String, Pair<View, WindowManager.LayoutParams>>()
@@ -71,6 +83,7 @@ class MascotService : Service() {
     private var folderLp: WindowManager.LayoutParams? = null
     private var folderToken = 0
     private var running = false
+    private var looping = false                          // sıradaki ekran karesi istendi mi
     private var lastNs = 0L
     private var acc = 0.0
 
@@ -84,11 +97,13 @@ class MascotService : Service() {
         cfg = AppState.config(this)
         density = resources.displayMetrics.density
         k = max(5, (3.06f * density).roundToInt()) / 5f   // fizik hızı: boyut ayarından bağımsız
-        S = pixelFor(cfg.size)
+        sizeName = cfg.size
+        S = pixelFor(sizeName)
         computeBounds()
-        // önceki çalışmadan yarım kalmış gelen dosyalar (servis yeni açılıyor, kullanan yok)
-        cacheDir.listFiles { f -> f.isDirectory && f.name.startsWith("in_") }?.forEach { it.deleteRecursively() }
-        net = Net(cfg.port, cacheDir, main, ::acceptFrom, ::receive, { toast(it) })
+        cleanCache()
+        screenOn = getSystemService(PowerManager::class.java).isInteractive
+        net = Net(cfg.port, cacheDir, main, ::acceptFrom, ::receive, { toast(it) }, ::updateEdges)
+        net.setPaused(!screenOn)
         net.start()
         cloud = Cloud(cfg, deviceName(), { "${localIp()}:${cfg.port}" }, cacheDir, main, ::onCloudEvent, ::onCloudMascot)
         cloud.start()
@@ -98,8 +113,50 @@ class MascotService : Service() {
         applyConfig()
         AppState.service = this
         running = true
-        Choreographer.getInstance().postFrameCallback(frame)
+        registerReceiver(screenWatch, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) })
+        try { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(netWatch) } catch (_: Exception) {}
+        wake()
         main.postDelayed(updateCheck, 5000)
+    }
+
+    /** Ekran kapanınca döngü (sahne yoksa) ve arkadaş yoklaması durur, açılınca sürer. */
+    private val screenWatch = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            screenOn = i.action == Intent.ACTION_SCREEN_ON
+            net.setPaused(!screenOn)
+            wake()
+        }
+    }
+
+    /** İnternet geri gelince ya da ağ değişince (Wi-Fi ↔ mobil) sunucuya beklemeden yeniden bağlan. */
+    private val netWatch = object : ConnectivityManager.NetworkCallback() {
+        private var last: Network? = null
+        override fun onAvailable(network: Network) {
+            val before = last
+            last = network
+            if (before != network) cloud.networkChanged(reconnect = before != null)
+        }
+    }
+
+    /** Önceki çalışmadan kalanlar: tam gelmiş ama kaydedilmemiş dosyalar İndirilenler'e konur, yarım kalanlar
+     *  ve maskotun yutup götüremediği kopyalar silinir. */
+    private fun cleanCache() {
+        val started = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime())
+        for (d in cacheDir.listFiles { f -> f.isDirectory }.orEmpty()) {
+            if (d.name.startsWith("in_") || d.name.startsWith("out_") && d.lastModified() < started) d.deleteRecursively()
+        }
+        rescueReceived()
+    }
+
+    /** Gönderene "aldım" dediğimiz ama sahnesi bitmediği için kaydedilmemiş dosyalar (got_*) kaybolmasın. */
+    private fun rescueReceived() {
+        val dirs = cacheDir.listFiles { f -> f.isDirectory && f.name.startsWith(Net.GOT) }.orEmpty()
+        if (dirs.isEmpty()) return
+        thread {
+            val n = dirs.sumOf { d -> d.listFiles().orEmpty().count { saveToDownloads(it, it.name) != null } }
+            dirs.forEach { if (it.list()?.isEmpty() == true) it.delete() }
+            if (n > 0) Handler(Looper.getMainLooper()).post { toast("Yarım kalan $n dosya → İndirilenler") }
+        }
     }
 
     /** GitHub'da yeni sürüm var mı: açılışta ve 6 saatte bir. Varsa bildirim çıkar. */
@@ -121,12 +178,20 @@ class MascotService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
 
     override fun onDestroy() {
+        val was = running
         running = false
-        main.removeCallbacks(updateCheck)
+        main.removeCallbacksAndMessages(null)      // bekleyen sahne adımları kapandıktan sonra pencere açmasın
         if (AppState.service === this) AppState.service = null
+        if (was) {
+            try { unregisterReceiver(screenWatch) } catch (_: Exception) {}
+            try { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(netWatch) } catch (_: Exception) {}
+        }
         if (::net.isInitialized) net.stop()
         if (::cloud.isInitialized) cloud.stop()
-        mascots.toList().forEach { it.sayBubble?.close(); it.detach(); FileUtil.deleteAll(it.files + it.held) }
+        mascots.toList().forEach { it.sayBubble?.close(); it.detach() }
+        // yuttuklarının kopyaları silinir; arkadaşın getirdiği (alındı denmiş) dosyalar ise kaydedilir
+        mascots.forEach { m -> FileUtil.deleteAll((m.files + m.held).filter { !Net.isReceived(it.first) }) }
+        if (was) rescueReceived()
         edges.values.forEach { (v, _) -> try { wm.removeView(v) } catch (_: Exception) {} }
         fsProbe?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         hideFolder()
@@ -167,12 +232,23 @@ class MascotService : Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (!running) return
+        val floor = B
         computeBounds()
+        density = resources.displayMetrics.density        // ekran ölçeği ayarı da değişmiş olabilir
+        k = max(5, (3.06f * density).roundToInt()) / 5f
+        applySize(sizeName)
         layoutEdges()
         for (m in mascots) {
             m.x = m.x.coerceIn(L.toFloat(), (R - spriteW).toFloat())
             m.y = minOf(m.y, (B - spriteH).toFloat())
+            // sahnedeki hedef yeni ekranın dışında kalırsa oraya hiç varamaz, maskot sonsuza dek kilitli kalırdı
+            m.targetX = m.targetX?.coerceIn(L.toFloat(), (R - spriteW).toFloat())
         }
+        folderLp?.let { lp ->
+            lp.x = lp.x.coerceIn(L, max(L, R - lp.width)); lp.y += B - floor
+            folderView?.let { v -> try { wm.updateViewLayout(v, lp) } catch (_: Exception) {} }
+        }
+        wake()
     }
 
     fun overlayParams(w: Int, h: Int, touchable: Boolean) = WindowManager.LayoutParams(
@@ -236,8 +312,10 @@ class MascotService : Service() {
         edges.values.forEach { (v, _) -> v.visibility = vis }
         if (fs) hideFolder()
         mascots.toList().forEach { it.render() }      // tam ekranda pencereler kaldırılır, sonra geri gelir
+        wake()
     }
 
+    /** Kenar renkleri: bir arkadaş çevrimiçi oldu/koptu ya da ayar değişti (ana iş parçacığında). */
     private fun updateEdges() {
         for ((side, pair) in edges) {
             val c = when {
@@ -250,26 +328,69 @@ class MascotService : Service() {
     }
 
     // ---------------------------------------------------- döngü
+    /*
+     * Pil: bir şey hareket ederken her ekran karesinde çalışır. Maskotlar yerinde dururken saniyede 10 kez
+     * (nefes, göz kırpma, "yürüsem mi"), ekran kapalı / tam ekran / maskot evde değilken hiç çalışmaz.
+     * Duran bir maskotu harekete geçiren her kod wake() çağırmalı.
+     */
+    fun wake() {
+        if (!running || looping) return
+        looping = true
+        main.removeCallbacks(calmTick)
+        lastNs = 0L; acc = 0.0
+        Choreographer.getInstance().postFrameCallback(frame)
+    }
+
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(ns: Long) {
+            looping = false
             if (!running) return
-            if (lastNs == 0L) lastNs = ns
+            if (lastNs == 0L) lastNs = ns - 17_000_000
             acc = minOf(acc + (ns - lastNs) / 1e9, 0.25)
             lastNs = ns
-            var steps = 0
-            while (acc >= 1 / 60.0) {           // ekran 90/120 Hz olsa da fizik 60 Hz
+            var stepped = false
+            while (acc >= 1 / 60.0 - 0.001) {   // ekran 90/120 Hz olsa da fizik 60 Hz (pay: 60 Hz'de adım atlamasın)
                 acc -= 1 / 60.0
                 tick()
-                steps++
+                stepped = true
             }
-            if (steps > 0) mascots.toList().forEach { it.render() }
-            updateEdges()
-            Choreographer.getInstance().postFrameCallback(this)
+            if (stepped) render()
+            if (anyMoving()) {
+                looping = true
+                Choreographer.getInstance().postFrameCallback(this)
+            } else rest()
         }
     }
 
+    private val calmTick = object : Runnable {
+        override fun run() {
+            if (!running || looping) return
+            tick()
+            each { it.skipFrames(CALM_FRAMES - 1) }
+            render()
+            if (anyMoving()) wake() else rest()
+        }
+    }
+
+    private fun rest() {
+        val wait = when {
+            !hidden && mascots.any { !it.away } -> CALM_FRAMES * 1000L / 60
+            mascots.any { !it.away && !it.isOwn } -> 500L   // görünmüyor ama misafir var: süresi dolunca evine gitsin
+            else -> return
+        }
+        main.removeCallbacks(calmTick)
+        main.postDelayed(calmTick, wait)
+    }
+
+    /** Kare başına nesne üretmeden dolaşır (döngü sırasında liste değişmez: ekleme/çıkarma hep sıradaki işte). */
+    private inline fun each(f: (Mascot) -> Unit) { var i = 0; while (i < mascots.size) f(mascots[i++]) }
+
+    private fun anyMoving(): Boolean { each { if (!it.calm()) return true }; return false }
+
+    private fun render() { if (screenOn) each { it.render() } }
+
     private fun tick() {
-        for (m in mascots.toList()) {
+        each { m ->
             m.step()
             m.animate()
             m.sayBubble?.place()
@@ -292,6 +413,8 @@ class MascotService : Service() {
         own.hat = cfg.hat
         applySize(cfg.size)
         own.mname = cfg.name
+        updateEdges()
+        wake()
     }
 
     fun isNetReady() = ::net.isInitialized && ::own.isInitialized && ::cloud.isInitialized
@@ -374,6 +497,7 @@ class MascotService : Service() {
                 if (cfg.unpairTodo.isNotEmpty()) unpair(emptyList())
             }
         }
+        updateEdges()
         AppState.ui?.cloudChanged()
     }
 
@@ -381,7 +505,7 @@ class MascotService : Service() {
         val msgId = ev.optString("msgId")
         val c = cfg.contactByCloud(ev.optString("from"))
         if (c == null) {                          // kişilerimden silinmiş: kabul etme
-            files.forEach { it.delete() }
+            FileUtil.deleteAll(files.map { it to it.name })
             cloud.ack(msgId, false)
             return
         }
@@ -395,14 +519,16 @@ class MascotService : Service() {
 
     /** Boyutu hemen uygular: maskotlar ayakları yerinde kalarak büyür/küçülür. */
     fun applySize(size: String) {
+        sizeName = size
         val s = pixelFor(size)
         if (s == S) return
         val (w, h) = spriteW to spriteH
         S = s
         for (m in mascots) { m.x += (w - spriteW) / 2f; m.y += h - spriteH }
+        wake()
     }
 
-    fun previewLook(c: String, hat: String) { if (::own.isInitialized) { own.color = c; own.hat = hat } }
+    fun previewLook(c: String, hat: String) { if (::own.isInitialized) { own.color = c; own.hat = hat; wake() } }
 
     fun openSettings(replyTo: String? = null) {
         val i = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -423,6 +549,7 @@ class MascotService : Service() {
         if (m.away) { toast("Maskotun şu an arkadaşında; dönünce tekrar dene"); FileUtil.deleteAll(items); return }
         if (m.busy) { toast("Maskot şu an meşgul, birazdan tekrar dene"); FileUtil.deleteAll(items); return }
         m.mouthOpen = true
+        wake()
         flyDoc((L + R) / 2f to T + 60f * density, m.mouthPos(), 18, 0f) {
             m.files.addAll(items)
             sound("yut")
@@ -505,10 +632,13 @@ class MascotService : Service() {
     }
 
     private fun receive(msg: JSONObject, ip: String, sender: String, files: List<File>) {
+        if (!running) { rescueReceived(); return }                // tam o sırada kapatıldı: dosyalar yine kaydedilsin
         fun num(key: String, d: Double): Double = msg.optDouble(key, d).let { if (it.isNaN()) d else it }
+            .coerceIn(-SPEED_MAX, SPEED_MAX)                      // bozuk/dev hız: maskot sonsuza dek sekip durmasın
         val side = cfg.sideOf(sender)
         val owner = msg.optString("owner").ifEmpty { UUID.randomUUID().toString() }  // çok eski sürüm
         if (owner == cfg.id) messageSaid(msg)
+        wake()
         if (owner == cfg.id && !own.away) {
             // maskotum dışarıdayken uygulama yeniden başlamış: dönen, kendisinin ikizi olmasın
             own.files.addAll(files.map { it to it.name })
@@ -644,6 +774,7 @@ class MascotService : Service() {
         m.sayTo = SayTo(c.cloud, addr, side, name, text, mid)
         m.walkDir = 0; m.targetX = null
         rocketOff(m, side)
+        wake()
         return null
     }
 
@@ -696,6 +827,7 @@ class MascotService : Service() {
     private fun flyHome(c: Mascot) {
         c.busy = true
         c.vy = -9 * k                                         // el sallar gibi zıplar
+        wake()
         main.postDelayed({                                    // yere inince rokete biner
             c.exitingSide = c.cameFrom
             c.rocket = if (c.cameFrom == "right") 1 else -1
@@ -726,7 +858,7 @@ class MascotService : Service() {
                     thread {                                   // büyük dosyada ekran donmasın
                         // bağlantılar (.url) kaydedilmez, doğrudan tarayıcıda açılır
                         val quiet = fsHidden                     // tam ekranda araya pencere girmesin, dosya olarak kalsın
-                        val links = if (cfg.openLinks && !quiet) files.mapNotNull { (f, _) -> urlOf(f)?.also { f.delete() } } else emptyList()
+                        val links = if (cfg.openLinks && !quiet) files.mapNotNull { (f, _) -> urlOf(f)?.also { FileUtil.deleteAll(listOf(f to "")) } } else emptyList()
                         val rest = if (links.isEmpty()) files else files.filter { it.first.exists() }
                         val saved = rest.mapNotNull { (f, n) -> saveToDownloads(f, n)?.let { n to it } }
                         main.post {
@@ -754,7 +886,7 @@ class MascotService : Service() {
     private fun urlOf(f: File): String? {
         if (!f.name.lowercase().endsWith(".url") || f.length() > 64 * 1024) return null
         return try {
-            f.readLines().map { it.trim().removePrefix("﻿") }
+            f.readLines().map { it.trim().removePrefix("\uFEFF") }
                 .firstOrNull { it.lowercase().startsWith("url=") }?.substring(4)?.trim()
                 ?.takeIf { Regex("^https?://[^\\s\"']+$", RegexOption.IGNORE_CASE).matches(it) }
         } catch (_: Exception) { null }
@@ -786,32 +918,45 @@ class MascotService : Service() {
     }
 
     /** İndirilenler'e kaydeder. Aynı ad varsa Android "ad (1).uzantı" yapar; üzerine yazılmaz. */
-    private fun saveToDownloads(f: File, name: String): Uri? {
-        if (AppState.folderZips.remove(f.path)) return saveFolderZip(f, name.removeSuffix(".zip").ifEmpty { "klasor" })
+    private fun saveToDownloads(f: File, name: String): Uri? = synchronized(SAVE_LOCK) {
+        if (!f.exists()) return null                          // kapanırken başka iş parçacığı kaydetmiş olabilir
+        val uri = (if (AppState.folderZips.remove(f.path)) saveFolderZip(f, name.removeSuffix(".zip").ifEmpty { "klasor" }) else null)
+            ?: insertDownload(name, Environment.DIRECTORY_DOWNLOADS) { out -> f.inputStream().use { it.copyTo(out) } }
+        if (uri != null) FileUtil.deleteAll(listOf(f to name))
+        uri
+    }
+
+    /** Yazarken hata olursa (disk doldu vb.) İndirilenler'de yarım kayıt bırakmaz, null döner. */
+    private fun insertDownload(name: String, dir: String, write: (java.io.OutputStream) -> Unit): Uri? {
+        var uri: Uri? = null
         return try {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.RELATIVE_PATH, dir)
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
-            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
-            contentResolver.openOutputStream(uri)!!.use { out -> f.inputStream().use { it.copyTo(out) } }
+            uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+            contentResolver.openOutputStream(uri)!!.use(write)
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             contentResolver.update(uri, values, null, null)
-            FileUtil.deleteAll(listOf(f to name))
             uri
         } catch (_: Exception) {
+            uri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) {} }
             null
         }
     }
 
-    /** Klasör olarak gelen zip'i İndirilenler/<ad>/ altına açar. İlk dosyanın adresini döner. */
+    /** Klasör olarak gelen zip'i İndirilenler/<ad>/ altına açar. İlk dosyanın adresini döner; açılamazsa
+     *  (bozuk, boş, aşırı büyük) açtıklarını siler ve null döner: o zaman zip'in kendisi kaydedilir. */
     private fun saveFolderZip(f: File, folder: String): Uri? {
         val base = Environment.DIRECTORY_DOWNLOADS + "/" + safeName(folder)
-        var first: Uri? = null
+        val made = mutableListOf<Uri>()
+        // zip bombası: küçücük zip diski doldurmasın
+        var room = minOf(cacheDir.usableSpace - DISK_SPARE, max(2L shl 30, f.length() * 50))
         try {
             java.util.zip.ZipInputStream(f.inputStream().buffered()).use { zin ->
+                val buf = ByteArray(65536)
                 while (true) {
                     val e = zin.nextEntry ?: break
                     if (e.isDirectory) continue
@@ -819,31 +964,29 @@ class MascotService : Service() {
                     val parts = e.name.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." && it != ".." }
                     if (parts.isEmpty()) continue
                     val sub = parts.dropLast(1).joinToString("/") { safeName(it) }
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, safeName(parts.last()))
-                        put(MediaStore.Downloads.RELATIVE_PATH, if (sub.isEmpty()) base else "$base/$sub")
-                        put(MediaStore.Downloads.IS_PENDING, 1)
-                    }
-                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: continue
-                    contentResolver.openOutputStream(uri)!!.use { out -> zin.copyTo(out) }
-                    values.clear()
-                    values.put(MediaStore.Downloads.IS_PENDING, 0)
-                    contentResolver.update(uri, values, null, null)
-                    if (first == null) first = uri
+                    made.add(insertDownload(safeName(parts.last()), if (sub.isEmpty()) base else "$base/$sub") { out ->
+                        while (true) {
+                            val n = zin.read(buf)
+                            if (n < 0) break
+                            room -= n
+                            if (room < 0) throw java.io.IOException("zip çok büyük")
+                            out.write(buf, 0, n)
+                        }
+                    } ?: throw java.io.IOException("yazılamadı"))
                 }
             }
-            f.delete()
-            f.parentFile?.let { if (it.list()?.isEmpty() == true) it.delete() }
+            return made.firstOrNull()
         } catch (_: Exception) {
+            made.forEach { try { contentResolver.delete(it, null, null) } catch (_: Exception) {} }
+            return null
         }
-        return first
     }
 
     // ---------------------------------------------------- küçük görseller
     private fun showFolder(x: Int, y: Int) {
         hideFolder()
         if (fsHidden) return                                  // tam ekran varken klasör de çıkmaz
-        val v = SpriteView(this, FOLDER, FOLDER_COLORS, S).apply { setOnClickListener { openDownloads() } }
+        val v = SpriteView(this, runsOf(FOLDER, FOLDER_COLORS), S).apply { setOnClickListener { openDownloads() } }
         val lp = overlayParams(FOLDER[0].length * S, FOLDER.size * S, touchable = true).apply {
             this.x = x; this.y = y
         }
@@ -886,7 +1029,7 @@ class MascotService : Service() {
         val ds = max(2, (S * 0.8f).roundToInt())
         val w = DOC[0].length * ds
         val h = DOC.size * ds
-        val v = SpriteView(this, DOC, DOC_COLORS, ds)
+        val v = SpriteView(this, DOC_RUNS, ds)
         val lp = overlayParams(w, h, touchable = false)
         fun place(t: Float) {
             lp.x = (start.first + (end.first - start.first) * t - w / 2f).toInt()
@@ -904,10 +1047,17 @@ class MascotService : Service() {
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     try { wm.removeView(v) } catch (_: Exception) {}
-                    then()
+                    if (running) then()                     // uçarken kapatıldıysa sahne sürmesin
                 }
             })
             start()
         }
+    }
+
+    private companion object {
+        const val CALM_FRAMES = 6                // yerinde dururken bir adım kaç kareye bedel (60/6 = saniyede 10)
+        const val SPEED_MAX = 120.0              // ağdan gelen hız sınırı (elle en hızlı fırlatma 60)
+        const val DISK_SPARE = 200L shl 20       // telefonda hep boş kalsın
+        val SAVE_LOCK = Any()
     }
 }

@@ -15,6 +15,8 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.min
 
@@ -31,12 +33,16 @@ class Net(
     private val accept: (ip: String, port: Int?) -> String?,
     private val onMascot: (msg: JSONObject, ip: String, sender: String, files: List<File>) -> Unit,
     private val onError: (String) -> Unit,
+    private val onOnline: () -> Unit,                              // ana iş parçacığında: biri çevrimiçi oldu ya da koptu
 ) {
     val peers = ConcurrentHashMap<String, Pair<String, Int>>()     // "left"/"right" → adres
     private val online = ConcurrentHashMap<String, Boolean>()
     val peerVersion = ConcurrentHashMap<Pair<String, Int>, String>()
     @Volatile private var running = true
-    private var server: ServerSocket? = null
+    @Volatile private var server: ServerSocket? = null
+    @Volatile private var paused = false
+    private val pingNow = Semaphore(0)
+    private val slots = Semaphore(MAX_CONNECTIONS)
 
     fun start() {
         thread(isDaemon = true, name = "maskot-sunucu") { serve() }
@@ -46,6 +52,17 @@ class Net(
     fun stop() {
         running = false
         try { server?.close() } catch (_: Exception) {}
+        pingNow.release()
+    }
+
+    /** Ekran kapalıyken kenar şeridi görünmez: arkadaşları 2 saniyede bir yoklamak boşuna pil. */
+    fun setPaused(p: Boolean) {
+        paused = p
+        if (!p) pingNow.release()
+    }
+
+    private fun setOnline(side: String, v: Boolean) {
+        if (online.put(side, v) != v) main.post(onOnline)
     }
 
     fun isOnline(side: String) = peers[side] != null && online[side] == true
@@ -53,7 +70,7 @@ class Net(
     fun setPeer(side: String, addr: Pair<String, Int>?) {
         if (addr == null) {
             peers.remove(side)
-            online[side] = false
+            setOnline(side, false)
         } else {
             peers[side] = addr
         }
@@ -68,13 +85,16 @@ class Net(
             return
         }
         server = s
+        if (!running) try { s.close() } catch (_: Exception) {}      // açılırken kapatıldı: port tutulu kalmasın
         while (running) {
             val c = try { s.accept() } catch (_: IOException) {
                 if (!running || s.isClosed) break
                 Thread.sleep(200)                    // bağlantı kurulurken koptu: dinlemeye devam
                 continue
             }
-            thread(isDaemon = true) { handle(c) }
+            // aynı anda çok bağlantı: her biri bir iş parçacığı, telefonu boğmasın
+            if (!slots.tryAcquire()) { try { c.close() } catch (_: Exception) {}; continue }
+            thread(isDaemon = true) { try { handle(c) } finally { slots.release() } }
         }
     }
 
@@ -85,7 +105,8 @@ class Net(
                 s.soTimeout = 30000
                 val inp = BufferedInputStream(s.getInputStream())
                 val line = readLine(inp) ?: return
-                val msg = try { JSONObject(line) } catch (_: Exception) { return }
+                // Throwable: iç içe binlerce "[" JSON okuyucuyu taşırır (StackOverflowError) ve uygulamayı kapatırdı
+                val msg = try { JSONObject(line) } catch (_: Throwable) { return }
                 when (msg.optString("type")) {
                     "ping" -> {
                         val pong = JSONObject().put("type", "pong").put("v", Ver.PROTOCOL).put("app", Ver.APP)
@@ -101,9 +122,12 @@ class Net(
                 val files = mutableListOf<File>()
                 val arr = msg.optJSONArray("files")
                 if (arr != null && arr.length() > 0) {
+                    val total = (0 until arr.length()).sumOf { arr.optJSONObject(it)?.optLong("size", 0)?.coerceAtLeast(0) ?: 0L }
+                    if (total < 0 || total > cacheDir.usableSpace / 2) return    // sığmaz (kopyalanırken iki katı yer ister)
                     val dir = File(cacheDir, "in_" + UUID.randomUUID().toString().take(8))
                     dir.mkdirs()
                     tmp = dir
+                    val folders = mutableListOf<String>()
                     val buf = ByteArray(65536)
                     for (i in 0 until arr.length()) {
                         val info = arr.optJSONObject(i) ?: JSONObject()
@@ -118,14 +142,15 @@ class Net(
                             }
                         }
                         files.add(f)
-                        if (info.optBoolean("folder")) AppState.folderZips.add(f.path)
+                        if (info.optBoolean("folder")) folders.add(f.name)
                     }
+                    tmp = received(dir, files, folders)
                 }
                 s.getOutputStream().apply { write("ok\n".toByteArray()); flush() }
                 tmp = null
                 main.post { onMascot(msg, ip, sender, files) }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             tmp?.deleteRecursively()                 // yarıda kalan aktarım önbellekte kalmasın
         }
     }
@@ -143,7 +168,7 @@ class Net(
             for (side in listOf("left", "right")) {
                 val a = peers[side]
                 if (a == null) {
-                    online[side] = false
+                    setOnline(side, false)
                     continue
                 }
                 try {
@@ -151,24 +176,41 @@ class Net(
                         s.connect(InetSocketAddress(a.first, a.second), 1000)
                         s.soTimeout = 1000
                         s.getOutputStream().write("{\"type\": \"ping\"}\n".toByteArray())
-                        online[side] = true
+                        setOnline(side, true)
                         // yeni sürümler pong döner, eskiler (≤0.2) bağlantıyı kapatır
                         val reply = try { readLine(s.getInputStream()) } catch (_: Exception) { null }
                         peerVersion[a] = try {
                             JSONObject(reply ?: "{}").optString("app").ifEmpty { "≤0.2" }
-                        } catch (_: Exception) {
+                        } catch (_: Throwable) {
                             "≤0.2"
                         }
                     }
                 } catch (_: Exception) {
-                    online[side] = false
+                    setOnline(side, false)
                 }
             }
-            try { Thread.sleep(2000) } catch (_: InterruptedException) { return }
+            try {
+                if (paused) pingNow.acquire() else pingNow.tryAcquire(2, TimeUnit.SECONDS)
+                pingNow.drainPermits()
+            } catch (_: InterruptedException) { return }
         }
     }
 
     companion object {
+        const val GOT = "got_"                     // tam alınmış, daha İndirilenler'e konmamış dosyaların klasörü
+        private const val MAX_CONNECTIONS = 32
+
+        fun isReceived(f: File) = f.parentFile?.name?.startsWith(GOT) == true
+
+        /** Dosyaların hepsi geldi: "in_" klasörü "got_" olur, uygulama ölse bile açılışta kaydedilir. `files` güncellenir. */
+        fun received(dir: File, files: MutableList<File>, folders: List<String>): File {
+            val to = File(dir.parentFile, GOT + dir.name.removePrefix("in_"))
+            if (!dir.renameTo(to)) throw IOException("klasör adı değişmedi")
+            for (i in files.indices) files[i] = File(to, files[i].name)
+            folders.forEach { AppState.folderZips.add(File(to, it).path) }
+            return to
+        }
+
         /** Aynı ağdaki maskota doğrudan TCP ile gönder (engelleyen çağrı). Alındıysa true. */
         fun sendDirect(addr: Pair<String, Int>, msg: JSONObject, files: List<Pair<File, String>>, connectMs: Int,
                        progress: ((Long) -> Unit)? = null): Boolean =

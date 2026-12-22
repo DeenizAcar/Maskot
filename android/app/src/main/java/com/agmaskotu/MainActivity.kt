@@ -1,6 +1,7 @@
 package com.agmaskotu
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
@@ -18,6 +19,8 @@ import android.text.method.LinkMovementMethod
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -90,23 +93,76 @@ class MainActivity : Activity(), AppState.CloudListener {
     companion object {
         const val NOBODY = "(kimse)"
         const val REQ_PICK = 7
+        val PAGE = 0xFFFAF8F5.toInt()                          // sayfa zemini
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        edgeToEdge()
         cfg = AppState.config(this)
         replyTo = intent?.getStringExtra("reply_to")
         loadWorking()
+        val draft = savedInstanceState?.getString("taslak")?.let { try { JSONObject(it) } catch (_: Exception) { null } }
+        if (draft != null) restoreDraft(draft)
         setContentView(buildUi())
+        if (draft != null) msgEdit.setText(draft.optString("msg"))
         if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
                 exitFlow()
             }
         }
-        if (intent?.getBooleanExtra("ask_exit", false) == true) exitFlow()
-        else if (intent?.getBooleanExtra("check_update", false) == true) checkUpdate(manual = true)
+        handleExtras()
     }
 
+    /** Android 15'ten beri ekran durum/gezinme çubuğunun altına da uzanır: her sürümde aynı davran, boşlukları
+     *  buildUi'deki kaydırma alanı bırakır. Zemin açık renk olduğundan çubuk simgeleri koyu olmalı. */
+    @Suppress("DEPRECATION")
+    private fun edgeToEdge() {
+        window.setDecorFitsSystemWindows(false)
+        window.statusBarColor = PAGE; window.navigationBarColor = PAGE     // Android 14 ve öncesi
+        val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.decorView.windowInsetsController?.setSystemBarsAppearance(light, light)
+    }
+
+    /** Bildirimden gelen istek bir kez işlenir (ekran yeniden kurulunca çıkış sorusu tekrar açılmasın). */
+    private fun handleExtras() {
+        val i = intent ?: return
+        val exit = i.getBooleanExtra("ask_exit", false)
+        val update = i.getBooleanExtra("check_update", false)
+        i.removeExtra("ask_exit"); i.removeExtra("check_update")
+        if (exit) exitFlow() else if (update) checkUpdate(manual = true)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isChangingConfigurations) return                   // kaydedilmeden kapandı (son uygulamalardan atıldı): önizleme maskotta kalmasın
+        AppState.service?.takeIf { it.isNetReady() }?.let { it.applySize(cfg.size); it.previewLook(cfg.color, cfg.hat) }
+    }
+
+    /** Kaydedilmemiş değişiklikler ve yazılan mesaj ekran yeniden kurulunca (yazı boyutu, dil değişimi) kaybolmasın. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val cs = JSONArray()
+        contacts.forEach { cs.put(JSONObject().put("name", it.name).put("addr", it.addr).put("cloud", it.cloud ?: JSONObject.NULL)) }
+        outState.putString("taslak", JSONObject().put("contacts", cs).put("right", right ?: JSONObject.NULL)
+            .put("left", left ?: JSONObject.NULL).put("color", color).put("colors", JSONArray(colors)).put("links", openLinks)
+            .put("hat", hat).put("name", mname).put("size", size).put("sounds", sounds).put("autostart", autostart)
+            .put("msg", msgEdit.text.toString()).toString())
+    }
+
+    private fun restoreDraft(o: JSONObject) {
+        val cs = o.optJSONArray("contacts") ?: return
+        contacts = MutableList(cs.length()) { i ->
+            cs.getJSONObject(i).let { Contact(it.optString("name"), it.optString("addr"), it.optNullString("cloud")) }
+        }
+        right = o.optNullString("right"); left = o.optNullString("left")
+        color = o.optString("color", color)
+        colors = o.optJSONArray("colors")?.let { a -> List(a.length()) { a.optString(it) } } ?: colors
+        openLinks = o.optBoolean("links", openLinks); hat = o.optString("hat", hat); mname = o.optString("name", mname)
+        size = o.optString("size", size); sounds = o.optBoolean("sounds", sounds); autostart = o.optBoolean("autostart", autostart)
+    }
+
+    @SuppressLint("GestureBackNavigation")                     // Android 13+ yukarıdaki geri çağrısını kullanır
     @Deprecated("Android 12 ve öncesi için")
     override fun onBackPressed() = exitFlow()
 
@@ -114,8 +170,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         super.onNewIntent(intent)
         setIntent(intent)
         intent.getStringExtra("reply_to")?.let { replyTo = it; refreshTo(); focusMessage() }
-        if (intent.getBooleanExtra("ask_exit", false)) exitFlow()
-        else if (intent.getBooleanExtra("check_update", false)) checkUpdate(manual = true)
+        handleExtras()
     }
 
     // ---------------------------------------------------- güncelleme
@@ -233,7 +288,7 @@ class MainActivity : Activity(), AppState.CloudListener {
     private fun createCode() {
         val svc = service() ?: run { Toast.makeText(this, "Maskot çalışmıyor", Toast.LENGTH_SHORT).show(); return }
         svc.cloud.async("POST", "/pair/create", JSONObject().put("name", svc.deviceName())) { r ->
-            if (isFinishing) return@async
+            if (isFinishing || isDestroyed) return@async
             if (!r.ok) { Toast.makeText(this, "Kod alınamadı: ${r.error}", Toast.LENGTH_LONG).show(); return@async }
             val code = r.json.optString("code")
             getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("kod", code))
@@ -263,33 +318,23 @@ class MainActivity : Activity(), AppState.CloudListener {
             .setView(box)
             .setPositiveButton("Eşleş", null)
             .setNegativeButton("İptal", null)
-            .setCancelable(false)
             .create()
-        val cancel = {
-            if (e.text.toString().isNotBlank()) confirm("Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç") { d.dismiss() }
-            else d.dismiss()
-        }
-        d.setOnShowListener {
-            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        guardDialog(d, ok = {
                 val code = e.text.toString().trim()
-                if (code.isEmpty()) { e.error = "Kodu yaz"; return@setOnClickListener }
+                if (code.isEmpty()) { e.error = "Kodu yaz"; return@guardDialog }
                 it.isEnabled = false
                 svc.cloud.async("POST", "/pair/join", JSONObject().put("code", code).put("name", svc.deviceName())) { r ->
+                    if (isFinishing || isDestroyed || !d.isShowing) {      // ekran bu arada kapandı: eşleşme yine de kaydedilsin
+                        if (r.ok) AppState.service?.addCloudContact(r.json.optString("id"), r.json.optString("name"))
+                        return@async
+                    }
                     it.isEnabled = true
                     if (!r.ok) { e.error = r.error; return@async }
                     d.dismiss()
                     val name = svc.addCloudContact(r.json.optString("id"), r.json.optString("name"))
                     Toast.makeText(this, "\"$name\" kişilerine eklendi", Toast.LENGTH_LONG).show()
                 }
-            }
-            d.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener { cancel() }
-            if (Build.VERSION.SDK_INT >= 33) {
-                d.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { cancel() }
-            }
-        }
-        d.setOnKeyListener { _, code, ev ->
-            if (code == KeyEvent.KEYCODE_BACK) { if (ev.action == KeyEvent.ACTION_UP) cancel(); true } else false
-        }
+        }) { e.text.isNotBlank() }
         d.show()
     }
 
@@ -383,7 +428,7 @@ class MainActivity : Activity(), AppState.CloudListener {
             orientation = LinearLayout.VERTICAL
             val p = (14 * dp).toInt()
             setPadding(p, p, p, (24 * dp).toInt())
-            setBackgroundColor(0xFFFAF8F5.toInt())
+            setBackgroundColor(PAGE)
         }
         headPreview = SpritePreview(this)
         col.addView(row(headPreview.also { it.layoutParams = LinearLayout.LayoutParams((52 * dp).toInt(), (52 * dp).toInt()) },
@@ -458,8 +503,8 @@ class MainActivity : Activity(), AppState.CloudListener {
         gc.addView(tv("Renk", 14f, true))
         val sw = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         swatches.clear()
-        PALETTES.forEach { (key, pal) -> sw.addView(swatch(pal.body, false) { color = key; lookChanged() }.also { swatches[key] = it }) }
-        sw.addView(swatch(0xFFFFFFFF.toInt(), true) { customColor() })
+        PALETTES.forEach { (key, pal) -> sw.addView(swatch(pal.body, false) { color = key; lookChanged() }.also { swatches[key] = it; it.contentDescription = pal.label }) }
+        sw.addView(swatch(0xFFFFFFFF.toInt(), true) { customColor() }.also { it.contentDescription = "Yeni renk" })
         gc.addView(sw)
         customBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         gc.addView(customBox)
@@ -533,7 +578,18 @@ class MainActivity : Activity(), AppState.CloudListener {
         lookChanged()
         renderMessages()
         changed()
-        return ScrollView(this).apply { addView(col); scroller = this; setBackgroundColor(0xFFFAF8F5.toInt()) }
+        return ScrollView(this).apply {
+            addView(col); scroller = this; setBackgroundColor(PAGE); clipToPadding = false
+            setOnApplyWindowInsetsListener { v, ins ->
+                val b = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                v.setPadding(b.left, b.top, b.right, b.bottom)
+                // klavye açılınca yazılan kutu altında kalmasın
+                if (ins.isVisible(WindowInsets.Type.ime())) v.post {
+                    v.findFocus()?.let { f -> f.requestRectangleOnScreen(android.graphics.Rect(0, 0, f.width, f.height)) }
+                }
+                WindowInsets.CONSUMED
+            }
+        }
     }
 
     private fun swatch(fill: Int, plus: Boolean, onClick: () -> Unit) = TextView(this).apply {
@@ -626,10 +682,33 @@ class MainActivity : Activity(), AppState.CloudListener {
             }
         }
         pv.set(hex(), hat, null)
-        AlertDialog.Builder(this).setTitle("Maskotun rengi").setView(box)
+        val hex0 = hex()
+        val d = AlertDialog.Builder(this).setTitle("Maskotun rengi").setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Seç") { _, _ -> addColor(hex()) }
             .setNegativeButton("Vazgeç", null)
-            .show()
+            .create()
+        guardDialog(d) { hex() != hex0 }
+        d.show()
+    }
+
+    /** İptal, geri tuşu ve dışarı dokunma: girilen bir şey varsa önce "Kaydetmeden çıkılsın mı?" sorar.
+     *  Tamam düğmesinin işi `ok` ile verilirse pencere kendiliğinden kapanmaz (hatalı girişte açık kalır). */
+    @SuppressLint("GestureBackNavigation")                     // KEYCODE_BACK yalnız Android 12 ve öncesinde
+    private fun guardDialog(d: AlertDialog, ok: ((View) -> Unit)? = null, changed: () -> Boolean) {
+        val cancel = {
+            if (changed()) confirm("Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç") { d.dismiss() } else d.dismiss()
+        }
+        d.setCancelable(false)
+        d.setOnShowListener {
+            if (ok != null) d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(ok)
+            d.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener { cancel() }
+            if (Build.VERSION.SDK_INT >= 33) {
+                d.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { cancel() }
+            }
+        }
+        if (Build.VERSION.SDK_INT < 33) d.setOnKeyListener { _, code, ev ->
+            if (code == KeyEvent.KEYCODE_BACK) { if (ev.action == KeyEvent.ACTION_UP) cancel(); true } else false
+        }
     }
 
     // ---------------------------------------------------- mesaj
@@ -822,40 +901,22 @@ class MainActivity : Activity(), AppState.CloudListener {
             .setView(box)
             .setPositiveButton("Tamam", null)
             .setNegativeButton("İptal", null)
-            .setCancelable(false)
             .create()
-        val cancel = {
-            val changed = ne.text.toString().trim() != name0 || (!isCloud && ae.text.toString().trim() != addr0)
-            if (changed) confirm("Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç") { d.dismiss() }
-            else d.dismiss()
-        }
-        d.setOnShowListener {
-            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val n = ne.text.toString().trim()
-                val a = ae.text.toString().trim()
-                if (n.isEmpty()) { ne.error = "Ad boş olamaz"; return@setOnClickListener }
-                if (!isCloud && parseAddr(a) == null) { ae.error = "Adres geçersiz"; return@setOnClickListener }
-                if (n != name0 && contacts.any { it.name == n }) { ne.error = "Bu adla bir kişi var"; return@setOnClickListener }
-                if (c == null) contacts.add(Contact(n, a)) else {
-                    if (left == c.name) left = n              // ad değiştiyse sağ/sol seçimini taşı
-                    if (right == c.name) right = n
-                    c.name = n
-                    if (!isCloud) c.addr = a
-                }
-                d.dismiss()
-                refreshSpinners(); renderContacts(); changed()
+        guardDialog(d, ok = {
+            val n = ne.text.toString().trim()
+            val a = ae.text.toString().trim()
+            if (n.isEmpty()) { ne.error = "Ad boş olamaz"; return@guardDialog }
+            if (!isCloud && parseAddr(a) == null) { ae.error = "Adres geçersiz"; return@guardDialog }
+            if (n != name0 && contacts.any { it.name == n }) { ne.error = "Bu adla bir kişi var"; return@guardDialog }
+            if (c == null) contacts.add(Contact(n, a)) else {
+                if (left == c.name) left = n              // ad değiştiyse sağ/sol seçimini taşı
+                if (right == c.name) right = n
+                c.name = n
+                if (!isCloud) c.addr = a
             }
-            d.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener { cancel() }
-            if (Build.VERSION.SDK_INT >= 33) {
-                d.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { cancel() }
-            }
-        }
-        d.setOnKeyListener { _, code, ev ->
-            if (code == KeyEvent.KEYCODE_BACK) {
-                if (ev.action == KeyEvent.ACTION_UP) cancel()
-                true
-            } else false
-        }
+            d.dismiss()
+            refreshSpinners(); renderContacts(); changed()
+        }) { ne.text.toString().trim() != name0 || (!isCloud && ae.text.toString().trim() != addr0) }
         d.show()
     }
 
