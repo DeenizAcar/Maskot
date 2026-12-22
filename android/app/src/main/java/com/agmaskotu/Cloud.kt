@@ -253,7 +253,7 @@ class Cloud(
                 files.add(f)
             }
         } catch (_: Exception) {
-            files.forEach { it.delete() }; dir.delete()
+            dir.deleteRecursively()
             ack(msgId, false)
             return
         }

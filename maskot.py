@@ -21,6 +21,7 @@ Protokol (TCP, her gönderim yeni bağlantı):
 import argparse
 import copy
 import ctypes
+import itertools
 import json
 import math
 import os
@@ -74,7 +75,9 @@ CLOUD_SEND_TIMEOUT = 300      # internetten giden maskot bu kadar sn içinde tes
 APP_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 DEFAULT_PORT = 5050
 
-SCALE = 4.5               # bir sprite pikseli kaç ekran pikseli (%10 küçültüldü)
+SCALE = 4.5               # bir sprite pikseli kaç ekran pikseli (boyut ayarıyla değişir: set_size)
+SIZES = {"kucuk": ("Küçük", 3.5), "normal": ("Normal", 4.5), "buyuk": ("Büyük", 6.5)}
+DEFAULT_SIZE = "normal"
 GRAVITY = 0.9
 BOUNCE = 0.45
 FLOOR_FRICTION = 0.85
@@ -91,11 +94,21 @@ PALETTES = {
     "siyah":    ("Siyah",    "#2e2e2e", "#f2f2f2", "#c0392b"),  # siyahta gözler beyaz
 }
 DEFAULT_COLOR = "orijinal"
+CUSTOM_COLORS_MAX = 12     # ayarlarda saklanan özel renk sayısı
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")   # ayarlardan seçilen serbest renk
 
 
 def valid_color(c):
     return isinstance(c, str) and (c in PALETTES or bool(HEX_COLOR_RE.match(c)))
+
+
+def clean_colors(items):
+    """Kayıtlı özel renkler: bozuklar ve tekrarlar atılır, küçük harfe çevrilir."""
+    out = []
+    for c in items if isinstance(items, list) else []:
+        if isinstance(c, str) and HEX_COLOR_RE.match(c) and c.lower() not in out:
+            out.append(c.lower())
+    return out[:CUSTOM_COLORS_MAX]
 
 
 def palette_of(color):
@@ -195,6 +208,21 @@ ROCKET_ROW = 7                                       # gövdede başladığı sa
 ROCKET_H = round((ROCKET_ROW + len(ROCKET) - len(SPRITE_BODY) - 2) * SCALE)  # gövdenin altına taşan kısım
 ROCKET_PUSH = 0.55        # roketin ivmesi (kare başına)
 WIN_H = CANOPY_H + SPRITE_H + ROCKET_H
+
+
+def set_size(name):
+    """Boyut ayarı: ölçeği ve ondan türeyen pencere ölçülerini yeniden hesaplar."""
+    global SCALE, SPRITE_W, SPRITE_H, PAD, CANOPY_H, WIN_W, ROCKET_H, WIN_H
+    SCALE = SIZES.get(name, SIZES[DEFAULT_SIZE])[1]
+    SPRITE_W = round(len(SPRITE_BODY[0]) * SCALE)
+    SPRITE_H = round((len(SPRITE_BODY) + 2) * SCALE)
+    PAD = round(len(CANOPY[0]) * SCALE - SPRITE_W) // 2
+    CANOPY_H = round((len(CANOPY) + STRING_ROWS) * SCALE)
+    WIN_W = SPRITE_W + 2 * PAD
+    ROCKET_H = round((ROCKET_ROW + len(ROCKET) - len(SPRITE_BODY) - 2) * SCALE)
+    WIN_H = CANOPY_H + SPRITE_H + ROCKET_H
+
+
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff"}
 
 IDLE_RETURN = 10          # misafir maskota bu kadar saniye kimse dokunmazsa roketle evine döner
@@ -476,8 +504,15 @@ def play_sound(name):
 def load_config(path):
     cfg = {}
     if os.path.exists(path):
-        with open(path, encoding="utf-8-sig") as f:   # -sig: Not Defteri'nin BOM'u sorun olmasın
-            cfg = json.load(f)
+        try:
+            with open(path, encoding="utf-8-sig") as f:   # -sig: Not Defteri'nin BOM'u sorun olmasın
+                cfg = json.load(f)
+            if not isinstance(cfg, dict):
+                raise ValueError("ayar dosyası bir nesne değil")
+        except ValueError as e:               # bozuk dosya: program açılsın, eskisi kenarda dursun
+            print("ayar dosyası bozuk:", e, file=sys.stderr)
+            shutil.copy2(path, f"{path}.bozuk-{int(time.time())}")
+            cfg = {}
     cfg.setdefault("port", DEFAULT_PORT)
     cfg.setdefault("contacts", [])        # [{"name": "Ali", "addr": "192.168.1.20:5050"}]
     cfg.setdefault("right", None)         # sağa atınca giden kişinin adı
@@ -489,6 +524,13 @@ def load_config(path):
     cfg.setdefault("autostart", True)     # Windows açılınca kendiliğinden başlasın
     if not valid_color(cfg.get("color")):  # hazır renk adı ya da "#rrggbb"
         cfg["color"] = DEFAULT_COLOR
+    cfg["colors"] = clean_colors(cfg.get("colors"))   # kaydedilmiş özel renkler
+    if cfg["color"] not in PALETTES:       # tek özel renk tutan eski sürümden: listeye al
+        cfg["color"] = cfg["color"].lower()
+        if cfg["color"] not in cfg["colors"]:
+            cfg["colors"] = [cfg["color"]] + cfg["colors"][:CUSTOM_COLORS_MAX - 1]
+    if cfg.get("size") not in SIZES:
+        cfg["size"] = DEFAULT_SIZE        # maskotların bu ekrandaki boyutu
     if cfg.get("hat") not in HATS:
         cfg["hat"] = DEFAULT_HAT
     if not isinstance(cfg.get("name"), str):
@@ -633,12 +675,6 @@ def fullscreen_active():
         u.GetClassNameW(hwnd, cls, 64)
         if cls.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
             return False                        # masaüstü ve görev çubuğu
-        class RECT(ctypes.Structure):
-            _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long),
-                        ("r", ctypes.c_long), ("b", ctypes.c_long)]
-        class MONITORINFO(ctypes.Structure):
-            _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT), ("rcWork", RECT),
-                        ("dwFlags", ctypes.c_ulong)]
         wr = RECT()
         u.GetWindowRect(hwnd, ctypes.byref(wr))
         mi = MONITORINFO()
@@ -755,8 +791,13 @@ def fetch_latest_release():
     req = urllib.request.Request(
         f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest",
         headers={"User-Agent": "AgMaskotu-Updater", "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=15) as r:
-        data = json.load(r)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:                 # repo gizliyken sürümler dışarıdan görünmez
+            raise OSError("Sürüm sayfası şu an gizli; güncellemeler otomatik gelmez.") from None
+        raise
     asset = next((a for a in data.get("assets", [])
                   if str(a.get("name", "")).lower() == UPDATE_ASSET), None)
     return {"version": str(data.get("tag_name", "")).lstrip("vV"),
@@ -818,10 +859,15 @@ class Network:
                 time.sleep(1)
         srv.listen()
         while True:
-            conn, addr = srv.accept()
+            try:
+                conn, addr = srv.accept()
+            except OSError:                  # bağlantı kurulurken koptu: dinlemeye devam
+                time.sleep(0.2)
+                continue
             threading.Thread(target=self._handle, args=(conn, addr[0]), daemon=True).start()
 
     def _handle(self, conn, ip):
+        tmp = None
         with conn:
             conn.settimeout(30)
             try:
@@ -863,7 +909,8 @@ class Network:
                 msg.update(_from=ip, _sender=sender, _paths=paths)
                 self.inbox.put(msg)
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                pass
+                if tmp:                       # yarıda kalan aktarımın dosyaları diskte kalmasın
+                    shutil.rmtree(tmp, ignore_errors=True)
 
     # --- gönderme
     @staticmethod
@@ -903,7 +950,7 @@ class Network:
                             self.peer_version[addr] = reply.get("app") or "≤0.2"
                         except (OSError, ValueError, AttributeError):
                             self.peer_version[addr] = "≤0.2"
-                except OSError:
+                except (OSError, UnicodeError):   # UnicodeError: geçersiz makine adı
                     self.online[side] = False
             time.sleep(2)
 
@@ -1099,6 +1146,16 @@ class Cloud:
 
 
 # ---------------------------------------------------------------- maskot
+def runs(line, wanted):
+    """Satırdaki yan yana aynı pikseller: (sütun, uzunluk, harf). Tek dikdörtgenle çizilir."""
+    col = 0
+    for ch, group in itertools.groupby(line):
+        n = len(list(group))
+        if ch in wanted:
+            yield col, n, ch
+        col += n
+
+
 class Mascot:
     def __init__(self, app, owner, is_own):
         self.app = app
@@ -1113,6 +1170,8 @@ class Mascot:
         self.say_text = None          # misafir: söyleyeceği mesaj
         self.say_from = ""
         self.say_bubble = None
+        self.drawn_look = None        # boştayken son çizilen görünüm (gereksiz çizimi atlamak için)
+        self.drawn_geo = None
         self.squash = 0.0             # + basık (yere çarpınca), − uzamış (zıplarken)
         self.dust = []                # yere inince kalkan toz: [x, y, vx, vy, ömür] (pencere içinde)
         self.glance_dir, self.glance_until = 0, 0                # boştayken etrafa bakınma
@@ -1249,6 +1308,13 @@ class Mascot:
 
     def draw(self):
         c = self.canvas
+        # Yerde boş dururken yalnızca yavaş bir nefes var: 60 yerine 20 kare/sn yeter
+        calm = (self.on_ground() and not self.walk_dir and not self.dust and abs(self.squash) < 0.01
+                and not (self.dragging or self.scripted or self.rocket or self.chute or self.busy or self.mouth_open))
+        look = (self.color, self.hat, len(self.files), len(self.held), time.time() < self.blink_until, self.look_dir())
+        if calm and look == self.drawn_look and self.frame % 3:
+            return
+        self.drawn_look = look if calm else None
         c.delete("all")
         grounded = self.on_ground() and not self.dragging and not self.scripted
         sq = self.squash
@@ -1260,10 +1326,10 @@ class Mascot:
         walking = self.walk_dir and grounded
         bob = SCALE * 0.4 if walking and (self.frame // 8) % 2 else 0   # yürürken gövde iner kalkar
 
-        def px(row, col, color):
+        def px(row, col, color, n=1):                   # n: yan yana aynı renkli piksel sayısı
             x0 = cx + (col - 6) * cw
             y0 = bottom - (rows_total - row) * chh - (bob if row < len(SPRITE_BODY) else 0)
-            c.create_rectangle(x0, y0, x0 + cw + 0.4, y0 + chh + 0.4, fill=color, width=0)
+            c.create_rectangle(x0, y0, x0 + n * cw + 0.4, y0 + chh + 0.4, fill=color, width=0)
 
         _, body, eye, mouth = palette_of(self.color)
         blinking = time.time() < self.blink_until
@@ -1273,19 +1339,17 @@ class Mascot:
         look = self.look_dir()
         eyes = []
         for row, line in enumerate(SPRITE_BODY + legs):
+            for col, n, _ in runs(line.replace("E", "X"), "X"):
+                px(row, col, body, n)
             for col, ch in enumerate(line):
-                if ch == ".":
-                    continue
-                px(row, col, body)
                 if ch == "E" and not blinking and not (self.chute and row == 2):
                     eyes.append((row, col + look))
         for row, col in eyes:
             px(row, col, eye)
         _, hat_row, hat_lines, hat_colors = HATS.get(self.hat, HATS[DEFAULT_HAT])
         for r, line in enumerate(hat_lines):
-            for col, ch in enumerate(line):
-                if ch in hat_colors:
-                    px(hat_row + r, col, hat_colors[ch])
+            for col, n, ch in runs(line, hat_colors):
+                px(hat_row + r, col, hat_colors[ch], n)
         for d in self.dust:                              # yere inişte kalkan toz
             s = 2 + d[4] / 5
             c.create_rectangle(d[0] - s / 2, d[1] - s / 2, d[0] + s / 2, d[1] + s / 2, fill=DUST_COLOR, width=0)
@@ -1552,7 +1616,10 @@ class Mascot:
             d[3] += 0.04
             d[4] -= 1
         self.dust = [d for d in self.dust if d[4] > 0]
-        self.win.geometry(f"{WIN_W}x{WIN_H}+{int(self.x) - PAD}+{int(self.y) - CANOPY_H}")
+        geo = f"{WIN_W}x{WIN_H}+{int(self.x) - PAD}+{int(self.y) - CANOPY_H}"
+        if geo != self.drawn_geo:                      # duruyorsa pencereyi boşuna taşıma
+            self.win.geometry(geo)
+            self.drawn_geo = geo
         airborne = not (self.on_ground() or self.busy or self.rocket or self.scripted or self.perched)
         self.place_hit(airborne or (self.dragging and self.hit_shown))   # sürüklerken bırakılana kadar kalır
         self.draw()
@@ -1749,7 +1816,7 @@ def paint_sprite(c, s, left, bottom, color, hat):
 class Settings:
     NOBODY = "(kimse)"
     TABS = ("Kişiler", "Mesaj", "Görünüm", "Genel")
-    STATE_KEYS = ("right", "left", "color", "hat", "name", "bubble", "claude_jump", "open_links", "sounds",
+    STATE_KEYS = ("right", "left", "color", "colors", "size", "hat", "name", "bubble", "claude_jump", "open_links", "sounds",
                   "autostart")
 
     def __init__(self, app, mascot, tab=None, to=None):
@@ -1757,6 +1824,7 @@ class Settings:
         self.mascot = mascot
         cfg = app.cfg
         self.contacts = copy.deepcopy(cfg["contacts"])
+        self.colors = list(cfg["colors"])         # kaydedilmiş özel renkler (çalışma kopyası)
         self.saved = self.snapshot_of(self.state_of(cfg, self.contacts))
 
         w = self.win = tk.Toplevel(app.root)
@@ -1780,7 +1848,7 @@ class Settings:
         nav = tk.Frame(mid, bg=UI_SIDE, width=128)
         nav.pack(side="left", fill="y")
         nav.pack_propagate(False)
-        self.content = tk.Frame(mid, bg=UI_BG, width=500, height=470)
+        self.content = tk.Frame(mid, bg=UI_BG, width=500, height=515)
         self.content.pack(side="left", fill="both")
         self.content.pack_propagate(False)
         self.pages, self.nav_items, self.current_tab = {}, {}, None
@@ -1966,9 +2034,13 @@ class Settings:
         self.swatches = {}
         for key, (label, body, _, _) in PALETTES.items():
             self.swatches[key] = self.swatch(sw, body, label, lambda k=key: self.pick_color(k))
-        self.custom_swatch = self.swatch(sw, "#ffffff", "Özel renk", self.custom_color, plus=True)
+        self.swatch(sw, "#ffffff", "Yeni özel renk", self.custom_color, plus=True)
+        self.custom_row = tk.Frame(right, bg=UI_BG)     # kaydedilmiş özel renkler
+        self.custom_row.pack(fill="x")
+        self.custom_swatches = {}
         self.color_name = tk.Label(right, text="", font=UI_SMALL, bg=UI_BG, fg=UI_MUTED, anchor="w")
         self.color_name.pack(fill="x", pady=(4, 0))
+        self.render_colors()
 
         tk.Label(right, text="Adı", font=UI_H2, bg=UI_BG, fg=UI_TEXT, anchor="w").pack(fill="x", pady=(14, 0))
         self.name_var = tk.StringVar(value=self.app.cfg["name"])
@@ -1979,21 +2051,38 @@ class Settings:
         tk.Label(right, text=f"Mesaj baloncuklarında arkadaşının ekranında görünür (en çok {NAME_MAX} harf).",
                  font=UI_SMALL, bg=UI_BG, fg=UI_MUTED, anchor="w", justify="left", wraplength=280).pack(fill="x")
 
-        self.section(p, "Aksesuar", "Arkadaşının ekranına gidince de takılı olur.", top=16)
+        row = tk.Frame(p, bg=UI_BG)
+        row.pack(fill="x", pady=(12, 0))
+        tk.Label(row, text="Boyut", font=UI_H2, bg=UI_BG, fg=UI_TEXT).pack(side="left", padx=(0, 12))
+        self.size_var = tk.StringVar(value=self.app.cfg["size"])
+        self.size_items = {}
+        for key, (label, _) in SIZES.items():
+            b = tk.Label(row, text=label, font=UI_FONT, bg=UI_CARD, fg=UI_TEXT, width=9, pady=4, cursor="hand2",
+                         highlightthickness=1, highlightbackground=UI_LINE)
+            b.pack(side="left", padx=(0, 6))
+            b.bind("<Button-1>", lambda e, k=key: (self.size_var.set(k), self.on_look_change()))
+            self.size_items[key] = b
+        tk.Label(row, text="(bu ekrandaki maskotlar)", font=UI_SMALL, bg=UI_BG, fg=UI_MUTED).pack(side="left")
+
+        self.section(p, "Aksesuar", "Arkadaşının ekranına gidince de takılı olur.", top=10)
         self.hat_var = tk.StringVar(value=self.app.cfg["hat"])
         grid = tk.Frame(p, bg=UI_BG)
         grid.pack(fill="x", pady=(8, 0))
+        grid.columnconfigure((0, 1, 2, 3), weight=1, uniform="hat")
         self.hat_items = {}
         for i, (key, (label, *_)) in enumerate(HATS.items()):
-            b = tk.Label(grid, text=label, font=UI_FONT, bg=UI_CARD, fg=UI_TEXT, padx=10, pady=6, width=14,
+            b = tk.Label(grid, text=label, font=UI_FONT, bg=UI_CARD, fg=UI_TEXT, padx=2, pady=6,
                          cursor="hand2", highlightthickness=1, highlightbackground=UI_LINE)
-            b.grid(row=i // 3, column=i % 3, padx=(0, 8), pady=(0, 8), sticky="w")
+            b.grid(row=i // 4, column=i % 4, padx=(0, 6), pady=(0, 8), sticky="ew")
             b.bind("<Button-1>", lambda e, k=key: (self.hat_var.set(k), self.on_look_change()))
             self.hat_items[key] = b
 
-    def swatch(self, parent, fill, tip, command, plus=False):
+    def swatch(self, parent, fill, tip, command, plus=False, grid=None):
         c = tk.Canvas(parent, width=34, height=34, bg=UI_BG, highlightthickness=0, cursor="hand2")
-        c.pack(side="left", padx=(0, 6))
+        if grid:
+            c.grid(row=grid[0], column=grid[1], padx=(0, 6), pady=(6, 0))
+        else:
+            c.pack(side="left", padx=(0, 6))
         c.create_oval(3, 3, 31, 31, fill=fill, outline=UI_LINE, width=1, tags="dot")
         c.create_oval(1, 1, 33, 33, outline="", width=3, tags="ring")
         if plus:
@@ -2044,12 +2133,38 @@ class Settings:
         self.on_look_change()
 
     def custom_color(self):
+        """"+": yeni özel renk seçtirir ve listeye ekler (öncekiler durur)."""
         from tkinter import colorchooser
+        if len(self.colors) >= CUSTOM_COLORS_MAX:
+            messagebox.showinfo("Özel renk", f"En çok {CUSTOM_COLORS_MAX} özel renk saklanır.\n"
+                                "Yer açmak için kullanmadığın bir renge sağ tıklayıp sil.", parent=self.win)
+            return
         cur = palette_of(self.color_var.get())[1]
         rgb, hexcode = colorchooser.askcolor(color=cur, parent=self.win, title="Maskotun rengi")
         if hexcode:
-            self.color_var.set(hexcode.lower())
-            self.on_look_change()
+            self.add_color(hexcode.lower())
+
+    def add_color(self, color):
+        if color not in self.colors:
+            self.colors.append(color)
+            self.render_colors()
+        self.pick_color(color)
+
+    def delete_color(self, color):
+        if not ask(self.win, "Rengi sil", f"Özel renk {color} silinsin mi?", "Sil", "Vazgeç"):
+            return
+        self.colors.remove(color)
+        self.render_colors()
+        self.pick_color(DEFAULT_COLOR if self.color_var.get() == color else self.color_var.get())
+
+    def render_colors(self):
+        for c in self.custom_swatches.values():
+            c.destroy()
+        self.custom_swatches = {}
+        for i, color in enumerate(self.colors):
+            c = self.swatch(self.custom_row, color, color, lambda k=color: self.pick_color(k), grid=(i // 6, i % 6))
+            c.bind("<Button-3>", lambda e, k=color: self.delete_color(k))
+            self.custom_swatches[color] = c
 
     def on_name_change(self):
         v = self.name_var.get()
@@ -2062,15 +2177,15 @@ class Settings:
         """Seçilen renk ve aksesuar maskotta hemen görünür; İptal edilirse eski hâline döner."""
         color, hat = self.color_var.get(), self.hat_var.get()
         self.app.own.color, self.app.own.hat = color, hat
-        for key, c in self.swatches.items():
+        for key, c in [*self.swatches.items(), *self.custom_swatches.items()]:
             c.itemconfig("ring", outline=UI_ACCENT if key == color else "")
         custom = color not in PALETTES
-        self.custom_swatch.itemconfig("dot", fill=color if custom else "#ffffff")
-        self.custom_swatch.itemconfig("plus", state="hidden" if custom else "normal")
-        self.custom_swatch.itemconfig("ring", outline=UI_ACCENT if custom else "")
-        self.color_name.config(text=f"Özel renk {color}" if custom else palette_of(color)[0])
-        for key, b in self.hat_items.items():
-            on = key == hat
+        self.color_name.config(text=(f"Özel renk {color}" if custom else palette_of(color)[0])
+                               + ("  ·  silmek için renge sağ tıkla" if self.colors else ""))
+        size = self.size_var.get()
+        self.app.apply_size(size)
+        for b, on in [(b, k == hat) for k, b in self.hat_items.items()] + \
+                     [(b, k == size) for k, b in self.size_items.items()]:
             b.config(bg="#fbe9e2" if on else UI_CARD, highlightbackground=UI_ACCENT if on else UI_LINE,
                      font=UI_BOLD if on else UI_FONT)
         self.update_preview()
@@ -2173,7 +2288,8 @@ class Settings:
             v = self.side_vars[side][0].get()
             return None if v == self.NOBODY else v
         return {"contacts": self.contacts, "right": val("right"), "left": val("left"),
-                "color": self.color_var.get(), "hat": self.hat_var.get(),
+                "color": self.color_var.get(), "colors": list(self.colors), "size": self.size_var.get(),
+                "hat": self.hat_var.get(),
                 "name": self.name_var.get().strip()[:NAME_MAX], "bubble": self.bubble_var.get(),
                 "claude_jump": self.claude_var.get(), "open_links": self.links_var.get(),
                 "sounds": self.sounds_var.get(), "autostart": self.autostart_var.get()}
@@ -2468,6 +2584,7 @@ class Settings:
     def close(self):
         own = self.app.own                         # kaydedilmediyse önizlemeyi geri al
         own.color, own.hat = self.app.cfg["color"], self.app.cfg["hat"]
+        self.app.apply_size(self.app.cfg["size"])
         self.win.destroy()
         self.app.settings = None
 
@@ -2479,6 +2596,7 @@ class App:
         self.root = root
         self.cfg_path = cfg_path
         self.cfg = load_config(cfg_path)
+        set_size(self.cfg["size"])
         self.port = self.cfg["port"]
         self.downloads = downloads or downloads_dir()
         self.auto_open = auto_open    # gelen dosyayı teslimattan sonra aç (testlerde kapalı)
@@ -2498,6 +2616,7 @@ class App:
         self.folder_saved = []
 
         self.portals = {}
+        self.portal_colors = {}
         for side in ("left", "right"):
             # en dış monitörün kenarı boyunca ince, yarı saydam şerit (pencere kaydırma
             # çubuklarını fazla kapatmasın diye ince)
@@ -2532,6 +2651,18 @@ class App:
         self.start_claude_watch()
         self.check_fullscreen()
         self.tick()
+
+    def apply_size(self, name):
+        """Boyutu hemen uygular: bu ekrandaki bütün maskotlar ayakları yerinde kalarak büyür/küçülür."""
+        old_w, old_h = SPRITE_W, SPRITE_H
+        set_size(name)
+        if (SPRITE_W, SPRITE_H) == (old_w, old_h):
+            return
+        for m in self.mascots:
+            m.canvas.configure(width=WIN_W, height=WIN_H)
+            m.x += (old_w - SPRITE_W) / 2
+            m.y += old_h - SPRITE_H
+            m.drawn_look = m.drawn_geo = None
 
     # ---------------------------------------------------- monitörler
     def set_monitors(self, mons):
@@ -2643,7 +2774,7 @@ class App:
         parent = self.settings.win if self.settings else self.root
         if "error" in msg:
             if manual:
-                messagebox.showerror("Güncelleme", f"GitHub'a ulaşılamadı:\n{msg['error']}", parent=parent)
+                messagebox.showerror("Güncelleme", f"Denetlenemedi:\n{msg['error']}", parent=parent)
             return
         info = msg["info"]
         if version_tuple(info["version"]) <= version_tuple(APP_VERSION):
@@ -2891,7 +3022,9 @@ class App:
                 color = "#333"
             else:
                 color = "#3ddc84" if self.side_online(side) else "#666"
-            c.configure(bg=color)
+            if self.portal_colors.get(side) != color:
+                self.portal_colors[side] = color
+                c.configure(bg=color)
         for m in list(self.mascots):
             m.update()
             if m.say_bubble:
@@ -3454,6 +3587,9 @@ class App:
                     dest = unique_path(self.downloads, os.path.basename(p))
                     shutil.move(p, dest)
                 saved.append(dest)
+                folder = os.path.dirname(p)
+                if os.path.basename(folder).startswith("maskot_") and not os.listdir(folder):
+                    os.rmdir(folder)                 # boşalan geçici klasör
             except (OSError, zipfile.BadZipFile) as e:
                 messagebox.showerror("Kaydedilemedi", f"{os.path.basename(p)}: {e}", parent=self.root)
         return saved
@@ -3716,7 +3852,7 @@ class Bubble:
         self.entry.focus_set()
 
     def place(self):
-        m, a = self.m, self.app
+        m = self.m
         x = m.x + SPRITE_W - 14
         y = m.y - BUBBLE_H + 8
         l, t, r, _ = m.area()

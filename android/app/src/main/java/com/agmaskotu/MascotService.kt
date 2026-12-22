@@ -83,9 +83,11 @@ class MascotService : Service() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         cfg = AppState.config(this)
         density = resources.displayMetrics.density
-        S = max(5, (3.06f * density).roundToInt())       // %10 küçültüldü (eskiden 3.4)
-        k = S / 5f
+        k = max(5, (3.06f * density).roundToInt()) / 5f   // fizik hızı: boyut ayarından bağımsız
+        S = pixelFor(cfg.size)
         computeBounds()
+        // önceki çalışmadan yarım kalmış gelen dosyalar (servis yeni açılıyor, kullanan yok)
+        cacheDir.listFiles { f -> f.isDirectory && f.name.startsWith("in_") }?.forEach { it.deleteRecursively() }
         net = Net(cfg.port, cacheDir, main, ::acceptFrom, ::receive, { toast(it) })
         net.start()
         cloud = Cloud(cfg, deviceName(), { "${localIp()}:${cfg.port}" }, cacheDir, main, ::onCloudEvent, ::onCloudMascot)
@@ -288,6 +290,7 @@ class MascotService : Service() {
         for (side in listOf("left", "right")) net.setPeer(side, cfg.peerFor(side))
         own.color = cfg.color
         own.hat = cfg.hat
+        applySize(cfg.size)
         own.mname = cfg.name
     }
 
@@ -386,6 +389,17 @@ class MascotService : Service() {
         msg.put("_home", c.cloud)
         receive(msg, "", c.name, files)
         cloud.ack(msgId, true)
+    }
+
+    private fun pixelFor(size: String) = max(3, (5 * k * (SIZES[size]?.second ?: 1f)).roundToInt())
+
+    /** Boyutu hemen uygular: maskotlar ayakları yerinde kalarak büyür/küçülür. */
+    fun applySize(size: String) {
+        val s = pixelFor(size)
+        if (s == S) return
+        val (w, h) = spriteW to spriteH
+        S = s
+        for (m in mascots) { m.x += (w - spriteW) / 2f; m.y += h - spriteH }
     }
 
     fun previewLook(c: String, hat: String) { if (::own.isInitialized) { own.color = c; own.hat = hat } }

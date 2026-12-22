@@ -1,4 +1,4 @@
-# İmza anahtarı ve şifreleri: repo herkese açık, ASLA gönderme (yerelde ve yedekte tut)
+# İmza anahtarı ve şifreleri: repo gizli olsa da ASLA gönderme (yerelde ve yedekte tut)
 *.jks
 *.keystore
 keystore.properties

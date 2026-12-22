@@ -69,12 +69,17 @@ class Net(
         }
         server = s
         while (running) {
-            val c = try { s.accept() } catch (_: IOException) { break }
+            val c = try { s.accept() } catch (_: IOException) {
+                if (!running || s.isClosed) break
+                Thread.sleep(200)                    // bağlantı kurulurken koptu: dinlemeye devam
+                continue
+            }
             thread(isDaemon = true) { handle(c) }
         }
     }
 
     private fun handle(sock: Socket) {
+        var tmp: File? = null
         try {
             sock.use { s ->
                 s.soTimeout = 30000
@@ -98,6 +103,7 @@ class Net(
                 if (arr != null && arr.length() > 0) {
                     val dir = File(cacheDir, "in_" + UUID.randomUUID().toString().take(8))
                     dir.mkdirs()
+                    tmp = dir
                     val buf = ByteArray(65536)
                     for (i in 0 until arr.length()) {
                         val info = arr.optJSONObject(i) ?: JSONObject()
@@ -116,9 +122,11 @@ class Net(
                     }
                 }
                 s.getOutputStream().apply { write("ok\n".toByteArray()); flush() }
+                tmp = null
                 main.post { onMascot(msg, ip, sender, files) }
             }
         } catch (_: Exception) {
+            tmp?.deleteRecursively()                 // yarıda kalan aktarım önbellekte kalmasın
         }
     }
 

@@ -63,6 +63,9 @@ Türkçe harfler sadeleştirilir, boşluklar `-` olur. Gerekenler: Chrome'da Git
 Claude masaüstü uygulaması ve `py -m pip install uiautomation`. Bunlardan biri yoksa baloncuk kendiliğinden çıkmaz.
 
 ## Otomatik güncelleme
+> **Şu an kapalı:** repo gizli (private) olduğu için sürüm sayfası dışarıdan görünmez, program yeni sürüm bulamaz.
+> Yeni dosyayı elle değiştirmek gerekir. Repo yeniden herkese açılırsa aşağıdaki düzen kendiliğinden çalışır.
+
 Program açılışta ve 6 saatte bir GitHub'daki [son sürüme](https://github.com/DeenizAcar/Maskot/releases/latest)
 bakar. Daha yeni bir sürüm varsa notlarını gösterip sorar; "Güncelle" denirse:
 - **PC**: `Maskot.exe` indirilir, eskisi `Maskot.exe.old` yapılıp yenisi yerine konur, program yeniden başlar.
@@ -92,7 +95,9 @@ Mesajdaki bağlantılar (baloncukta ve **Son mesajlar**'da) mavi ve tıklanabili
 `https://` yazmasan da olur: `youtube.com/watch?v=...` gibi adresler de bağlantı sayılır (maskota sürüklenen ya da paylaşılan yazıda da).
 
 ## Görünüm: renk, aksesuar, ad, ses
-- **Renk**: hazır renkler ya da **+** ile istediğin renk (gözler koyu renklerde açık olur).
+- **Renk**: hazır renkler ya da **+** ile istediğin renk (gözler koyu renklerde açık olur). Eklediğin özel renkler
+  saklanır (en çok 12), birine tıklayınca ona geçer. Silmek için PC'de sağ tıkla, telefonda basılı tut; onay sorar.
+- **Boyut**: Küçük / Normal / Büyük. Sadece kendi ekranındaki maskotları (misafirler dahil) etkiler.
 - **Aksesuar**: silindir şapka, kep, taç, parti şapkası, fiyonk, güneş gözlüğü.
 - **Ad**: maskotunun adı (en çok 20 harf), mesaj baloncuğunda görünür.
 - Renk, aksesuar ve ad arkadaşının ekranında da görünür (eski sürümler görmezden gelir).
@@ -107,7 +112,7 @@ PC'de sekmeli pencere (**Kişiler, Mesaj, Görünüm, Genel**), telefonda kartla
 - **Kod oluştur / Kod gir**: internetten eşleşme
 - Kişiler: ekle / düzenle / sil; **Sola atınca** ve **Sağa atınca**: kime gideceği
 - Mesaj gönderme ve son mesajlar
-- Renk, aksesuar, ad (önizlemeyle; İptal edersen eski haline döner)
+- Renk, boyut, aksesuar, ad (önizlemeyle; İptal edersen eski haline döner)
 - **Windows açılınca başlat** / **Telefon açılınca başlat**, **Sesler**, **Gelen bağlantıları tarayıcıda hemen aç** (hepsi varsayılan açık)
 - PC: **"Claude" yazısına zıplasın** (açık), **"Yeni proje" baloncuğu kendiliğinden çıksın** (kapalı)
 - Maskotun ağzındaki dosyaları geri verme (dosyalar yerinde kalır, sadece gönderilmez)

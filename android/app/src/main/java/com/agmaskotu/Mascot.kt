@@ -78,6 +78,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     var sayText: String? = null                       // misafir: söyleyeceği mesaj
     var sayFrom = ""
     var sayBubble: SayBubble? = null
+    private var drawnLook: List<Any>? = null          // boştayken son çizilen görünüm
     private var squash = 0f                           // + basık (yere çarpınca), − uzamış (zıplarken)
     private val dust = mutableListOf<FloatArray>()    // [x, y (gövde altına göre), vx, vy, ömür]
     private var glanceDir = 0; private var glanceUntil = 0L
@@ -137,14 +138,21 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         // Havada uçarken parmakla yakalamak zor: pencere her yandan görünmez bir payla büyür
         // (pencerenin saydam kısmı da dokunuşu alır). Yerdeyken alttaki uygulamalara engel olmasın diye yok.
         val air = if (!dragging && !busy && rocket == 0 && !onGround()) (s.spriteW * 0.6f).toInt() else 0
+        val old = intArrayOf(lp.x, lp.y, lp.width, lp.height)
         lp.x = x.toInt() - s.pad - air
         lp.y = (if (top) y - s.canopyH else y).toInt() - air
         lp.width = s.winW + 2 * air
         lp.height = (if (top) s.winH else s.spriteH) + (if (rocket != 0) ROCKET_EXTRA_ROWS * s.S else 0) + 2 * air
         view.topOff = if (top) s.canopyH else 0
         view.airPad = air
-        try { s.wm.updateViewLayout(view, lp) } catch (_: Exception) {}
-        view.invalidate()
+        // pil: pencere yerindeyse sistemi yorma; yerde boş dururken 60 yerine 20 kare/sn çiz
+        val moved = !old.contentEquals(intArrayOf(lp.x, lp.y, lp.width, lp.height))
+        if (moved) try { s.wm.updateViewLayout(view, lp) } catch (_: Exception) {}
+        val calm = !moved && onGround() && walkDir == 0 && !busy && !dragging && !mouthOpen && dust.isEmpty() &&
+            abs(squash) < 0.01f
+        val look = listOf(color, hat, files.size, held.size, now() < blinkUntil, lookDir())
+        if (!calm || look != drawnLook || frame % 3 == 0) view.invalidate()
+        drawnLook = if (calm) look else null
     }
 
     fun mouthPos() = (x + s.spriteW / 2f) to (y + 4.5f * s.S)

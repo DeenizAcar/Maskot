@@ -53,6 +53,8 @@ class MainActivity : Activity(), AppState.CloudListener {
     private var savedOpenLinks = true
     private var hat = DEFAULT_HAT
     private var mname = ""
+    private var size = DEFAULT_SIZE
+    private val sizeBtns = LinkedHashMap<String, Button>()
     private var sounds = true
     private var autostart = true
     private var saved = ""                       // kaydedilmiş hâlin özeti
@@ -61,7 +63,9 @@ class MainActivity : Activity(), AppState.CloudListener {
     private lateinit var headPreview: SpritePreview
     private lateinit var preview: SpritePreview
     private val swatches = LinkedHashMap<String, TextView>()
-    private lateinit var customSwatch: TextView
+    private var colors = listOf<String>()        // kaydedilmiş özel renkler (çalışma kopyası)
+    private val customSwatches = LinkedHashMap<String, TextView>()
+    private lateinit var customBox: LinearLayout
     private val hatBtns = LinkedHashMap<String, Button>()
     private lateinit var nameEdit: EditText
     private lateinit var msgCard: LinearLayout
@@ -121,7 +125,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         Updater.check(this) { info, err ->
             if (isFinishing || isDestroyed) return@check
             when {
-                err != null -> if (manual) Toast.makeText(this, "GitHub'a ulaşılamadı: $err", Toast.LENGTH_LONG).show()
+                err != null -> if (manual) Toast.makeText(this, "Denetlenemedi: $err", Toast.LENGTH_LONG).show()
                 info == null -> if (manual) Toast.makeText(this, "En güncel sürümü kullanıyorsun (${Ver.APP})", Toast.LENGTH_SHORT).show()
                 !manual && info.version in Updater.declined -> {}
                 else -> askUpdate(info)
@@ -295,9 +299,11 @@ class MainActivity : Activity(), AppState.CloudListener {
         right = cfg.right
         left = cfg.left
         color = cfg.color
+        colors = cfg.colors
         openLinks = cfg.openLinks
         hat = cfg.hat
         mname = cfg.name
+        size = cfg.size
         sounds = cfg.sounds
         autostart = cfg.autostart
         markSaved()
@@ -309,7 +315,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         saved = extras()
     }
 
-    private fun extras() = JSONArray().put(hat).put(mname).put(sounds).put(autostart).toString()
+    private fun extras() = JSONArray().put(hat).put(mname).put(sounds).put(autostart).put(JSONArray(colors)).put(size).toString()
 
     private fun snapshotOf(cs: List<Contact>, r: String?, l: String?, col: String, links: Boolean): String = JSONArray()
         .put(JSONArray().apply { cs.forEach { put(it.name + "\u0000" + it.addr + "\u0000" + (it.cloud ?: "")) } })
@@ -453,9 +459,20 @@ class MainActivity : Activity(), AppState.CloudListener {
         val sw = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         swatches.clear()
         PALETTES.forEach { (key, pal) -> sw.addView(swatch(pal.body, false) { color = key; lookChanged() }.also { swatches[key] = it }) }
-        customSwatch = swatch(0xFFFFFFFF.toInt(), true) { customColor() }
-        sw.addView(customSwatch)
+        sw.addView(swatch(0xFFFFFFFF.toInt(), true) { customColor() })
         gc.addView(sw)
+        customBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        gc.addView(customBox)
+        renderColors()
+        gc.addView(tv("Boyut (bu telefondaki maskotlar)", 14f, true))
+        sizeBtns.clear()
+        gc.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            SIZES.forEach { (key, v) ->
+                addView(btn(v.first) { size = key; lookChanged() }.also { sizeBtns[key] = it },
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            }
+        })
         gc.addView(tv("Aksesuar", 14f, true))
         hatBtns.clear()
         HATS.entries.chunked(3).forEach { chunk ->
@@ -533,27 +550,58 @@ class MainActivity : Activity(), AppState.CloudListener {
     /** Renk/aksesuar/ad değişti: maskotta ve önizlemede hemen görünür (İptal edilirse geri döner). */
     private fun lookChanged() {
         AppState.service?.previewLook(color, hat)
-        for ((key, v) in swatches) {
+        for ((key, v) in swatches + customSwatches) {
             (v.background as GradientDrawable).setStroke(((if (key == color) 3 else 1) * dp).toInt(),
                 if (key == color) 0xFF2B2B2B.toInt() else 0xFFE3DCD3.toInt())   // seçili: koyu halka
         }
-        val custom = color !in PALETTES
-        (customSwatch.background as GradientDrawable).apply {
-            setColor(if (custom) paletteOf(this@MainActivity.color).body else 0xFFFFFFFF.toInt())
-            setStroke(((if (custom) 3 else 1) * dp).toInt(), if (custom) 0xFF2B2B2B.toInt() else 0xFFE3DCD3.toInt())
-        }
-        customSwatch.text = if (custom) "" else "+"
-        for ((key, b) in hatBtns) {
-            b.setTypeface(null, if (key == hat) Typeface.BOLD else Typeface.NORMAL)
-            b.setTextColor(if (key == hat) 0xFFB85C3E.toInt() else 0xFF2B2B2B.toInt())
+        AppState.service?.applySize(size)
+        for ((b, on) in hatBtns.map { it.value to (it.key == hat) } + sizeBtns.map { it.value to (it.key == size) }) {
+            b.setTypeface(null, if (on) Typeface.BOLD else Typeface.NORMAL)
+            b.setTextColor(if (on) 0xFFB85C3E.toInt() else 0xFF2B2B2B.toInt())
         }
         preview.set(color, hat, mname.ifEmpty { "(adsız)" })
         headPreview.set(color, hat, null)
         changed()
     }
 
+    /** Kaydedilmiş özel renkler: dokununca seçilir, basılı tutunca (onayla) silinir. */
+    private fun renderColors() {
+        customBox.removeAllViews()
+        customSwatches.clear()
+        colors.chunked(6).forEach { chunk ->
+            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            chunk.forEach { c ->
+                r.addView(swatch(paletteOf(c).body, false) { color = c; lookChanged() }.also {
+                    it.contentDescription = "Özel renk $c"
+                    it.setOnLongClickListener { deleteColor(c); true }
+                    customSwatches[c] = it
+                })
+            }
+            customBox.addView(r)
+        }
+        if (colors.isNotEmpty()) customBox.addView(tv("Silmek için özel renge basılı tut.", 12f).apply {
+            setTextColor(0xFF8A8178.toInt()) })
+    }
+
+    private fun addColor(c: String) {
+        if (c !in colors) { colors = colors + c; renderColors() }
+        color = c
+        lookChanged()
+    }
+
+    private fun deleteColor(c: String) = confirm("Özel renk $c silinsin mi?", "Sil", "Vazgeç") {
+        colors = colors - c
+        if (color == c) color = DEFAULT_COLOR
+        renderColors()
+        lookChanged()
+    }
+
     /** Serbest renk: üç kaydırıcıyla (kırmızı, yeşil, mavi). */
     private fun customColor() {
+        if (colors.size >= CUSTOM_COLORS_MAX) {
+            Toast.makeText(this, "En çok $CUSTOM_COLORS_MAX özel renk saklanır; birine basılı tutup sil.", Toast.LENGTH_LONG).show()
+            return
+        }
         val start = paletteOf(color).body
         val vals = intArrayOf((start shr 16) and 255, (start shr 8) and 255, start and 255)
         val pv = SpritePreview(this)
@@ -579,7 +627,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         }
         pv.set(hex(), hat, null)
         AlertDialog.Builder(this).setTitle("Maskotun rengi").setView(box)
-            .setPositiveButton("Seç") { _, _ -> color = hex(); lookChanged() }
+            .setPositiveButton("Seç") { _, _ -> addColor(hex()) }
             .setNegativeButton("Vazgeç", null)
             .show()
     }
@@ -858,9 +906,11 @@ class MainActivity : Activity(), AppState.CloudListener {
         cfg.right = right
         cfg.left = left
         cfg.color = color
+        cfg.colors = colors
         cfg.openLinks = openLinks
         cfg.hat = hat
         cfg.name = mname
+        cfg.size = size
         cfg.sounds = sounds
         cfg.autostart = autostart
         cfg.save()
@@ -877,6 +927,7 @@ class MainActivity : Activity(), AppState.CloudListener {
     }
 
     private fun discard() {
+        AppState.service?.applySize(cfg.size)
         AppState.service?.previewLook(cfg.color, cfg.hat)   // renk/aksesuar önizlemesini geri al
         loadWorking()
         setContentView(buildUi())                     // ekran da kaydedilmiş hâline dönsün

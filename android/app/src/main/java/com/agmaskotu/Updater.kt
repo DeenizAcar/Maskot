@@ -59,6 +59,8 @@ object Updater {
             try {
                 val c = open("https://api.github.com/repos/$REPO/releases/latest")
                 c.setRequestProperty("Accept", "application/vnd.github+json")
+                if (c.responseCode == 404)            // repo gizliyken sürümler dışarıdan görünmez
+                    throw java.io.IOException("sürüm sayfası şu an gizli, güncellemeler otomatik gelmez")
                 val o = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
                 val ver = o.optString("tag_name").trimStart('v', 'V')
                 val assets = o.optJSONArray("assets")

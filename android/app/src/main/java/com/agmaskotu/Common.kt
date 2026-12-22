@@ -53,11 +53,13 @@ class Config(private val file: File) {
     var port = Ver.DEFAULT_PORT
     var id = ""
     var color = DEFAULT_COLOR
+    var colors: List<String> = emptyList()  // kaydedilmiş özel renkler ("#rrggbb")
     var right: String? = null
     var left: String? = null
     var contacts: List<Contact> = emptyList()
     var openLinks = true                    // gelen bağlantılar tarayıcıda hemen açılsın
     var hat = DEFAULT_HAT                   // aksesuar
+    var size = DEFAULT_SIZE                 // maskotların bu ekrandaki boyutu
     var name = ""                           // maskotun adı
     var sounds = true                       // küçük sesler
     var autostart = true                    // telefon açılınca kendiliğinden başlasın
@@ -70,6 +72,8 @@ class Config(private val file: File) {
         raw = try {
             JSONObject(file.readText().removePrefix("﻿"))
         } catch (e: Exception) {
+            // bozuk dosya: varsayılanla açıl ama eskisi kenarda dursun
+            if (file.exists()) try { file.copyTo(File(file.path + ".bozuk"), overwrite = true) } catch (_: Exception) {}
             JSONObject()
         }
         port = raw.optInt("port", Ver.DEFAULT_PORT)
@@ -77,7 +81,13 @@ class Config(private val file: File) {
         token = raw.optString("token", "")
         openLinks = raw.optBoolean("open_links", true)
         color = raw.optString("color", DEFAULT_COLOR).let { if (validColor(it)) it else DEFAULT_COLOR }
+        colors = cleanColors(raw.optJSONArray("colors")?.let { a -> List(a.length()) { a.optString(it) } } ?: emptyList())
+        if (color !in PALETTES) {               // tek özel renk tutan eski sürümden: listeye al
+            color = color.lowercase()
+            if (color !in colors) colors = (listOf(color) + colors).take(CUSTOM_COLORS_MAX)
+        }
         hat = raw.optString("hat", DEFAULT_HAT).let { if (it in HATS) it else DEFAULT_HAT }
+        size = raw.optString("size", DEFAULT_SIZE).let { if (it in SIZES) it else DEFAULT_SIZE }
         name = raw.optString("name", "").take(NAME_MAX)
         sounds = raw.optBoolean("sounds", true)
         autostart = raw.optBoolean("autostart", true)
@@ -108,7 +118,8 @@ class Config(private val file: File) {
     }
 
     fun save() {
-        raw.put("port", port).put("id", id).put("token", token).put("color", color).put("open_links", openLinks)
+        raw.put("port", port).put("id", id).put("token", token).put("color", color)
+            .put("colors", JSONArray(colors)).put("open_links", openLinks)
         raw.put("right", right ?: JSONObject.NULL).put("left", left ?: JSONObject.NULL)
         raw.put("contacts", JSONArray().apply {
             contacts.forEach {
@@ -118,7 +129,7 @@ class Config(private val file: File) {
             }
         })
         raw.put("unpair_todo", JSONArray(unpairTodo))
-        raw.put("hat", hat).put("name", name).put("sounds", sounds).put("autostart", autostart)
+        raw.put("hat", hat).put("size", size).put("name", name).put("sounds", sounds).put("autostart", autostart)
         while (msgLog.size > MSG_LOG_MAX) msgLog.removeAt(0)
         raw.put("msg_log", JSONArray().apply { msgLog.forEach { put(it) } })
         // önce geçici dosyaya yaz, sonra tek hamlede değiştir: yarıda kalırsa eski ayar bozulmaz
@@ -203,6 +214,12 @@ val PALETTES: Map<String, Palette> = linkedMapOf(
 )
 private val HEX_COLOR = Regex("^#[0-9a-fA-F]{6}$")
 
+const val CUSTOM_COLORS_MAX = 12            // ayarlarda saklanan özel renk sayısı
+
+/** Kayıtlı özel renkler: bozuklar ve tekrarlar atılır, küçük harfe çevrilir (PC ile aynı). */
+fun cleanColors(items: List<String>): List<String> =
+    items.filter { HEX_COLOR.matches(it) }.map { it.lowercase() }.distinct().take(CUSTOM_COLORS_MAX)
+
 /** Hazır renk adı ya da serbest renk "#rrggbb" (PC ile aynı). */
 fun validColor(c: String?) = c != null && (c in PALETTES || HEX_COLOR.matches(c))
 
@@ -221,6 +238,11 @@ fun paletteOf(c: String?): Palette {
 class Hat(val label: String, val row: Int, val lines: List<String>, val colors: Map<Char, Int>)
 
 const val DEFAULT_HAT = "yok"
+
+/** Maskotların bu ekrandaki boyutu (PC ile aynı adlar ve oranlar). */
+const val DEFAULT_SIZE = "normal"
+val SIZES: Map<String, Pair<String, Float>> =
+    linkedMapOf("kucuk" to ("Küçük" to 0.78f), "normal" to ("Normal" to 1f), "buyuk" to ("Büyük" to 1.44f))
 val HATS: Map<String, Hat> = linkedMapOf(
     "yok" to Hat("Yok", 0, emptyList(), emptyMap()),
     "silindir" to Hat("Silindir şapka", -4, listOf("....KKKK....", "....KKKK....", "....RRRR....", "..KKKKKKKK.."),
