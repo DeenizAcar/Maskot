@@ -18,6 +18,7 @@ Protokol (TCP, her gönderim yeni bağlantı):
     alıcı her şeyi aldıysa "ok\\n" döner; dönmezse gönderen maskotu geri sektirir.
 """
 
+import collections
 import copy
 import ctypes
 import importlib.util
@@ -76,6 +77,10 @@ UPDATE_ASSET = "maskot.exe"
 UPDATE_EVERY_MS = 6 * 3600 * 1000
 CLOUD_URL = "https://maskot-bulut.debateastranger.workers.dev"   # server/ klasöründeki sunucu
 CLOUD_SEND_TIMEOUT = 300      # internetten giden maskot bu kadar sn içinde teslim alınmazsa geri döner
+SLOW_NET = 100_000            # ... artı dosyaların yavaş (bayt/sn) bir internetle inme süresi
+MAX_LINE = 4 * 1024 * 1024    # ağdan gelen tek satırlık mesaj en çok bu kadar bayt
+PING_EVERY = 4                # aynı ağdaki kişi açık mı diye bu kadar sn'de bir bakılır
+MAX_CALLS, MAX_CALLS_IP = 64, 8   # aynı anda açık gelen bağlantı (toplam, bir IP'den)
 
 # ---------------------------------------------------------------- ayarlar
 APP_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
@@ -352,6 +357,66 @@ def file_infos(paths):
             info["folder"] = True
         out.append(info)
     return out
+
+
+def clean(o):
+    """Karşıdan gelen verideki yarım emojileri (tek vekil harf) atar: dosyaya yazılamazlar, ayar kaydını durdururlar."""
+    if isinstance(o, str):
+        return o if o.isascii() else o.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    if isinstance(o, dict):
+        return {clean(k): clean(v) for k, v in o.items()}
+    return [clean(v) for v in o] if isinstance(o, list) else o
+
+
+# Windows'ta dosya adı olamayanlar; yazı yönünü çevirip uzantıyı gizleyen görünmez harfler
+BAD_NAME_RE = re.compile(r'[<>:"|?*\x00-\x1f\u200e\u200f\u202a-\u202e\u2066-\u2069]')
+DEVICE_RE = re.compile(r"(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)\s*(\.|$)", re.I)
+
+
+def safe_name(name, default="dosya"):
+    """Karşıdan gelen addan Windows'ta güvenle yazılabilen dosya adı ("ekran 12:30.png" → "ekran 12_30.png")."""
+    name = BAD_NAME_RE.sub("_", re.split(r"[\\/]", clean(str(name)))[-1]).strip().rstrip(". ")
+    if DEVICE_RE.match(name):
+        name = "_" + name
+    if len(name) > 150:                       # Windows yolu 260 harfle sınırlı; uzantı korunur
+        ext = os.path.splitext(name)[1][:20]
+        name = name[:150 - len(ext)].rstrip(". ") + ext
+    return name or default
+
+
+# Çift tıklayınca program çalıştırabilen türler: "internetten geldi" diye işaretlenir, Windows açmadan önce sorar
+RUNNABLE_EXT = set(""".exe .msi .msix .appx .bat .cmd .com .scr .pif .ps1 .vbs .vbe .js .jse .wsf .wsh .hta .jar .lnk
+    .reg .cpl .msc .chm .iso .img .vhd .vhdx .docm .xlsm .pptm .xll""".split())
+
+
+def mark_from_web(path):
+    if os.path.splitext(path)[1].lower() in RUNNABLE_EXT:
+        try:
+            with open(path + ":Zone.Identifier", "w") as f:
+                f.write("[ZoneTransfer]\nZoneId=3\n")
+        except OSError:
+            pass                              # FAT/exFAT diskte bu işaret tutulamaz
+
+
+def unzip_folder(src, folder):
+    """Klasör olarak gelen zip'i açar. Açılamazsa (bozuk, yer yok) dosya kaybolmasın diye zip'in kendisi kaydedilir."""
+    dest = unique_path(folder, os.path.splitext(os.path.basename(src))[0] or "klasor")
+    try:
+        with zipfile.ZipFile(src) as z:       # extractall '..' ve sürücü harflerini temizler
+            if sum(i.file_size for i in z.infolist()) > shutil.disk_usage(folder).free - 200 * 1024 * 1024:
+                raise OSError("diskte yeterli yer yok")
+            z.extractall(dest)
+    except Exception as e:                    # zlib.error, şifreli zip, bilinmeyen sıkıştırma...
+        print("klasör açılamadı:", repr(e), file=sys.stderr)
+        shutil.rmtree(dest, ignore_errors=True)
+        dest = unique_path(folder, os.path.basename(src))
+        shutil.move(src, dest)
+        return dest
+    for base, _, files in os.walk(dest):
+        for f in files:
+            mark_from_web(os.path.join(base, f))
+    os.remove(src)
+    return dest
 
 
 PROGRESS = {}              # süren gönderimler: token → [giden bayt, toplam, başlangıç, kime]
@@ -709,8 +774,11 @@ def load_config(path):
             print("ayar dosyası bozuk:", e, file=sys.stderr)
             shutil.copy2(path, f"{path}.bozuk-{int(time.time())}")
             cfg = {}
-    cfg.setdefault("port", DEFAULT_PORT)
-    cfg.setdefault("contacts", [])        # [{"name": "Ali", "addr": "192.168.1.20:5050"}]
+    if type(cfg.get("port")) is not int or not 0 < cfg["port"] < 65536:
+        cfg["port"] = DEFAULT_PORT
+    items = cfg.get("contacts")           # [{"name": "Ali", "addr": "192.168.1.20:5050"}]
+    cfg["contacts"] = [c for c in (items if isinstance(items, list) else [])
+                       if isinstance(c, dict) and isinstance(c.get("name"), str) and c["name"]]
     cfg.setdefault("right", None)         # sağa atınca giden kişinin adı
     cfg.setdefault("left", None)
     cfg.setdefault("bubble", False)       # "yeni proje" baloncuğu kendiliğinden çıksın mı (varsayılan: hayır)
@@ -731,16 +799,17 @@ def load_config(path):
         cfg["hat"] = DEFAULT_HAT
     if not isinstance(cfg.get("name"), str):
         cfg["name"] = ""                  # maskotun adı
-    if not isinstance(cfg.get("msg_log"), list):
-        cfg["msg_log"] = []               # son mesajlar: {"dir": "in"/"out", "who", "text", "t", "ok"}
+    log = cfg.get("msg_log")              # son mesajlar: {"dir": "in"/"out", "who", "text", "t", "ok"}
+    cfg["msg_log"] = [e for e in log if isinstance(e, dict)] if isinstance(log, list) else []
     changed = False
-    if "id" not in cfg:                   # bu kurulumun maskotunu tanımak için
+    if not isinstance(cfg.get("id"), str) or not cfg["id"]:        # bu kurulumun maskotunu tanımak için
         cfg["id"] = uuid.uuid4().hex
         changed = True
-    if "token" not in cfg:                # sunucuda bu kurulumun gizli anahtarı (paylaşılmaz)
+    if not isinstance(cfg.get("token"), str) or not cfg["token"]:  # sunucuda bu kurulumun gizli anahtarı (paylaşılmaz)
         cfg["token"] = uuid.uuid4().hex + uuid.uuid4().hex
         changed = True
-    cfg.setdefault("unpair_todo", [])     # silinmiş ama sunucuya henüz bildirilememiş eşleşmeler
+    if not isinstance(cfg.get("unpair_todo"), list):
+        cfg["unpair_todo"] = []           # silinmiş ama sunucuya henüz bildirilememiş eşleşmeler
     if changed:
         save_config(path, cfg)
     return cfg
@@ -749,10 +818,19 @@ def load_config(path):
 def save_config(path, cfg):
     # önce geçici dosyaya yaz, sonra tek hamlede değiştir: kaydederken elektrik
     # gitse bile eski ayarlar (IP'ler) bozulmaz
+    # Kaydedilemezse (disk dolu, dosya kilitli) False döner; o anki iş (gelen maskot, mesaj) yarıda kalmaz.
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2, ensure_ascii=False)
-    os.replace(tmp, path)
+    for wait in (0.05, 0.2, 0):
+        try:
+            with open(tmp, "w", encoding="utf-8", errors="replace") as f:
+                json.dump(cfg, f, indent=2, ensure_ascii=False)
+            os.replace(tmp, path)
+            return True
+        except OSError as e:                  # virüs tarayıcısı dosyayı bir an tutmuş olabilir
+            error = e
+            time.sleep(wait)
+    print("ayarlar kaydedilemedi:", error, file=sys.stderr)
+    return False
 
 
 def own_hats_dir(cfg_path):
@@ -805,6 +883,14 @@ def parse_addr(text, default_port=DEFAULT_PORT):
         host, port = text.rsplit(":", 1)
         return host.strip(), int(port)
     return text, default_port
+
+
+def peer_addr(contact):
+    """Kişinin aynı ağdaki adresi (ip, port); yoksa ya da bozuksa (elle düzenlenmiş ayar) None."""
+    try:
+        return parse_addr(contact["addr"]) if contact.get("addr") else None
+    except (ValueError, AttributeError):
+        return None
 
 
 def local_ip():
@@ -1208,6 +1294,7 @@ class Network:
         self.peers = {"left": None, "right": None}
         self.online = {"left": False, "right": False}
         self.peer_version = {}            # (host, port) → "0.3" gibi; eskiyse "≤0.2"
+        self.calls, self.lock = {}, threading.Lock()      # açık gelen bağlantılar: ip → sayı
         threading.Thread(target=self._serve, daemon=True).start()
         threading.Thread(target=self._ping_loop, daemon=True).start()
 
@@ -1230,15 +1317,34 @@ class Network:
             except OSError:                  # bağlantı kurulurken koptu: dinlemeye devam
                 time.sleep(0.2)
                 continue
-            threading.Thread(target=self._handle, args=(conn, addr[0]), daemon=True).start()
+            with self.lock:                  # bağlanıp susan biri program kaynaklarını bitirmesin
+                full = self.calls.get(addr[0], 0) >= MAX_CALLS_IP or sum(self.calls.values()) >= MAX_CALLS
+                if not full:
+                    self.calls[addr[0]] = self.calls.get(addr[0], 0) + 1
+            if full:
+                conn.close()
+                continue
+            threading.Thread(target=self._answer, args=(conn, addr[0]), daemon=True).start()
+
+    def _answer(self, conn, ip):
+        try:
+            self._handle(conn, ip)
+        finally:
+            with self.lock:
+                self.calls[ip] -= 1
+                if not self.calls[ip]:
+                    del self.calls[ip]
 
     def _handle(self, conn, ip):
-        tmp = None
+        tmp, folders = None, []
         with conn:
-            conn.settimeout(30)
+            conn.settimeout(10)
             try:
                 f = conn.makefile("rb")
-                msg = json.loads(f.readline().decode("utf-8"))
+                line = f.readline(MAX_LINE)
+                if not line.endswith(b"\n"):       # çok uzun ya da yarım
+                    return
+                msg = clean(json.loads(line.decode("utf-8")))
                 if not isinstance(msg, dict):
                     return
                 if msg.get("type") == "ping":     # sürümümüzü bildir (eski sürümler okumaz, sorun değil)
@@ -1254,12 +1360,14 @@ class Network:
                 sender = self.accept_from(ip, msg.get("port"))
                 if sender is None:            # tanımadığımız biri: kabul etme
                     return
+                conn.settimeout(30)
                 paths = []
                 if msg.get("files"):
                     tmp = tempfile.mkdtemp(prefix="maskot_")
+                    if sum(int(i.get("size", 0)) for i in msg["files"]) > shutil.disk_usage(tmp).free:
+                        raise OSError("diskte yer yok")
                     for info in msg["files"]:
-                        name = os.path.basename(str(info.get("name", ""))) or "dosya"
-                        path = unique_path(tmp, name)
+                        path = unique_path(tmp, safe_name(info.get("name", "")))
                         left = int(info.get("size", 0))
                         with open(path, "wb") as out:
                             while left > 0:
@@ -1270,11 +1378,12 @@ class Network:
                                 left -= len(chunk)
                         paths.append(path)
                         if info.get("folder") is True:
-                            RECEIVED_FOLDERS.add(path)
+                            folders.append(path)
                 conn.sendall(b"ok\n")
+                RECEIVED_FOLDERS.update(folders)
                 msg.update(_from=ip, _sender=sender, _paths=paths)
                 self.inbox.put(msg)
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            except Exception:                 # ağdan her şey gelebilir (iç içe JSON, sonsuz boyut...)
                 if tmp:                       # yarıda kalan aktarımın dosyaları diskte kalmasın
                     shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1289,11 +1398,11 @@ class Network:
                 s.sendall((json.dumps(msg) + "\n").encode("utf-8"))
                 for p in paths:
                     with open(p, "rb") as fh:
-                        while chunk := fh.read(65536):
+                        while chunk := fh.read(256 * 1024):
                             s.sendall(chunk)
                             add_progress(token, len(chunk))
-                return s.makefile("rb").readline().strip() == b"ok"
-        except OSError:
+                return s.makefile("rb").readline(16).strip() == b"ok"
+        except (OSError, ValueError):            # ValueError: port 65535'ten büyük, bozuk makine adı
             return False
 
     def send_mascot(self, addr, msg, paths, token):
@@ -1313,13 +1422,17 @@ class Network:
                         s.sendall(b'{"type": "ping"}\n')
                         self.online[side] = True
                         try:                      # yeni sürümler pong döner, eskiler kapatır
-                            reply = json.loads(s.makefile("rb").readline() or b"{}")
-                            self.peer_version[addr] = reply.get("app") or "≤0.2"
+                            reply = json.loads(s.makefile("rb").readline(4096) or b"{}")
+                            self.peer_version[addr] = clean(str(reply.get("app") or "≤0.2"))[:20]
                         except (OSError, ValueError, AttributeError):
                             self.peer_version[addr] = "≤0.2"
-                except (OSError, UnicodeError):   # UnicodeError: geçersiz makine adı
+                except Exception:                 # ulaşılamadı ya da adres geçersiz
                     self.online[side] = False
-            time.sleep(2)
+            for _ in range(PING_EVERY):           # yan değişirse beklemeden bak
+                was = dict(self.peers)
+                time.sleep(1)
+                if self.peers != was:
+                    break
 
 
 class Cloud:
@@ -1348,6 +1461,7 @@ class Cloud:
 
     def request(self, method, path, body=None, data=None, length=None, timeout=20):
         """(durum kodu, JSON yanıt) döner; ağ hatasında durum 0."""
+        import http.client
         import urllib.request
         h = self.headers()
         if body is not None:
@@ -1359,14 +1473,22 @@ class Cloud:
         req = urllib.request.Request(self.url + path, data=data, method=method, headers=h)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.status, json.loads(r.read() or b"{}")
+                status, raw = r.status, r.read()
         except urllib.error.HTTPError as e:
+            status, raw = e.code, b""
             try:
-                return e.code, json.loads(e.read() or b"{}")
-            except ValueError:
-                return e.code, {"error": f"HTTP {e.code}"}
-        except (OSError, ValueError) as e:
+                raw = e.read()
+            except (OSError, http.client.HTTPException):
+                pass
+        except (OSError, ValueError, http.client.HTTPException) as e:      # yarım kalan yanıt OSError değildir
             return 0, {"error": f"sunucuya ulaşılamadı ({e})"}
+        try:
+            data = clean(json.loads(raw or b"{}"))
+        except ValueError:                    # oteldeki giriş sayfası, sunucu hata sayfası...
+            data = None
+        if isinstance(data, dict):
+            return status, data
+        return (status if status >= 400 else 0), {"error": f"sunucudan beklenmeyen yanıt (HTTP {status})"}
 
     def post_async(self, path, body):
         threading.Thread(target=lambda: self.request("POST", path, body), daemon=True).start()
@@ -1396,6 +1518,8 @@ class Cloud:
                 while True:
                     now = time.time()
                     if now - last_ping >= 30:       # sunucu "pong" der (nesneyi uyandırmadan)
+                        if f"{local_ip()}:{self.port}" != lan:
+                            raise OSError("ağ değişti")      # yeni adresimizle yeniden bağlan
                         ws.send("ping")
                         last_ping = now
                     if now - last_rx > 75:
@@ -1406,7 +1530,10 @@ class Cloud:
                         continue
                     last_rx = time.time()
                     if text and text != "pong":
-                        self._event(json.loads(text))
+                        try:
+                            self._event(clean(json.loads(text)))
+                        except Exception as e:       # bozuk tek bir olay bağlantıyı koparmasın
+                            print("olay işlenemedi:", repr(e), file=sys.stderr)
             except Exception:
                 pass
             finally:
@@ -1423,8 +1550,13 @@ class Cloud:
                     self.inbox.put({"type": "_cloud", "ev": {"type": "disconnected"}})
             if time.time() - started > 60:
                 delay = 2
-            time.sleep(delay)
+            ip, until = local_ip(), time.time() + delay
             delay = min(delay * 2, 60)
+            while (left := until - time.time()) > 0:
+                time.sleep(min(5, left))
+                if local_ip() != ip:                 # ağ geldi ya da değişti: beklemeden dene
+                    delay = 2
+                    break
 
     def _event(self, ev):
         t = ev.get("type")
@@ -1448,26 +1580,52 @@ class Cloud:
 
     # --- alma
     def _download(self, ev):
-        import urllib.request
         tmp = tempfile.mkdtemp(prefix="maskot_")
-        paths = []
+        paths, folders = [], []
         try:
-            for i, info in enumerate((ev.get("msg") or {}).get("files") or []):
-                path = unique_path(tmp, os.path.basename(str(info.get("name", ""))) or "dosya")
-                req = urllib.request.Request(f"{self.url}/file/{ev['msgId']}/{i}", headers=self.headers())
-                with urllib.request.urlopen(req, timeout=60) as r, open(path, "wb") as out:
-                    shutil.copyfileobj(r, out, 65536)
+            files = ev["msg"].get("files") or []
+            if sum(int(i.get("size") or 0) for i in files) > shutil.disk_usage(tmp).free:
+                raise OSError("diskte yer yok")
+            for i, info in enumerate(files):
+                path = unique_path(tmp, safe_name(info.get("name", "")))
+                self._fetch(f"/file/{ev['msgId']}/{i}", path, info.get("size"))
                 paths.append(path)
                 if info.get("folder") is True:
-                    RECEIVED_FOLDERS.add(path)
-        except (OSError, KeyError):
+                    folders.append(path)
+        except Exception as e:
+            print("dosya indirilemedi:", repr(e), file=sys.stderr)
             shutil.rmtree(tmp, ignore_errors=True)
             self.ack(ev.get("msgId"), False)
             return
+        RECEIVED_FOLDERS.update(folders)
         self.inbox.put({"type": "_cloud_mascot", "ev": ev, "paths": paths, "tmp": tmp})
 
+    def _fetch(self, path, dest, size):
+        """Dosyayı indirir. Bağlantı koparsa iki kez daha dener; boyutu tutmayan dosya sağlam sayılmaz."""
+        import http.client
+        import urllib.request
+        for wait in (2, 5, None):
+            try:
+                req = urllib.request.Request(self.url + path, headers=self.headers())
+                with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as out:
+                    shutil.copyfileobj(r, out, 256 * 1024)
+                if size is not None and os.path.getsize(dest) != size:
+                    raise OSError("dosya eksik indi")
+                return
+            except (OSError, http.client.HTTPException) as e:
+                if wait is None or getattr(e, "code", 500) < 500:      # 404: sunucuda artık yok
+                    raise
+                time.sleep(wait)
+
     def ack(self, msg_id, ok):
-        self.post_async("/ack", {"msgId": msg_id, "ok": ok})
+        """Teslim aldığımızı bildirir; ulaşmazsa gönderenin maskotu boşuna geri döner, o yüzden yeniden dener."""
+        def run():
+            for wait in (2, 5, 15, 30, 0):
+                status, _ = self.request("POST", "/ack", {"msgId": msg_id, "ok": ok})
+                if 0 < status < 500:
+                    return
+                time.sleep(wait)
+        threading.Thread(target=run, daemon=True).start()
 
     # --- gönderme
     def send(self, to, msg, paths, token):
@@ -1478,7 +1636,10 @@ class Cloud:
                 return
             if token in PROGRESS:            # doğrudan yol yarıda kaldıysa yüzde baştan saysın
                 PROGRESS[token][0] = 0
-            why = self._send_cloud(to, msg, paths, token)
+            try:
+                why = self._send_cloud(to, msg, paths, token)
+            except Exception as e:           # ne olursa olsun maskot geri gelsin
+                why = f"gönderilemedi ({e})"
             if why:
                 self.inbox.put({"type": "_sent", "token": token, "ok": False, "why": why})
         threading.Thread(target=run, daemon=True).start()
@@ -1492,9 +1653,9 @@ class Cloud:
         except OSError:
             return "dosya okunamadı"
         status, r = self.request("POST", "/send/begin", {"to": to, "msg": dict(msg, files=files)})
-        if status != 200:
+        mid = r.get("msgId")
+        if status != 200 or not mid:
             return r.get("error") or "ulaşılamadı"
-        mid = r["msgId"]
         for i, p in enumerate(paths):
             try:
                 with open(p, "rb") as fh:
@@ -1516,7 +1677,7 @@ class Cloud:
             with self.lock:
                 if self.waiting.pop(mid, None):
                     self.inbox.put({"type": "_sent", "token": token, "ok": False, "why": "teslim alınmadı"})
-        timer = threading.Timer(CLOUD_SEND_TIMEOUT, give_up)
+        timer = threading.Timer(CLOUD_SEND_TIMEOUT + sum(f["size"] for f in files) / SLOW_NET, give_up)
         timer.daemon = True               # program kapanırken bu sayaç beklenmesin
         timer.start()
         return None
@@ -3024,6 +3185,7 @@ class App:
         self.tick_id, self.fast = None, False
         self.last_tick, self.behind = time.perf_counter(), 0.0
         self.pending = {}             # gönderilmekte olan maskotlar: token → (maskot, kenar)
+        self.received = collections.deque(maxlen=200)     # son gelen maskotların kimlikleri
         self.settings = None
         self.folder = None
         self.folder_saved = []
@@ -3276,7 +3438,7 @@ class App:
         for side in ("left", "right"):
             c = self.contact_by_name(self.cfg[side]) if self.cfg[side] else None
             self.peer_cloud[side] = c.get("cloud") if c else None
-            self.net.peers[side] = parse_addr(c["addr"]) if c and c.get("addr") else None
+            self.net.peers[side] = peer_addr(c) if c else None
             if not self.net.peers[side]:
                 self.net.online[side] = False
 
@@ -3288,13 +3450,11 @@ class App:
         """Gelen doğrudan bağlantı tanıdık birinden mi? Önce IP+port, sonra sadece IP; en son
         internetten eşleştiğimiz ve sunucunun aynı ağda dediği arkadaşın yerel adresi."""
         contacts = list(self.cfg["contacts"])
-        lan = [c for c in contacts if c.get("addr")]
-        for c in lan:
-            if parse_addr(c["addr"]) == (ip, port):
-                return c["name"]
-        for c in lan:
-            if parse_addr(c["addr"])[0] == ip:
-                return c["name"]
+        lan = [(peer_addr(c), c["name"]) for c in contacts if c.get("addr")]
+        for match in (lambda a: a == (ip, port), lambda a: a[0] == ip):
+            for a, name in lan:
+                if a and match(a):
+                    return name
         for c in contacts:
             addr = self.cloud.lan.get(c.get("cloud"))
             if addr and addr[0] == ip:
@@ -3402,8 +3562,12 @@ class App:
             self.cloud.ack(ev.get("msgId"), False)
             return
         msg = dict(ev.get("msg") or {})
-        msg.update(_sender=c["name"], _home=c["cloud"], _paths=paths)
-        self.receive(msg)
+        msg.update(_sender=c["name"], _home=c["cloud"], _paths=paths, _msg_id=ev.get("msgId"))
+        try:
+            self.receive(msg)
+        except Exception:
+            self.cloud.ack(ev.get("msgId"), False)
+            raise
         self.cloud.ack(ev.get("msgId"), True)
 
     def side_of(self, name):
@@ -3714,7 +3878,7 @@ class App:
                         self.toast(self.own, "Buradayım! Zaten açığım :)", 3000)
                     self.open_settings(self.own)
                 elif t == "_error":
-                    messagebox.showerror("Ağ hatası", msg["text"], parent=self.root)
+                    self.root.after(0, lambda s=msg["text"]: messagebox.showerror("Ağ hatası", s, parent=self.root))
                 # güncelleme pencereleri döngünün dışında açılsın (açıkken maskotlar donmasın)
                 elif t == "_call":                # yeni proje sahnesinin iş parçacığından gelen istek
                     msg["fn"]()
@@ -3738,7 +3902,8 @@ class App:
                "v": PROTOCOL_VERSION, "app": APP_VERSION, "color": m.color,
                # kendi çizimi sadece bu bilgisayarda: karşıya aksesuarsız gider
                "hat": DEFAULT_HAT if m.hat.startswith(OWN_PREFIX) else m.hat, "mname": m.mname,      # 0.8: aksesuar ve ad (karşıda da görünür)
-               "cloud": self.cfg["id"]}           # internet kişisiysem dönüş adresim
+               "cloud": self.cfg["id"],           # internet kişisiysem dönüş adresim
+               "sid": token}                      # 0.8.9: bu gidişin kimliği (iki kez gelirse karşısı anlasın)
         msg.update(extra or {})
         total = sum(os.path.getsize(p) for p in m.files if os.path.exists(p))
         if total:                                # tick, uzun sürerse yüzdesini gösterir
@@ -3768,6 +3933,8 @@ class App:
 
     def on_sent(self, token, ok, why=None):
         PROGRESS.pop(token, None)
+        if token not in self.pending:
+            return
         m, side, y, vx, vy, returning = self.pending.pop(token)
         if ok:
             forget_made(m.files)                 # bizim yaptığımız zip/.txt/.url kopyaları
@@ -3791,11 +3958,21 @@ class App:
                    else "Karşı taraf beni almadı (kişilerinde ekli mi?)", 4000)
 
     def receive(self, msg):
-        def num(key, default):                   # eksik ya da bozuksa varsayılan
+        def num(key, default, low, high):        # eksik ya da bozuksa (NaN, sonsuz) varsayılan
             try:
-                return float(msg.get(key, default))
-            except (TypeError, ValueError):
+                v = float(msg.get(key, default))
+            except (TypeError, ValueError, OverflowError):
                 return default
+            return max(low, min(high, v)) if math.isfinite(v) else default
+        # onayı yolda kaybolan maskot ikinci kez (öbür yoldan ya da yeniden bağlanınca) gelebilir: ikizi olmasın
+        ids = {str(i) for i in (msg.get("sid"), msg.get("_msg_id")) if i}
+        if ids & set(self.received):
+            for p in msg.get("_paths", []):
+                RECEIVED_FOLDERS.discard(p)
+                if os.path.basename(os.path.dirname(p)).startswith("maskot_"):        # aktarımın geçici klasörü
+                    shutil.rmtree(os.path.dirname(p), ignore_errors=True)
+            return
+        self.received.extend(ids)
         side = self.side_of(msg.get("_sender"))
         owner = msg.get("owner") or uuid.uuid4().hex   # çok eski sürüm göndermeyebilir
         if owner == self.cfg["id"]:
@@ -3829,10 +4006,10 @@ class App:
         elif self.contact_by_cloud(msg.get("cloud")):
             m.home = msg["cloud"]                # internet arkadaşı aynı ağdan doğrudan yolladı
         else:
-            m.home = (msg["_from"], int(num("port", DEFAULT_PORT)))
+            m.home = (msg["_from"], int(num("port", DEFAULT_PORT, 1, 65535)))
         m.came_from = side
         m.files = msg.get("_paths", [])
-        m.arrive(side, max(0.0, min(1.0, num("y", 0.5))), num("vx", 8), num("vy", 0))
+        m.arrive(side, num("y", 0.5, 0, 1), num("vx", 8, -60, 60), num("vy", 0, -60, 60))
         if m.files:
             m.deliver_pending = True
 
@@ -4052,8 +4229,13 @@ class App:
             hx, hy = m.head_pos()
             files = m.held
 
-            def landed():
-                saved = self.save_files(files)
+            def landed():                            # büyük klasör açılırken maskotlar donmasın
+                self.in_background(lambda: self.save_files(files), saved_all)
+
+            def saved_all(result):
+                saved, failed = result
+                if failed:
+                    self.root.after(0, lambda: messagebox.showerror("Kaydedilemedi", "\n\n".join(failed), parent=self.root))
                 self.folder_bump()
                 self.folder_saved = saved
                 quiet = self.fs_hidden               # tam ekranda (oyun, video) araya pencere girmesin
@@ -4096,28 +4278,34 @@ class App:
         except OSError as e:
             print("açılamadı:", e, file=sys.stderr)
 
+    def in_background(self, work, then):
+        """Uzun sürebilen işi arka planda yapar, sonucunu ana döngüde then'e verir. Program o sırada
+        kapatılırsa iş yarıda kesilmez (daemon değil)."""
+        def run():
+            result = work()
+            self.inbox.put({"type": "_call", "fn": lambda: then(result)})
+        threading.Thread(target=run).start()
+
     def save_files(self, paths):
-        saved = []
-        os.makedirs(self.downloads, exist_ok=True)
+        """Gelenleri İndirilenler'e taşır: (kaydedilenler, hata yazıları). Kaydedilemeyen dosya silinmez."""
+        saved, failed = [], []
         for p in paths:
             try:
+                os.makedirs(self.downloads, exist_ok=True)
                 if p in RECEIVED_FOLDERS:            # klasör olarak gönderilmişti: aç
                     RECEIVED_FOLDERS.discard(p)
-                    name = os.path.splitext(os.path.basename(p))[0] or "klasor"
-                    dest = unique_path(self.downloads, name)
-                    with zipfile.ZipFile(p) as z:    # extractall '..' ve sürücü harflerini temizler
-                        z.extractall(dest)
-                    os.remove(p)
+                    dest = unzip_folder(p, self.downloads)
                 else:
                     dest = unique_path(self.downloads, os.path.basename(p))
                     shutil.move(p, dest)
+                    mark_from_web(dest)
                 saved.append(dest)
                 folder = os.path.dirname(p)
                 if os.path.basename(folder).startswith("maskot_") and not os.listdir(folder):
                     os.rmdir(folder)                 # boşalan geçici klasör
-            except (OSError, zipfile.BadZipFile) as e:
-                messagebox.showerror("Kaydedilemedi", f"{os.path.basename(p)}: {e}", parent=self.root)
-        return saved
+            except Exception as e:
+                failed.append(f"{os.path.basename(p)}: {e}" + (f"\nDosya burada duruyor: {p}" if os.path.exists(p) else ""))
+        return saved, failed
 
     # ---------------------------------------------------- küçük görseller
     def show_folder(self, x, y):

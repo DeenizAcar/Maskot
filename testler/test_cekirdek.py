@@ -233,7 +233,7 @@ class Bulusma(unittest.TestCase):
             self.assertTrue(surdur(root, 25, lambda: os.path.exists(inen)), "dosya teslim edilmedi")
             self.assertEqual(os.path.getsize(inen), os.path.getsize(yol))
             self.assertTrue(surdur(root, 15, lambda: not a.own.away), "maskot eve dönmedi")
-            self.assertEqual(len(b.mascots), 1)
+            self.assertTrue(surdur(root, 3, lambda: len(b.mascots) == 1), "misafir gitti ama karşıda da kaldı")
             self.assertTrue(surdur(root, 15, lambda: a.own.on_ground() and not a.own.busy))
             self.assertIsNone(a.send_message("B", "selam"))
             self.assertTrue(surdur(root, 12, lambda: b.cfg["msg_log"]), "mesaj ulaşmadı")
