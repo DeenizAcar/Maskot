@@ -3,7 +3,7 @@
 ## Şu anki durum (22.12.2026)
 - **Repo private** (kullanıcı istedi). Bu yüzden otomatik güncelleme çalışmıyor; program bunu elle denetlemede söylüyor.
 - Son iş: kod incelemesi + düzeltmeler, birden fazla özel renk, boyut ayarı. PC'de ve emülatörde denendi.
-- Derlemeler `dist/0.8.5/` içinde (gitignore'da). GitHub'daki v0.8.5 release'i **eski**, bunları içermiyor.
+- Derlemeler `dist/0.8.6/` içinde (gitignore'da) ve GitHub release v0.8.6 olarak yayında.
 - Bekleyen onay: yok. Release yayınlamak her seferinde açık onay ister.
 
 ## Sıradaki fikirler
