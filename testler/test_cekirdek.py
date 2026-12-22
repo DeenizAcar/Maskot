@@ -1,0 +1,248 @@
+"""Çizim, döngü, fizik, ekran okuma ve iki maskotun buluşması.   py testler/test_cekirdek.py"""
+import ctypes
+import os
+import sys
+import tempfile
+import time
+import tkinter as tk
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ortak import bos_port, kur, surdur, yukle      # noqa: E402
+
+mk = yukle()
+root = (mk.TkinterDnD.Tk if mk.TkinterDnD else tk.Tk)()
+root.withdraw()
+
+
+def temizle(*apps):
+    for i in root.tk.splitlist(root.tk.call("after", "info")):
+        root.after_cancel(i)
+    for w in root.winfo_children():
+        w.destroy()
+
+
+class Dongu(unittest.TestCase):
+    def setUp(self):
+        self.app = kur(mk, root)
+        self.o = self.app.own
+
+    def tearDown(self):
+        temizle(self.app)
+
+    def dursun(self):
+        o = self.o
+        o.x, o.y, o.vx, o.vy, o.walk_dir, o.squash, o.dust = 600, o.floor(), 0, 0, 0, 0, []
+        o.next_idle = time.time() + 1e6
+
+    def test_dinlenirken_dongu_yavaslar(self):
+        self.dursun()
+        n, asil = [0], self.app.step
+        self.app.step = lambda s: (n.__setitem__(0, n[0] + 1), asil(s))
+        surdur(root, 0.4)
+        n[0] = 0
+        surdur(root, 1.5)
+        self.assertTrue(self.o.resting())
+        self.assertFalse(self.app.fast)
+        self.assertLess(n[0], 22)
+
+    def test_tutunca_hemen_uyanir(self):
+        self.dursun()
+        surdur(root, 0.4)
+        t = time.perf_counter()
+        self.o.canvas.event_generate("<ButtonPress-1>", x=5, y=5, rootx=600, rooty=600)
+        self.assertTrue(surdur(root, 0.09, lambda: self.app.fast), "tutunca döngü hızlanmadı")
+        self.assertLess(time.perf_counter() - t, 0.09)
+
+    def test_hiz_gercek_zamana_bagli(self):
+        """60 adım/sn: bilgisayar yavaşlasa da yürüyüş aynı sürede aynı yolu alır."""
+        for gecikme in (0, 0.03):
+            self.dursun()
+            self.o.walk_dir = 1
+            surdur(root, 0.3)
+            x, t = self.o.x, time.perf_counter()
+            while time.perf_counter() - t < 1.0:
+                root.update()
+                time.sleep(gecikme or 0.001)
+            hiz = (self.o.x - x) / (time.perf_counter() - t)
+            self.assertAlmostEqual(hiz, mk.WALK_SPEED * mk.FPS, delta=12)
+
+    def test_hata_donguyu_durdurmaz(self):
+        asil, n = self.o.update, [0]
+
+        def bozuk(*a):
+            n[0] += 1
+            if n[0] == 3:
+                raise ValueError("deneme")
+            return asil(*a)
+        self.o.update = bozuk
+        surdur(root, 1.2)
+        self.assertGreater(n[0], 6)
+
+    def test_tam_ekranda_cizmez(self):
+        self.app.fs_hidden = True
+        self.o.walk_dir = 1
+        self.o.drawn_at = None
+        surdur(root, 0.4)
+        self.assertIsNone(self.o.drawn_at)
+        self.assertFalse(self.app.fast)
+
+    def test_boyut_ve_resim_deposu(self):
+        self.app.apply_size("buyuk")
+        surdur(root, 0.2)
+        self.assertEqual((self.o.layer.w, self.o.layer.h), self.o.win_size())
+        for i in range(200):
+            self.o.squash = i / 200
+            self.o.draw()
+        self.assertLessEqual(len(self.app.images), mk.IMAGES_MAX)
+        self.app.apply_size("normal")
+        self.assertLessEqual(abs(self.o.y - self.o.floor()), 1)
+
+    def test_pencere_kaynagi_sizmaz(self):
+        gdi = lambda: ctypes.windll.user32.GetGuiResources(ctypes.windll.kernel32.GetCurrentProcess(), 0)
+        ctypes.windll.kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        ctypes.windll.user32.GetGuiResources.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+
+        def tur(n):
+            for _ in range(n):
+                m = mk.Mascot(self.app, "misafir", is_own=False)
+                self.app.mascots.append(m)
+                m.arrive("right", 0.5, 8, 0)
+                self.app.fly_doc((100, 100), (120, 120), 1, 0, lambda: None)
+                surdur(root, 0.05)
+                m.destroy()
+            surdur(root, 0.2)
+        tur(5)
+        once = gdi()
+        tur(25)
+        self.assertLessEqual(gdi() - once, 5)
+
+
+class Cizim(unittest.TestCase):
+    def setUp(self):
+        self.app = kur(mk, root)
+
+    def tearDown(self):
+        temizle(self.app)
+
+    def resim(self, **durum):
+        o = self.app.own
+        o.x, o.y = 600, o.floor()
+        for k, v in durum.items():
+            setattr(o, k, v)
+        w, h = o.layer.w, o.layer.h
+        b = mk.paint(bytearray(w * h * 4), w, h, o.pose_rects(o.pose()))
+        return lambda x, y: tuple(b[(y * w + x) * 4:(y * w + x) * 4 + 4])
+
+    def test_yerdeyken_cevresi_saydam_havadayken_tutulabilir(self):
+        y = mk.CANOPY_H + mk.SPRITE_H // 2
+        self.assertEqual(self.resim()(2, y), (0, 0, 0, 0))
+        px = self.resim()
+        self.app.own.y -= 60
+        self.app.own.vy = 5
+        o = self.app.own
+        w, h = o.layer.w, o.layer.h
+        b = mk.paint(bytearray(w * h * 4), w, h, o.pose_rects(o.pose()))
+        self.assertEqual(tuple(b[(y * w + 2) * 4:(y * w + 2) * 4 + 4]), (0, 0, 0, 1))
+        self.assertEqual(px(w // 2, y), mk_tuple(mk.PALETTES["orijinal"][1]))
+
+    def test_her_aksesuar_ve_durum_cizilir(self):
+        for hat in mk.HATS:
+            for durum in ({}, {"chute": True, "chute_t": 9}, {"rocket": 1, "rocket_lit": True}, {"rocket": -1},
+                          {"files": ["x"]}, {"held": ["x"]}, {"say_to": {"a": 1}}, {"mouth_open": True}):
+                self.resim(hat=hat, **durum)
+                for k, v in {"chute": False, "rocket": 0, "rocket_lit": False, "files": [], "held": [],
+                             "say_to": None, "mouth_open": False}.items():
+                    setattr(self.app.own, k, v)
+
+
+def mk_tuple(renk):
+    return tuple(mk.bgra(renk))
+
+
+@unittest.skipUnless(mk.CLAUDE_OCR, "yazı tanıma kurulu değil")
+class EkranOkuma(unittest.TestCase):
+    """Gerçek ekran yerine elle doldurulan görüntülerle."""
+    def okuyucu(self):
+        r = mk.ScreenReader.__new__(mk.ScreenReader)
+        r.max_side, r.pages, r.masks = 10000, [], []
+        r.reset()
+        r.first, r.screen, r.stride = False, (0, 0, 1024, 256), 2048
+        r.pages = [mk.new_bitmap(1024, 256, 16) for _ in range(2)]
+        r._open = lambda: None
+        self.okunan = []
+        r._read = lambda b: (self.okunan.append(b), [])[1]
+        return r
+
+    def bak(self, r, *kutular):
+        """Sıradaki "ekran görüntüsü": verilen dikdörtgenler beyaz."""
+        def al(masks):
+            r.pages.reverse()
+            dc = r.pages[1][0]
+            mk.G32.PatBlt(dc, 0, 0, 1024, 256, mk.BLACKNESS)
+            for x, y, w, h in kutular:
+                mk.G32.PatBlt(dc, x, y, w, h, 0x00FF0062)
+            mk.G32.GdiFlush()
+        r._grab = al
+        self.okunan.clear()
+        return r.scan()
+
+    def test_yalnizca_durulan_degisiklik_okunur(self):
+        r = self.okuyucu()
+        self.bak(r)
+        self.assertEqual(self.okunan, [])
+        _, taze = self.bak(r, (300, 40, 20, 10))
+        self.assertTrue(taze)
+        self.assertEqual(self.okunan, [], "daha durulmadan okudu")
+        self.bak(r, (300, 40, 20, 10))
+        self.assertEqual(self.okunan, [(128, 8, 640, 88)])
+        self.bak(r, (300, 40, 20, 10))
+        self.assertEqual(self.okunan, [], "değişmeyeni yeniden okudu")
+        r.close()
+
+    def test_oynayan_yer_okunmaz(self):
+        r = self.okuyucu()
+        for i in range(8):
+            self.bak(r, (300, 40, 20 + i, 10))
+            self.assertEqual(self.okunan, [])
+        r.close()
+
+    def test_uzak_degisiklikler_ayri_bolge(self):
+        r = self.okuyucu()
+        k = ((10, 5, 5, 5), (900, 200, 5, 5))
+        self.bak(r, *k)
+        self.bak(r, *k)
+        self.assertEqual(len(self.okunan), 2)
+        r.close()
+
+
+class Bulusma(unittest.TestCase):
+    """İki ayrı App, 127.0.0.1 üzerinden gerçek bağlantıyla."""
+    def test_dosya_ve_mesaj_gidip_doner(self):
+        p1, p2 = bos_port(), bos_port()
+        a = kur(mk, root, port=p1, contacts=[{"name": "B", "addr": f"127.0.0.1:{p2}"}], right="B")
+        b = kur(mk, root, port=p2, contacts=[{"name": "A", "addr": f"127.0.0.1:{p1}"}], left="A")
+        try:
+            self.assertTrue(surdur(root, 6, lambda: a.side_online("right")), "karşı taraf çevrimiçi görünmedi")
+            yol = os.path.join(tempfile.mkdtemp(), "Türkçe not.txt")
+            with open(yol, "w", encoding="utf-8") as f:
+                f.write("merhaba" * 1000)
+            a.own.files = [yol]
+            a.own.x, a.own.vx, a.own.vy, a.own.walk_dir = a.R - 200, 30, -4, 0
+            inen = os.path.join(b.downloads, "Türkçe not.txt")
+            self.assertTrue(surdur(root, 25, lambda: os.path.exists(inen)), "dosya teslim edilmedi")
+            self.assertEqual(os.path.getsize(inen), os.path.getsize(yol))
+            self.assertTrue(surdur(root, 15, lambda: not a.own.away), "maskot eve dönmedi")
+            self.assertEqual(len(b.mascots), 1)
+            self.assertTrue(surdur(root, 15, lambda: a.own.on_ground() and not a.own.busy))
+            self.assertIsNone(a.send_message("B", "selam"))
+            self.assertTrue(surdur(root, 12, lambda: b.cfg["msg_log"]), "mesaj ulaşmadı")
+            self.assertTrue(surdur(root, 8, lambda: any(m.say_bubble for m in b.mascots)), "baloncuk çıkmadı")
+            next(m for m in b.mascots if m.say_bubble).say_bubble.tapped()
+            self.assertTrue(surdur(root, 15, lambda: a.cfg["msg_log"][0].get("seen")), "görüldü bilgisi dönmedi")
+        finally:
+            temizle(a, b)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

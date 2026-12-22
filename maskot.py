@@ -18,9 +18,9 @@ Protokol (TCP, her gönderim yeni bağlantı):
     alıcı her şeyi aldıysa "ok\\n" döner; dönmezse gönderen maskotu geri sektirir.
 """
 
-import argparse
 import copy
 import ctypes
+import importlib.util
 import itertools
 import json
 import math
@@ -38,15 +38,21 @@ import time
 import tkinter as tk
 import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
 import zipfile
 from tkinter import messagebox, ttk
 
-try:
-    import websocket                  # websocket-client: internetten eşleşme için
-except ImportError:
-    websocket = None
+
+def has_module(name):
+    """Modül kurulu mu? Yüklemeden bakar: ağır modüller ilk gerektiğinde, kendi iş parçacığında
+    yüklenir; maskot ekrana daha çabuk gelir."""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+websocket = has_module("websocket")       # websocket-client: internetten eşleşme için
 
 try:
     from tkinterdnd2 import DND_FILES, DND_TEXT, TkinterDnD
@@ -83,6 +89,11 @@ BOUNCE = 0.45
 FLOOR_FRICTION = 0.85
 AIR_DRAG = 0.995
 WALK_SPEED = 1.5
+FPS = 60                  # fizik adımı/sn: gerçek zamana göre atılır, hız her bilgisayarda ve telefonda aynıdır
+REST_MS = 100             # bütün maskotlar dinlenirken döngü aralığı
+HIDDEN_MS = 250           # hiçbiri görünmüyorken (gezmede, tam ekran, oturum kilitli)
+SLACK = 120               # maskot penceresinin yanlardaki payı: yürürken pencere değil, içindeki resim kayar
+IMAGES_MAX = 64           # saklanan maskot resmi (poz) sayısı
 TRANSPARENT = "#010203"   # bu renk pencerede görünmez olur
 PORTAL_W = 4              # kenar şeridinin kalınlığı
 
@@ -259,12 +270,13 @@ FLAME_COLORS = ("#ffb020", "#ff6a00")
 ROCKET_ROW = 7                                       # gövdede başladığı satır
 ROCKET_H = round((ROCKET_ROW + len(ROCKET) - len(SPRITE_BODY) - 2) * SCALE)  # gövdenin altına taşan kısım
 ROCKET_PUSH = 0.55        # roketin ivmesi (kare başına)
-WIN_H = CANOPY_H + SPRITE_H + ROCKET_H
+AIR = round(SPRITE_W * 0.6)                          # havadayken çevresindeki görünmez yakalama payı
+AIR_X = AIR - PAD                                    # payın pencereyi yanlardan taşan kısmı
 
 
 def set_size(name):
     """Boyut ayarı: ölçeği ve ondan türeyen pencere ölçülerini yeniden hesaplar."""
-    global SCALE, SPRITE_W, SPRITE_H, PAD, CANOPY_H, WIN_W, ROCKET_H, WIN_H
+    global SCALE, SPRITE_W, SPRITE_H, PAD, CANOPY_H, WIN_W, ROCKET_H, AIR, AIR_X
     SCALE = SIZES.get(name, SIZES[DEFAULT_SIZE])[1]
     SPRITE_W = round(len(SPRITE_BODY[0]) * SCALE)
     SPRITE_H = round((len(SPRITE_BODY) + 2) * SCALE)
@@ -272,7 +284,8 @@ def set_size(name):
     CANOPY_H = round((len(CANOPY) + STRING_ROWS) * SCALE)
     WIN_W = SPRITE_W + 2 * PAD
     ROCKET_H = round((ROCKET_ROW + len(ROCKET) - len(SPRITE_BODY) - 2) * SCALE)
-    WIN_H = CANOPY_H + SPRITE_H + ROCKET_H
+    AIR = round(SPRITE_W * 0.6)
+    AIR_X = AIR - PAD
 
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff"}
@@ -395,50 +408,161 @@ def zip_folder(folder):
 
 
 # ---------------------------------------------------------------- ekranda "Claude" arama
-CLAUDE_SCAN_MS = 4000      # ekranı bu sıklıkla okur
+CLAUDE_SCAN_MS = 4000      # ekrana bu sıklıkla bakar
+CLAUDE_RECHECK_MS = 1000   # yeni bir şey değiştiyse, durulup durulmadığına bu kadar sonra bakar
+CLAUDE_IDLE_MS = 12000     # bilgisayara bir dakikadır dokunulmuyorsa seyrek bakar
 CLAUDE_STAY = 30           # yazının üstünde en çok bu kadar sn durur
 CLAUDE_COOLDOWN = 20       # iki zıplama arasında en az bu kadar sn
 CLAUDE_FORGET = 60         # üstünden indiği yazıya bu kadar sn tekrar zıplamaz
-try:
-    import asyncio
-    from PIL import Image, ImageGrab
-    from winrt.windows.graphics.imaging import BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap
-    from winrt.windows.media.ocr import OcrEngine
-    from winrt.windows.storage.streams import DataWriter
-    CLAUDE_OCR = True
-except Exception:
-    CLAUDE_OCR = False
+CLAUDE_OCR = has_module("PIL") and has_module("winrt.windows.media.ocr")
 
 
-def claude_boxes():
-    """Tüm ekranlardaki "Claude" geçen kelimelerin ekran koordinatları: [(x, y, w, h), ...].
-    Ekran görüntüsü sadece bellekte işlenir, hiçbir yere kaydedilmez ya da gönderilmez."""
-    u = ctypes.windll.user32
-    ox, oy = u.GetSystemMetrics(76), u.GetSystemMetrics(77)      # sanal masaüstünün sol üstü
-    img = ImageGrab.grab(all_screens=True)
-    scale = 1
-    if max(img.size) > OcrEngine.max_image_dimension:
-        scale = OcrEngine.max_image_dimension / max(img.size)
-        img = img.resize((int(img.width * scale), int(img.height * scale)))
-    r, g, b = img.convert("RGB").split()
-    bgra = Image.merge("RGBA", (b, g, r, Image.new("L", img.size, 255))).tobytes()
+class ScreenReader:
+    """Ekranlarda "Claude" kelimesini arar. Ekran görüntüsü sadece bellekte işlenir, hiçbir yere
+    kaydedilmez ya da gönderilmez.
 
-    async def run():
+    Yazı tanıma pahalıdır (bütün ekran ~400 ms işlemci). Bu yüzden ilk bakıştan sonra yalnızca
+    değişen ve durulmuş kareler okunur: önceki görüntüyle karşılaştırılır, oynayıp duran yerler
+    (video, imleç) atlanır. Kendi iş parçacığında kullanılır."""
+    TILE_W, TILE_H = 256, 32
+    MARGIN_X, MARGIN_Y = 128, 24          # kelime kare sınırında bölünmesin
+    NOISY = 3                             # üst üste bu kadar kez değişen kare "oynuyor" sayılır
+
+    def __init__(self):
+        from winrt.windows.media.ocr import OcrEngine
+        self.engine = OcrEngine.try_create_from_user_profile_languages()
+        if not self.engine:
+            raise OSError("Windows'ta yazı tanıma dili kurulu değil")
+        self.max_side = OcrEngine.max_image_dimension
+        self.screen = None                # (x, y, genişlik, yükseklik): sanal masaüstü
+        self.pages = []                   # iki görüntü: [(dc, bitmap, adres), ...]; sonuncusu en yeni
+        self.reset()
+
+    def reset(self):
+        self.boxes, self.streak, self.pending, self.masks, self.first = [], {}, set(), [], True
+
+    def close(self):
+        for dc, bmp, _ in self.pages:
+            G32.DeleteDC(dc)
+            G32.DeleteObject(bmp)
+        self.pages, self.screen = [], None
+        self.reset()
+
+    def _open(self):
+        screen = tuple(U32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+        if screen == self.screen:
+            return
+        self.close()                      # ilk kez ya da monitör düzeni değişti
+        self.screen = screen
+        self.stride = (screen[2] * 2 + 3) // 4 * 4
+        for _ in range(2):
+            self.pages.append(new_bitmap(screen[2], screen[3], 16))
+
+    def _grab(self, masks):
+        """Yeni görüntüyü alır. masks: kendi pencerelerimiz; onların altı değişmemiş sayılır."""
+        self.pages.reverse()
+        (old, _, _), (new, _, _) = self.pages
+        x, y, w, h = self.screen
+        sdc = U32.GetDC(None)
+        ok = G32.BitBlt(new, 0, 0, w, h, sdc, x, y, SRCCOPY)
+        U32.ReleaseDC(None, sdc)
+        if not ok:
+            raise OSError("ekran görüntüsü alınamadı")
+        for l, t, r, b in self.masks:     # az önce kendi penceremizin durduğu yer
+            G32.BitBlt(old, l - x, t - y, r - l, b - t, new, l - x, t - y, SRCCOPY)
+        for l, t, r, b in masks:
+            for dc in (old, new):
+                G32.PatBlt(dc, l - x, t - y, r - l, b - t, BLACKNESS)
+        self.masks = masks
+        G32.GdiFlush()
+
+    def _changed(self):
+        """İki görüntü arasında farklı kareler: {(satır, sütun), ...}."""
+        from PIL import Image, ImageChops
+        (_, _, old), (_, _, new) = self.pages
+        out, w, h, st = set(), self.screen[2], self.screen[3], self.stride
+        for row in range((h + self.TILE_H - 1) // self.TILE_H):
+            off, lines = row * self.TILE_H * st, min(self.TILE_H, h - row * self.TILE_H)
+            n = lines * st
+            if not CRT.memcmp(old + off, new + off, n):
+                continue                  # şerit baştan sona aynı
+            a, b = (Image.frombuffer("L", (st, lines), (ctypes.c_char * n).from_address(p + off), "raw", "L", 0, 1)
+                    for p in (old, new))
+            diff = ImageChops.difference(a, b)
+            tw = self.TILE_W * 2
+            for col in range((w + self.TILE_W - 1) // self.TILE_W):
+                if diff.crop((col * tw, 0, min(st, (col + 1) * tw), lines)).getbbox():
+                    out.add((row, col))
+        return out
+
+    def _regions(self, tiles):
+        """Yan yana kareleri tek dikdörtgende toplar (pay eklenmiş hâliyle): [(l, t, r, b), ...]."""
+        _, _, w, h = self.screen
+        left, out = set(tiles), []
+        while left:
+            group, todo = [], [left.pop()]
+            while todo:
+                r, c = todo.pop()
+                group.append((r, c))
+                for n in ((r - 1, c), (r + 1, c), (r, c - 1), (r, c + 1)):
+                    if n in left:
+                        left.remove(n)
+                        todo.append(n)
+            rows, cols = [g[0] for g in group], [g[1] for g in group]
+            out.append((max(0, min(cols) * self.TILE_W - self.MARGIN_X), max(0, min(rows) * self.TILE_H - self.MARGIN_Y),
+                        min(w, (max(cols) + 1) * self.TILE_W + self.MARGIN_X),
+                        min(h, (max(rows) + 1) * self.TILE_H + self.MARGIN_Y)))
+        if sum((r - l) * (b - t) for l, t, r, b in out) > w * h * 0.6:
+            return [(0, 0, w, h)]         # çoğu değişmiş: tek seferde oku
+        return out
+
+    def _read(self, region):
+        """Bölgedeki "Claude" geçen kelimelerin ekran koordinatları."""
+        from PIL import Image
+        from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
+        from winrt.windows.storage.streams import DataWriter
+        l, t, r, b = region
+        n = (b - t - 1) * self.stride + (r - l) * 2
+        mem = (ctypes.c_char * n).from_address(self.pages[1][2] + t * self.stride + l * 2)
+        img = Image.frombytes("RGB", (r - l, b - t), bytes(mem) + bytes(self.stride), "raw", "BGR;15",
+                              self.stride, 1).convert("L")
+        scale = min(1, self.max_side / max(img.size))
+        if scale < 1:
+            img = img.resize((int(img.width * scale), int(img.height * scale)))
         w = DataWriter()
-        w.write_bytes(bgra)
-        bmp = SoftwareBitmap.create_copy_from_buffer(w.detach_buffer(), BitmapPixelFormat.BGRA8,
-                                                     img.width, img.height, BitmapAlphaMode.PREMULTIPLIED)
-        engine = OcrEngine.try_create_from_user_profile_languages()
-        return await engine.recognize_async(bmp) if engine else None
-    res = asyncio.run(run())
-    out = []
-    for line in (res.lines if res else []):
-        for word in line.words:
-            if "claude" in word.text.lower():
-                rc = word.bounding_rect
-                out.append((int(ox + rc.x / scale), int(oy + rc.y / scale),
-                            int(rc.width / scale), int(rc.height / scale)))
-    return out
+        w.write_bytes(img.tobytes())
+        bmp = SoftwareBitmap.create_copy_from_buffer(w.detach_buffer(), BitmapPixelFormat.GRAY8, img.width, img.height)
+        ox, oy = self.screen[0] + l, self.screen[1] + t
+        out = []
+        for line in self.engine.recognize_async(bmp).get().lines:
+            for word in line.words:
+                if "claude" in word.text.lower():
+                    rc = word.bounding_rect
+                    out.append((int(ox + rc.x / scale), int(oy + rc.y / scale),
+                                int(rc.width / scale), int(rc.height / scale)))
+        return out
+
+    def scan(self, masks=()):
+        """Bir kez bakar. (kutular, yeni bir şey değişti mi) döner."""
+        self._open()
+        self._grab(list(masks))
+        if self.first:
+            self.first = False
+            self.boxes = self._read((0, 0, self.screen[2], self.screen[3]))
+            return self.boxes, False
+        changed = self._changed()
+        ready, self.pending = self.pending - changed, changed        # durulanlar okunur
+        self.streak = {t: self.streak.get(t, 0) + 1 for t in changed}
+        x, y = self.screen[:2]
+
+        def tile(b):
+            return (b[1] + b[3] // 2 - y) // self.TILE_H, (b[0] + b[2] // 2 - x) // self.TILE_W
+        self.boxes = [b for b in self.boxes if self.streak.get(tile(b), 0) < self.NOISY]
+        for l, t, r, b in self._regions(ready):
+            self.boxes = [q for q in self.boxes if not (q[0] - x >= l and q[1] - y >= t
+                                                        and q[0] + q[2] - x <= r and q[1] + q[3] - y <= b)]
+            self.boxes += [q for q in self._read((l, t, r, b)) if q not in self.boxes]
+        return self.boxes, any(n == 1 for n in self.streak.values())
 
 
 # Tarayıcı adres çubuğu "https://" kısmını gizler: "youtube.com/watch?v=..." da bağlantı sayılır.
@@ -703,6 +827,170 @@ class MONITORINFO(ctypes.Structure):
     _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", ctypes.c_ulong)]
 
 
+# Kendi DLL nesnelerimiz: ctypes.windll'inkiler bütün kütüphanelerle ortaktır, imza ayarları karışabilir
+U32, G32, K32, WINMM, CRT = (ctypes.WinDLL(n) for n in ("user32", "gdi32", "kernel32", "winmm", "msvcrt"))
+_P, _I, _U = ctypes.c_void_p, ctypes.c_int, ctypes.c_uint
+SRCCOPY, BLACKNESS = 0x00CC0020, 0x00000042
+
+
+class POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+class BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_int32), ("biHeight", ctypes.c_int32),
+                ("biPlanes", ctypes.c_uint16), ("biBitCount", ctypes.c_uint16), ("biCompression", ctypes.c_uint32),
+                ("biSizeImage", ctypes.c_uint32), ("biXPels", ctypes.c_int32), ("biYPels", ctypes.c_int32),
+                ("biClrUsed", ctypes.c_uint32), ("biClrImportant", ctypes.c_uint32)]
+
+
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint32)]
+
+
+ENUM_PROC = ctypes.WINFUNCTYPE(ctypes.c_int, _P, _P)
+for _dll, _name, _res, _args in (
+        (U32, "GetDC", _P, [_P]), (U32, "ReleaseDC", _I, [_P, _P]),
+        (U32, "GetWindowLongPtrW", ctypes.c_ssize_t, [_P, _I]),
+        (U32, "SetWindowLongPtrW", ctypes.c_ssize_t, [_P, _I, ctypes.c_ssize_t]),
+        (U32, "UpdateLayeredWindow", _I, [_P, _P, _P, _P, _P, _P, ctypes.c_uint32, _P, ctypes.c_uint32]),
+        (U32, "EnumWindows", _I, [ENUM_PROC, _P]), (U32, "IsWindowVisible", _I, [_P]),
+        (U32, "GetWindowThreadProcessId", ctypes.c_uint32, [_P, _P]), (U32, "GetWindowRect", _I, [_P, _P]),
+        (U32, "OpenInputDesktop", _P, [ctypes.c_uint32, _I, ctypes.c_uint32]), (U32, "CloseDesktop", _I, [_P]),
+        (G32, "CreateCompatibleDC", _P, [_P]), (G32, "DeleteDC", _I, [_P]), (G32, "DeleteObject", _I, [_P]),
+        (G32, "SelectObject", _P, [_P, _P]), (G32, "CreateDIBSection", _P, [_P, _P, _U, _P, _P, ctypes.c_uint32]),
+        (G32, "BitBlt", _I, [_P, _I, _I, _I, _I, _P, _I, _I, ctypes.c_uint32]),
+        (G32, "PatBlt", _I, [_P, _I, _I, _I, _I, ctypes.c_uint32]),
+        (K32, "GetTickCount", ctypes.c_uint32, []),
+        (CRT, "memcmp", _I, [_P, _P, ctypes.c_size_t])):
+    _fn = getattr(_dll, _name)
+    _fn.restype, _fn.argtypes = _res, _args
+
+
+def new_bitmap(w, h, bits):
+    """Belleğine doğrudan yazılabilen/okunabilen resim: (dc, bitmap, piksellerin adresi)."""
+    dc = G32.CreateCompatibleDC(None)
+    head = BITMAPINFOHEADER(40, w, -h, 1, bits, 0, 0, 0, 0, 0, 0)       # eksi yükseklik: üst satır başta
+    addr = ctypes.c_void_p()
+    bmp = G32.CreateDIBSection(None, ctypes.byref(head), 0, ctypes.byref(addr), None, 0)
+    if not dc or not bmp:
+        raise OSError("resim belleği açılamadı")
+    G32.SelectObject(dc, bmp)
+    return dc, bmp, addr.value
+
+
+def own_window_rects(skip=()):
+    """Bu programın ekranda görünen pencereleri: [(l, t, r, b), ...] (her iş parçacığından çağrılabilir)."""
+    out, pid, me = [], ctypes.c_uint32(), os.getpid()
+
+    def cb(hwnd, _):
+        U32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == me and hwnd not in skip and U32.IsWindowVisible(hwnd):
+            r = RECT()
+            U32.GetWindowRect(hwnd, ctypes.byref(r))
+            if r.r > r.l and r.b > r.t:
+                out.append((r.l, r.t, r.r, r.b))
+        return 1
+    U32.EnumWindows(ENUM_PROC(cb), None)
+    return out
+
+
+def input_idle():
+    """Klavye ya da fareye en son kaç saniye önce dokunuldu."""
+    i = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+    if not U32.GetLastInputInfo(ctypes.byref(i)):
+        return 0
+    return ((K32.GetTickCount() - i.dwTime) & 0xFFFFFFFF) / 1000
+
+
+def screen_locked():
+    """Oturum kilitli mi (ya da yönetici onayı ekranı mı açık)? O sırada ekranı kimse görmez."""
+    d = U32.OpenInputDesktop(0, 0, 0x0100)
+    if d:
+        U32.CloseDesktop(d)
+    return not d
+
+
+_BGRA = {}
+
+
+def bgra(color):
+    """"#rrggbb" → pencere resmindeki 4 bayt (tam opak)."""
+    px = _BGRA.get(color)
+    if px is None:
+        r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+        px = _BGRA[color] = bytes((b, g, r, 255))
+    return px
+
+
+def paint(buf, w, h, rects):
+    """rects: (x0, y0, x1, y1, 4 bayt renk). Taşan kısım kırpılır; komşu dikdörtgenler arasında boşluk kalmaz."""
+    stride = w * 4
+    for x0, y0, x1, y1, px in rects:
+        x0, y0 = max(0, int(x0 + 0.5)), max(0, int(y0 + 0.5))
+        x1, y1 = min(w, int(x1 + 0.5)), min(h, int(y1 + 0.5))
+        if x1 > x0:
+            row = px * (x1 - x0)
+            n = len(row)
+            for o in range(y0 * stride + x0 * 4, y1 * stride, stride):
+                buf[o:o + n] = row
+    return buf
+
+
+class Layer:
+    """Bir Tk penceresini piksel piksel saydam yapar. Resim ve konum Windows'a tek çağrıda verilir
+    (UpdateLayeredWindow): Tk'nın pencere taşımasından kat kat ucuzdur. Tamamen saydam yer tıklamayı
+    alttaki uygulamaya geçirir; fare olayları ve sürükle-bırak Tk'da çalışmaya devam eder.
+
+    slack: pencerenin resimden iki yana fazlalığı. Yana doğru küçük adımlarda pencere yerinde durur,
+    resim içinde kayar; pencere taşımak resim göstermekten pahalıdır."""
+
+    def __init__(self, win, w, h, slack=0):
+        self.win, self.hwnd, self.slack, self.small, self.wide = win, None, slack, None, None
+        self.pos, self.src = POINT(), POINT(0, 0)
+        self.blend = (ctypes.c_ubyte * 4)(0, 0, 255, 1)        # AC_SRC_OVER, tam opaklık, piksel saydamlığı
+        self.resize(w, h)
+
+    def resize(self, w, h):
+        self.free()
+        self.w, self.h, self.size = w, h, POINT(w + 2 * self.slack, h)
+        self.small = new_bitmap(w, h, 32)                       # resmin kendisi
+        self.wide = new_bitmap(w + 4 * self.slack, h, 32) if self.slack else self.small   # ortasında resim
+        self.at = None
+        self.win.geometry(f"{self.size.x}x{h}")
+        self.win.update_idletasks()
+        self.hwnd = None
+
+    def free(self):
+        for dc, bmp, _ in {self.small, self.wide} - {None}:
+            G32.DeleteDC(dc)
+            G32.DeleteObject(bmp)
+        self.small = self.wide = None
+
+    def show(self, x, y, image=None):
+        """Resmin sol üstünü (x, y)'ye koyar; image verilirse (w*h*4 bayt) resmi de değiştirir."""
+        if image is not None:
+            ctypes.memmove(self.small[2], (ctypes.c_char * len(image)).from_buffer(image), len(image))
+            if self.slack:
+                G32.BitBlt(self.wide[0], 2 * self.slack, 0, self.w, self.h, self.small[0], 0, 0, SRCCOPY)
+        room, by = 2 * self.slack, ctypes.byref
+        off = x - self.pos.x                                    # resmin pencere içindeki yeri
+        if self.at is None or y != self.pos.y or not 0 <= off <= room:
+            right = self.at is None or x >= self.at             # gittiği yöne doğru yer aç
+            off = 0 if right else room
+            self.pos.x, self.pos.y = x - off, y
+        self.at, self.src.x = x, room - off
+        for _ in range(2):
+            if self.hwnd is None:
+                self.hwnd = int(self.win.frame(), 16)
+                style = U32.GetWindowLongPtrW(self.hwnd, -20)
+                U32.SetWindowLongPtrW(self.hwnd, -20, style | 0x80000)               # WS_EX_LAYERED
+            if U32.UpdateLayeredWindow(self.hwnd, None, by(self.pos), by(self.size), self.wide[0], by(self.src),
+                                       0, self.blend, 2):
+                return
+            self.hwnd = None              # Tk pencereyi yeniden oluşturmuş olabilir: bir kez daha dene
+
+
 def work_area():
     r = RECT()
     ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(r), 0)
@@ -864,6 +1152,7 @@ def version_tuple(text):
 
 def fetch_latest_release():
     """GitHub'daki son sürümün bilgisi: {"version", "notes", "url", "size"} (exe eki yoksa url None)."""
+    import urllib.request
     req = urllib.request.Request(
         f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest",
         headers={"User-Agent": "AgMaskotu-Updater", "Accept": "application/vnd.github+json"})
@@ -883,6 +1172,7 @@ def fetch_latest_release():
 
 
 def download(url, dest, expected_size):
+    import urllib.request
     req = urllib.request.Request(url, headers={"User-Agent": "AgMaskotu-Updater"})
     with urllib.request.urlopen(req, timeout=30) as r, open(dest, "wb") as out:
         shutil.copyfileobj(r, out, 65536)
@@ -1058,6 +1348,7 @@ class Cloud:
 
     def request(self, method, path, body=None, data=None, length=None, timeout=20):
         """(durum kodu, JSON yanıt) döner; ağ hatasında durum 0."""
+        import urllib.request
         h = self.headers()
         if body is not None:
             data = json.dumps(body).encode("utf-8")
@@ -1082,6 +1373,7 @@ class Cloud:
 
     # --- olay bağlantısı
     def _loop(self):
+        import websocket
         delay = 2
         while True:
             started = time.time()
@@ -1156,6 +1448,7 @@ class Cloud:
 
     # --- alma
     def _download(self, ev):
+        import urllib.request
         tmp = tempfile.mkdtemp(prefix="maskot_")
         paths = []
         try:
@@ -1256,19 +1549,21 @@ class Mascot:
         self.say_id = ""              # misafir: mesajın gönderendeki kimliği (dönerken geri bildirilir)
         self.say_seen = False         # misafir: mesaja dokunuldu mu
         self.say_bubble = None
-        self.drawn_look = None        # boştayken son çizilen görünüm (gereksiz çizimi atlamak için)
-        self.drawn_geo = None
+        self.drawn = None             # ekrandaki görünüm (poz); aynıysa yeniden çizilmez
+        self.drawn_at = None          # pencerenin ekrandaki yeri
         self.squash = 0.0             # + basık (yere çarpınca), − uzamış (zıplarken)
         self.dust = []                # yere inince kalkan toz: [x, y, vx, vy, ömür] (pencere içinde)
         self.glance_dir, self.glance_until = 0, 0                # boştayken etrafa bakınma
 
+        # Pencere maskottan büyük: üstünde paraşüt/şapka, çevresinde havadayken görünmez yakalama payı
+        # durur (tam saydam yer tıklamayı alttaki uygulamaya geçirir). Resmi Layer çizer; tuval
+        # yalnızca fare ve sürükle-bırak olaylarını alır.
         self.win = tk.Toplevel(app.root)
+        self.win.withdraw()
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
-        self.win.attributes("-transparentcolor", TRANSPARENT)
-        self.canvas = tk.Canvas(self.win, width=WIN_W, height=WIN_H, bg=TRANSPARENT,
-                                highlightthickness=0, cursor="hand2")
-        self.canvas.pack()
+        self.canvas = tk.Canvas(self.win, highlightthickness=0, cursor="hand2")
+        self.canvas.place(x=0, y=0, relwidth=1, relheight=1)
         self.canvas.bind("<ButtonPress-1>", self.on_press)
         self.canvas.bind("<B1-Motion>", self.on_drag)
         self.canvas.bind("<ButtonRelease-1>", self.on_release)
@@ -1281,21 +1576,7 @@ class Mascot:
             self.canvas.dnd_bind("<<DropEnter>>", self.on_drop_enter)
             self.canvas.dnd_bind("<<DropLeave>>", self.on_drop_leave)
             self.canvas.dnd_bind("<<Drop>>", self.on_drop)
-        # Havadayken yakalama payı: maskot penceresinin saydam kısmı tıklamayı alttaki uygulamaya
-        # geçirir, uçan maskotu tutmak zorlaşır. Havadayken arkasında neredeyse görünmez (%1)
-        # daha büyük bir pencere durur; tıklanınca maskotun kendisine basılmış gibi davranır.
-        self.hit = tk.Toplevel(app.root)
-        self.hit.overrideredirect(True)
-        self.hit.attributes("-topmost", True)
-        self.hit.attributes("-alpha", 0.01)
-        self.hit.configure(bg="black", cursor="hand2")
-        self.hit.withdraw()
-        self.hit_shown = False
-        self.hit.bind("<ButtonPress-1>", self.on_press)
-        self.hit.bind("<B1-Motion>", self.on_drag)
-        self.hit.bind("<ButtonRelease-1>", self.on_release)
-        self.hit.bind("<Double-Button-1>", self.on_double)
-        self.hit.bind("<Button-3>", lambda e: app.open_settings(self))
+        self.layer = Layer(self.win, *self.win_size(), slack=SLACK)
 
         pl, pt, pr, pb = app.primary
         self.x = (pl + pr) / 2 - SPRITE_W / 2 + random.randint(-200, 200)
@@ -1328,16 +1609,29 @@ class Mascot:
         self.typing = False
         self.perched = None           # ekrandaki "Claude" yazısının üstünde duruyor: (x, y, w, h)
         self.perched_at = 0
+        self.air = False              # yakalama payı açık mı
+        if is_own:                    # misafir, arrive() ile kendi rengiyle ve kenarda görünür
+            self.draw()
+            if not app.fs_hidden:
+                self.win.deiconify()
 
     # ---------------------------------------------------- yaşam döngüsü
+    @staticmethod
+    def win_size():
+        return WIN_W + 2 * AIR_X, CANOPY_H + SPRITE_H + AIR
+
+    def resize(self):
+        """Boyut ayarı değişti: pencere ve resimler yeni ölçekle yeniden çizilir."""
+        self.layer.resize(*self.win_size())
+        self.drawn = self.drawn_at = None
+
     def hide(self):
         self.away = True
         self.win.withdraw()
-        self.place_hit(False)
 
     def destroy(self):
+        self.layer.free()
         self.win.destroy()
-        self.hit.destroy()
         if self in self.app.mascots:
             self.app.mascots.remove(self)
 
@@ -1358,8 +1652,10 @@ class Mascot:
         self.target_x = self.on_arrive = self.exiting_side = None
         self.rocket, self.rocket_lit = 0, False
         self.last_touch = time.time()
+        self.draw()                                    # önce yeni yerine, sonra görünür: eski yerinde parlamasın
         if not self.app.fs_hidden:                     # tam ekran varken görünmez kalır
             self.win.deiconify()
+        self.app.wake()
 
     def mouth_pos(self):
         return self.x + SPRITE_W / 2, self.y + 4.5 * SCALE
@@ -1392,120 +1688,144 @@ class Mascot:
             return 1 if self.vx > 0 else -1
         return self.glance_dir if time.time() < self.glance_until else 0
 
-    def draw(self):
-        c = self.canvas
-        # Yerde boş dururken yalnızca yavaş bir nefes var: 60 yerine 20 kare/sn yeter
-        calm = (self.on_ground() and not self.walk_dir and not self.dust and abs(self.squash) < 0.01
-                and not (self.dragging or self.scripted or self.rocket or self.chute or self.busy or self.mouth_open))
-        look = (self.color, self.hat, len(self.files), len(self.held), time.time() < self.blink_until, self.look_dir())
-        if calm and look == self.drawn_look and self.frame % 3:
-            return
-        self.drawn_look = look if calm else None
-        c.delete("all")
+    def resting(self):
+        """Yerde (ya da bir yazının üstünde) kendi hâlinde duruyor mu? Yalnızca yavaş bir nefes ve göz
+        kırpma vardır; döngü o zaman saniyede 60 yerine 10 kez döner."""
+        if self.dragging or self.walk_dir or self.dust or self.typing or self.rocket or self.chute:
+            return False
+        if self.scripted:
+            return bool(self.perched)
+        return (self.on_ground() and not self.vx and abs(self.squash) < 0.01 and self.target_x is None
+                and (not self.busy or bool(self.say_bubble)))
+
+    def strolling(self):
+        """Boşta, ağır ağır yürüyor: saniyede 30 kare yeter."""
+        return (bool(self.walk_dir) and self.on_ground() and not (self.busy or self.dragging or self.scripted
+                or self.rocket or self.dust or self.typing) and abs(self.squash) < 0.01)
+
+    def pose(self):
+        """Görünüşü belirleyen her şey (yeri ve tozu hariç). Aynı poz aynı resimdir: bir kez çizilip saklanır."""
+        now, step = time.time(), (self.frame // 8) % 2
         grounded = self.on_ground() and not self.dragging and not self.scripted
         sq = self.squash
         if grounded and not self.walk_dir and not self.busy and not self.rocket:
             sq += 0.035 * math.sin(self.frame * 0.07)            # boştayken nefes alıp verir
+        legs = 2 if self.rocket else 1 if self.walk_dir and step else 0
+        carry = ("held" if self.held else "say+file" if self.say_to and self.files else
+                 "say" if self.say_to else "file" if self.files else "")
+        if self.chute:                                           # paraşüt varken başının üstünde yer yok
+            carry = ""
+        air = not (self.on_ground() or self.busy or self.rocket or self.scripted or self.dragging) \
+            or (self.dragging and self.air)                      # sürüklerken bırakılana kadar kalır
+        self.air = air
+        return (SCALE, self.color, self.hat, legs, bool(self.walk_dir and grounded and step), now < self.blink_until,
+                self.look_dir(), bool(self.files), self.mouth_open, self.rocket,
+                self.rocket_lit and 1 + (self.frame // 3) % 2, min(self.chute_t, 6) if self.chute else None,
+                carry, bool(carry) and (self.frame // 10) % 2, air, round(sq * 96))
+
+    def draw(self):
+        if self.app.fs_hidden:                                   # tam ekran var: kimse görmüyor
+            self.drawn = None
+            return
+        pose, at = self.pose(), (math.floor(self.x) - PAD - AIR_X, math.floor(self.y) - CANOPY_H)
+        if pose == self.drawn and at == self.drawn_at and not self.dust:
+            return
+        img = None
+        if pose != self.drawn or self.dust:
+            images = self.app.images
+            img = images.get(pose)
+            if img is None:
+                if len(images) >= IMAGES_MAX:
+                    del images[next(iter(images))]               # en eskisi
+                img = images[pose] = paint(bytearray(self.layer.w * self.layer.h * 4), self.layer.w, self.layer.h,
+                                           self.pose_rects(pose))
+            if self.dust:                                        # yere inişte kalkan toz
+                px = bgra(DUST_COLOR)
+                img = paint(bytearray(img), self.layer.w, self.layer.h,
+                            [(AIR_X + d[0] - 1 - d[4] / 10, d[1] - 1 - d[4] / 10,
+                              AIR_X + d[0] + 1 + d[4] / 10, d[1] + 1 + d[4] / 10, px) for d in self.dust])
+        self.layer.show(*at, img)
+        self.drawn, self.drawn_at = None if self.dust else pose, at
+
+    @staticmethod
+    def pose_rects(pose):
+        """Pozun dikdörtgenleri: (x0, y0, x1, y1, renk), alttan üste."""
+        (_, color, hat, legs, up, blinking, look, full, mouth_open, rocket, flame, chute, carry, tilt, air, sq) = pose
+        sq /= 96
         rows_total = len(SPRITE_BODY) + 2
         cw, chh = SCALE * (1 + sq * 0.6), SCALE * (1 - sq)        # basıkken yayvan, uzarken ince
-        cx, bottom = PAD + SPRITE_W / 2, CANOPY_H + SPRITE_H
-        walking = self.walk_dir and grounded
-        bob = SCALE * 0.4 if walking and (self.frame // 8) % 2 else 0   # yürürken gövde iner kalkar
+        cx, bottom = AIR_X + PAD + SPRITE_W / 2, CANOPY_H + SPRITE_H
+        bob = SCALE * 0.4 if up else 0                           # yürürken gövde iner kalkar
+        out = []
 
-        def px(row, col, color, n=1, h=1):                   # n: yan yana aynı renkli piksel sayısı
+        def px(row, col, color, n=1, h=1):                       # n: yan yana aynı renkli piksel sayısı
             x0 = cx + (col - 6) * cw
             y0 = bottom - (rows_total - row) * chh - (bob if row < len(SPRITE_BODY) else 0)
-            c.create_rectangle(x0, y0, x0 + n * cw + 0.4, y0 + h * chh + 0.4, fill=color, width=0)
+            out.append((x0, y0, x0 + n * cw, y0 + h * chh, bgra(color)))
 
-        _, body, eye, mouth = palette_of(self.color)
-        blinking = time.time() < self.blink_until
-        legs = LEGS_A if (self.frame // 8) % 2 == 0 or self.walk_dir == 0 else LEGS_B
-        if self.rocket:
-            legs = []                                    # rokete oturdu: bacaklar roketin içinde
-        look = self.look_dir()
-        eyes = []
-        for row, line in enumerate(SPRITE_BODY + legs):
+        def art(lines, colors, x0, y0, s=DOC_SCALE):
+            for r, line in enumerate(lines):
+                for col, n, ch in runs(line, colors):
+                    out.append((x0 + col * s, y0 + r * s, x0 + (col + n) * s, y0 + (r + 1) * s, bgra(colors[ch])))
+
+        if air:                                                  # görünmez ama tutulabilir (saydamlık 1/255)
+            out.append((0, CANOPY_H - AIR, WIN_W + 2 * AIR_X, bottom + AIR, b"\0\0\0\1"))
+        _, body, eye, mouth = palette_of(color)
+        lines = SPRITE_BODY + (LEGS_A, LEGS_B, [])[legs]         # rokete oturunca bacaklar roketin içinde
+        for row, line in enumerate(lines):
             for col, n, _ in runs(line.replace("E", "X"), "X"):
                 px(row, col, body, n)
-            for col, ch in enumerate(line):
-                if ch == "E" and not blinking and not (self.chute and row == 2):
-                    eyes.append((row, col + look))
-        for row, col in eyes:
-            px(row, col, eye)
-        _, hat_row, hat_lines, _ = HATS.get(self.hat, HATS[DEFAULT_HAT])
-        for row, col, n, h, color in hat_pixels(self.hat, body, body if blinking else eye):
-            px(row, col, color, n, h)
-        for d in self.dust:                              # yere inişte kalkan toz
-            s = 2 + d[4] / 5
-            c.create_rectangle(d[0] - s / 2, d[1] - s / 2, d[0] + s / 2, d[1] + s / 2, fill=DUST_COLOR, width=0)
-        if self.rocket:
-            flame = FLAME_COLORS[(self.frame // 3) % 2]
+        if up:                                                   # inip kalkan gövdeyle bacak arasında boşluk kalmasın
+            for col, n, _ in runs(lines[len(SPRITE_BODY)], "X"):
+                x0, y0 = cx + (col - 6) * cw, bottom - 2 * chh
+                out.append((x0, y0 - bob, x0 + n * cw, y0, bgra(body)))
+        if not blinking:
+            for row, line in enumerate(SPRITE_BODY):
+                if chute is None or row != 2:                    # paraşütte gözler kısık
+                    for col, n, _ in runs(line, "E"):
+                        px(row, col + look, eye, n)
+        _, hat_row, hat_lines, _ = HATS.get(hat, HATS[DEFAULT_HAT])
+        for row, col, n, h, c in hat_pixels(hat, body, body if blinking else eye):
+            px(row, col, c, n, h)
+        if rocket:
+            colors = dict(ROCKET_COLORS, F=FLAME_COLORS[flame - 1]) if flame else ROCKET_COLORS   # alev titrer
             for r, line in enumerate(ROCKET):
-                if self.rocket < 0:
-                    line = line[::-1]                    # sola giderken aynala
-                for col, ch in enumerate(line):
-                    if ch == "F":
-                        if self.rocket_lit:              # alev sadece motor çalışınca, titreyerek
-                            px(ROCKET_ROW + r, col - 2, flame)
-                    elif ch in ROCKET_COLORS:
-                        px(ROCKET_ROW + r, col - 2, ROCKET_COLORS[ch])
-        if self.files:                                   # dolu ağız: şiş yanaklar
-            for row in CHEEK_ROWS:
-                px(row, -1, body)
-                px(row, len(SPRITE_BODY[0]), body)
-        if self.mouth_open:
+                for col, n, ch in runs(line[::-1] if rocket < 0 else line, colors):               # sola giderken aynala
+                    px(ROCKET_ROW + r, col - 2, colors[ch], n)
+        if full:                                                 # dolu ağız: şiş yanaklar
+            for col in (-1, len(SPRITE_BODY[0])):
+                px(CHEEK_ROWS[0], col, body, 1, len(CHEEK_ROWS))
+        if mouth_open:
             for row, col in MOUTH_PIXELS:
                 px(row, col, mouth)
-        if self.chute:
-            self.draw_chute()
-        elif (self.files or self.say_to) and not self.held:
+        mid = AIR_X + WIN_W / 2
+        if chute is not None:
+            cell = SCALE * min(1.0, 0.3 + chute / 8)             # açılırken genişler
+            left, top_b = mid - len(CANOPY[0]) * cell / 2, len(CANOPY) * SCALE
+            for sx, ex in ((left + cell / 2, AIR_X + PAD + SCALE), (mid, mid),
+                           (left + (len(CANOPY[0]) - 0.5) * cell, AIR_X + PAD + SPRITE_W - SCALE)):
+                steps = max(1, int(CANOPY_H - top_b))
+                for i in range(steps):                           # ip: her satırda bir piksel
+                    x = int(sx + (ex - sx) * i / steps)
+                    out.append((x, top_b + i, x + 1, top_b + i + 1, bgra(STRING)))
+            for r, line in enumerate(CANOPY):
+                for col, n, ch in runs(line, "CW"):
+                    out.append((left + col * cell, r * SCALE, left + (col + n) * cell, (r + 1) * SCALE,
+                                bgra(CHUTE_ORANGE if ch == "C" else CHUTE_CREAM)))
+        elif carry == "held":                                    # başının üstünde dosya
+            art(DOC, DOC_COLORS, mid - len(DOC[0]) * DOC_SCALE / 2, CANOPY_H - len(DOC) * DOC_SCALE - 2 + 2 * tilt)
+        elif carry:
             # ağzında dosya: ünlem; mesaj götürüyor: zarf. Şapka varsa ünlem yana, zarf yukarı kayar.
             hatted = bool(hat_lines) and hat_row < 0
-            bob = -2 if (self.frame // 10) % 2 else 0
-            if self.say_to:
-                ew, eh = len(ENVELOPE[0]) * DOC_SCALE, len(ENVELOPE) * DOC_SCALE
-                y0 = 2 if hatted else CANOPY_H - eh - 4
-                self.draw_art(ENVELOPE, ENVELOPE_COLORS, WIN_W / 2 - ew / 2, y0 + bob)
-            if self.files:
+            if "say" in carry:
+                eh = len(ENVELOPE) * DOC_SCALE
+                art(ENVELOPE, ENVELOPE_COLORS, mid - len(ENVELOPE[0]) * DOC_SCALE / 2,
+                    (2 if hatted else CANOPY_H - eh - 4) - 2 * tilt)
+            if "file" in carry:
                 ew, eh = len(EXCL[0]) * DOC_SCALE, len(EXCL) * DOC_SCALE
-                x0 = WIN_W - ew - 1 if (hatted or self.say_to) else WIN_W / 2 - ew / 2
-                self.draw_art(EXCL, EXCL_COLORS, x0, CANOPY_H - eh - 3 + bob)
-        elif self.held:                                  # başının üstünde dosya
-            bob = 2 if (self.frame // 10) % 2 else 0
-            dw, dh = len(DOC[0]) * DOC_SCALE, len(DOC) * DOC_SCALE
-            x0, y0 = WIN_W / 2 - dw / 2, CANOPY_H - dh - 2 + bob
-            for r, line in enumerate(DOC):
-                for col, ch in enumerate(line):
-                    if ch in DOC_COLORS:
-                        c.create_rectangle(x0 + col * DOC_SCALE, y0 + r * DOC_SCALE,
-                                           x0 + (col + 1) * DOC_SCALE, y0 + (r + 1) * DOC_SCALE,
-                                           fill=DOC_COLORS[ch], width=0)
-
-    def draw_art(self, art, colors, x0, y0, s=DOC_SCALE):
-        for r, line in enumerate(art):
-            for col, ch in enumerate(line):
-                if ch in colors:
-                    self.canvas.create_rectangle(x0 + col * s, y0 + r * s, x0 + (col + 1) * s, y0 + (r + 1) * s,
-                                                 fill=colors[ch], width=0)
-
-    def draw_chute(self):
-        c = self.canvas
-        grow = min(1.0, 0.3 + self.chute_t / 8)
-        cols = len(CANOPY[0])
-        cx = WIN_W / 2
-        cell_w = SCALE * grow
-        left = cx - cols * cell_w / 2
-        bottom = len(CANOPY) * SCALE
-        for sx, ex in ((left + cell_w / 2, PAD + SCALE), (cx, cx),
-                       (left + (cols - 0.5) * cell_w, PAD + SPRITE_W - SCALE)):
-            c.create_line(sx, bottom, ex, CANOPY_H, fill=STRING, width=1)
-        for row, line in enumerate(CANOPY):
-            for col, ch in enumerate(line):
-                if ch == ".":
-                    continue
-                color = CHUTE_ORANGE if ch == "C" else CHUTE_CREAM
-                x0, y0 = left + col * cell_w, row * SCALE
-                c.create_rectangle(x0, y0, x0 + cell_w + 0.5, y0 + SCALE, fill=color, width=0)
+                art(EXCL, EXCL_COLORS, AIR_X + WIN_W - ew - 1 if hatted or "say" in carry else mid - ew / 2,
+                    CANOPY_H - eh - 3 - 2 * tilt)
+        return out
 
     # ---------------------------------------------------- fare
     def on_press(self, e):
@@ -1519,6 +1839,7 @@ class Mascot:
             return
         self.last_touch = time.time()
         self.dragging = True
+        self.app.wake()
         self.walk_dir = 0
         self.chute = False
         self.drag_off = (e.x_root - self.x, e.y_root - self.y)
@@ -1549,7 +1870,7 @@ class Mascot:
             self.blink_until = time.time() + 0.3
             return
         t0, x0, y0 = self.drag_hist[0]
-        frames = max(time.time() - t0, 1e-3) / 0.016
+        frames = max(time.time() - t0, 1e-3) * FPS
         self.vx = max(-60, min(60, (self.x - x0) / frames))
         self.vy = max(-60, min(60, (self.y - y0) / frames))
 
@@ -1558,6 +1879,7 @@ class Mascot:
         self.last_touch = time.time()
         if not self.busy:
             self.mouth_open = True                    # dosya üstüne gelince ağzını açar
+            self.app.wake()
         return e.action
 
     def on_drop_leave(self, e):
@@ -1679,48 +2001,38 @@ class Mascot:
         self.vx, self.vy = 0, -6
 
     # ---------------------------------------------------- fizik
-    def update(self):
+    def update(self, steps=1):
+        """steps: geçen süreye düşen fizik adımı (saniyede 60). Dinlenirken tek adım yeter."""
         if self.away:
             return
-        if not self.dragging and not self.scripted:
-            self.physics()
-        if self.away:                                  # bu karede kenardan çıktı
-            return
+        rest = self.resting()
+        for _ in range(min(steps, 1) if rest else steps):
+            if not self.dragging and not self.scripted:
+                self.physics()
+            if self.away:                              # bu adımda kenardan çıktı
+                return
+            self.animate()
+        if rest and steps > 1:
+            self.frame += steps - 1
+        self.draw()
+
+    def animate(self):
+        """Bir adımlık görünüş: yazarken ağız, zıplarken uzama, yere çarpınca basıklaşma, toz."""
         self.frame += 1
         if self.typing:                                # klavyede yazıyor: ağzı açılıp kapanır
             self.mouth_open = (self.frame // 5) % 2 == 0
-        # zıplarken biraz uzar, yere çarpınca basıklaşır, sonra eski hâline döner
         if self.on_ground() or self.scripted or self.rocket or self.chute or self.dragging:
             self.squash *= 0.78
         else:
             target = max(-0.18, min(0.0, self.vy / 50))
             self.squash += (target - self.squash) * 0.35
-        for d in self.dust:
-            d[0] += d[2]
-            d[1] += d[3]
-            d[3] += 0.04
-            d[4] -= 1
-        self.dust = [d for d in self.dust if d[4] > 0]
-        geo = f"{WIN_W}x{WIN_H}+{int(self.x) - PAD}+{int(self.y) - CANOPY_H}"
-        if geo != self.drawn_geo:                      # duruyorsa pencereyi boşuna taşıma
-            self.win.geometry(geo)
-            self.drawn_geo = geo
-        airborne = not (self.on_ground() or self.busy or self.rocket or self.scripted or self.perched)
-        self.place_hit(airborne or (self.dragging and self.hit_shown))   # sürüklerken bırakılana kadar kalır
-        self.draw()
-
-    def place_hit(self, show):
-        """Havadaki maskotun çevresindeki görünmez yakalama penceresi (her yandan gövde genişliğinin %60'ı)."""
-        show = show and not self.away and not self.app.fs_hidden
-        if show:
-            m = int(SPRITE_W * 0.6)
-            self.hit.geometry(f"{SPRITE_W + 2 * m}x{SPRITE_H + 2 * m}+{int(self.x) - m}+{int(self.y) - m}")
-            if not self.hit_shown:
-                self.hit.deiconify()
-                self.win.lift()                       # maskot yakalama penceresinin önünde kalsın
-        elif self.hit_shown:
-            self.hit.withdraw()
-        self.hit_shown = show
+        if self.dust:
+            for d in self.dust:
+                d[0] += d[2]
+                d[1] += d[3]
+                d[3] += 0.04
+                d[4] -= 1
+            self.dust = [d for d in self.dust if d[4] > 0]
 
     def physics(self):
         a = self.app
@@ -1797,7 +2109,7 @@ class Mascot:
             self.y = floor
             self.vy = -self.vy * BOUNCE if abs(self.vy) > 3 else 0
             if not self.walk_dir:
-                self.vx *= FLOOR_FRICTION
+                self.vx = self.vx * FLOOR_FRICTION if abs(self.vx) > 0.05 else 0
         if self.y < top:
             self.y, self.vy = top, abs(self.vy) * BOUNCE
 
@@ -2708,6 +3020,9 @@ class App:
         self.peer_cloud = {"left": None, "right": None}   # kenardaki kişi internetten eşleştiyse kimliği
         self.cloud_added_at = {}                           # bu oturumda eklenen internet kişileri → zaman
         self.mascots = []
+        self.images = {}              # poz → resim (bütün maskotlar ortak kullanır)
+        self.tick_id, self.fast = None, False
+        self.last_tick, self.behind = time.perf_counter(), 0.0
         self.pending = {}             # gönderilmekte olan maskotlar: token → (maskot, kenar)
         self.settings = None
         self.folder = None
@@ -2758,10 +3073,11 @@ class App:
         if (SPRITE_W, SPRITE_H) == (old_w, old_h):
             return
         for m in self.mascots:
-            m.canvas.configure(width=WIN_W, height=WIN_H)
             m.x += (old_w - SPRITE_W) / 2
             m.y += old_h - SPRITE_H
-            m.drawn_look = m.drawn_geo = None
+            m.resize()
+        self.images.clear()
+        self.wake()
 
     # ---------------------------------------------------- monitörler
     def set_monitors(self, mons):
@@ -2824,7 +3140,7 @@ class App:
         self.monitor_check += 1
         if self.monitor_check % 6 == 0:               # 3 sn'de bir
             self.watch_monitors()
-        fs = fullscreen_active()
+        fs = fullscreen_active() or screen_locked()   # kilitliyken gelen mesaj da kilit açılınca söylenir
         if fs != self.fs_hidden:
             self.fs_hidden = fs
             for w in self.overlay_windows():
@@ -2832,6 +3148,7 @@ class App:
                     w.withdraw() if fs else w.deiconify()
                 except tk.TclError:
                     pass
+            self.wake()
         self.root.after(500, self.check_fullscreen)
 
     # ---------------------------------------------------- otomatik güncelleme
@@ -3115,6 +3432,44 @@ class App:
 
     # ---------------------------------------------------- döngü
     def tick(self):
+        """Ana döngü. Fizik gerçek zamana göre adım atar; döngünün sıklığı işe göre değişir:
+        bir maskot hareketliyken saniyede 60, hepsi dinlenirken 10, hiçbiri görünmezken 4."""
+        start = time.perf_counter()
+        self.behind = min(self.behind + (start - self.last_tick) * FPS, FPS / 4)
+        self.last_tick = start
+        steps = max(0, int(self.behind + 0.2))
+        self.behind -= steps
+        try:
+            self.step(steps)
+        except Exception as e:                   # tek bir hata maskotu sonsuza dek dondurmasın
+            print("döngü hatası:", repr(e), file=sys.stderr)
+        shown = [m for m in self.mascots if not m.away]
+        moving = [m for m in shown if not m.resting()]
+        visible, busy = bool(shown) and not self.fs_hidden, bool(moving)
+        self.set_fast(busy and visible)
+        if self.fast:
+            n = 2 if all(m.strolling() for m in moving) else 1
+            wait = (n - self.behind) / FPS - (time.perf_counter() - start)
+        else:
+            wait = (REST_MS if busy or visible else HIDDEN_MS) / 1000
+        try:
+            self.tick_id = self.root.after(max(1, round(wait * 1000)), self.tick)
+        except tk.TclError:                      # program kapanıyor
+            self.tick_id = None
+
+    def set_fast(self, on):
+        """Akıcı hareket için Windows'un zamanlayıcısını inceltir; pil yemesin diye yalnızca o sırada."""
+        if on != self.fast:
+            self.fast = on
+            WINMM.timeBeginPeriod(1) if on else WINMM.timeEndPeriod(1)
+
+    def wake(self):
+        """Döngü yavaşken bir şey oldu (tutuldu, geldi): sıradaki kareyi bekleme."""
+        if self.tick_id and not self.fast:
+            self.root.after_cancel(self.tick_id)
+            self.tick_id = self.root.after(1, self.tick)
+
+    def step(self, steps):
         self.handle_messages()
         for side, (w, c) in self.portals.items():
             if not self.net.peers[side] and not self.peer_cloud[side]:
@@ -3125,7 +3480,7 @@ class App:
                 self.portal_colors[side] = color
                 c.configure(bg=color)
         for m in list(self.mascots):
-            m.update()
+            m.update(steps)
             if m.say_bubble:
                 m.say_bubble.place()
             if m.deliver_pending and not m.away and m.on_ground() and not m.dragging:
@@ -3142,7 +3497,6 @@ class App:
             else:
                 self.bubble.place()
         self.show_progress()
-        self.root.after(16, self.tick)
 
     def show_progress(self):
         """1 saniyeden uzun süren gönderimin yüzdesi, maskotun çıktığı kenarda."""
@@ -3183,16 +3537,34 @@ class App:
         self.claude_last = 0
 
         def loop():
+            reader, wait, recheck = None, CLAUDE_SCAN_MS, False
             while True:
-                time.sleep(CLAUDE_SCAN_MS / 1000)
+                time.sleep(wait / 1000)
+                wait = CLAUDE_SCAN_MS
                 if not self.cfg.get("claude_jump") or self.fs_hidden:
+                    if reader:
+                        reader.close()           # kapalıyken bellek tutmasın
                     continue
                 try:
-                    boxes = claude_boxes()
+                    reader = reader or ScreenReader()
+                    # maskot pencerelerinin çoğu saydam: yalnızca maskotun kapladığı yer sayılmaz
+                    ms = [m for m in list(self.mascots) if not m.away]
+                    masks = own_window_rects({m.layer.hwnd for m in ms})
+                    masks += [(int(m.x) - PAD, int(m.y) - CANOPY_H, int(m.x) + SPRITE_W + PAD, int(m.y) + SPRITE_H)
+                              for m in ms]
+                    boxes, fresh = reader.scan(masks)
                 except Exception as e:
                     print("ekran okunamadı:", e, file=sys.stderr)
+                    if reader:
+                        reader.close()
+                    wait = CLAUDE_IDLE_MS
                     continue
-                self.inbox.put({"type": "_call", "fn": lambda b=boxes: self.on_claude_boxes(b)})
+                self.inbox.put({"type": "_call", "fn": lambda b=list(boxes): self.on_claude_boxes(b)})
+                recheck = fresh and not recheck  # yeni değişen yer duruldu mu: bir kez erken bak
+                if recheck:
+                    wait = CLAUDE_RECHECK_MS
+                elif input_idle() > 60:
+                    wait = CLAUDE_IDLE_MS
         threading.Thread(target=loop, daemon=True).start()
 
     def on_claude_boxes(self, boxes):
@@ -3783,17 +4155,28 @@ class App:
 
     def fly_doc(self, start, end, frames, arc, then):
         """Bir dosya simgesini start'tan end'e kavis çizerek uçurur."""
-        w, c, dw, dh = sprite_window(self.root, DOC, DOC_COLORS, DOC_SCALE)
+        w = tk.Toplevel(self.root)
+        w.withdraw()
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        dw, dh = len(DOC[0]) * DOC_SCALE, len(DOC) * DOC_SCALE
+        layer = Layer(w, dw, dh)
+        img = paint(bytearray(dw * dh * 4), dw, dh,
+                    [(col * DOC_SCALE, r * DOC_SCALE, (col + n) * DOC_SCALE, (r + 1) * DOC_SCALE, bgra(DOC_COLORS[ch]))
+                     for r, line in enumerate(DOC) for col, n, ch in runs(line, DOC_COLORS)])
         (x0, y0), (x1, y1) = start, end
 
         def step(i):
             t = i / frames
             x = x0 + (x1 - x0) * t
             y = y0 + (y1 - y0) * t - arc * 4 * t * (1 - t)
-            w.geometry(f"{dw}x{dh}+{int(x - dw / 2)}+{int(y - dh / 2)}")
+            layer.show(int(x - dw / 2), int(y - dh / 2), img if i == 0 else None)
+            if i == 0 and not self.fs_hidden:
+                w.deiconify()
             if i < frames:
                 self.root.after(16, step, i + 1)
             else:
+                layer.free()
                 w.destroy()
                 then()
         step(0)
@@ -3843,7 +4226,7 @@ class SayBubble:
     W, PADX, TAIL = 250, 12, 12
 
     def __init__(self, app, m, sender, text, ms, on_done):
-        self.app, self.m, self.on_done, self.closed = app, m, on_done, False
+        self.app, self.m, self.on_done, self.closed, self.at = app, m, on_done, False, None
         self.left, self.last = ms / 1000, time.time()     # görünür kalacağı süre (tam ekranda durur)
         w = self.win = tk.Toplevel(app.root)
         w.overrideredirect(True)
@@ -3899,17 +4282,21 @@ class SayBubble:
         now = time.time()
         dt, self.last = now - self.last, now
         if m.away or self.app.fs_hidden:
-            self.win.withdraw()
+            if self.at:
+                self.at = None
+                self.win.withdraw()
             return
         self.left -= dt
         if self.left <= 0:
             self.close()
             return
-        self.win.deiconify()
         l, t, r, _ = self.app.area_of(m.x + SPRITE_W / 2, m.y)
         x = max(l, min(r - self.W, int(m.x + SPRITE_W / 2 - self.W / 2)))
         y = max(t, int(m.y - CANOPY_H + 10 - self.H))
-        self.win.geometry(f"{self.W}x{self.H}+{x}+{y}")
+        if (x, y) != self.at:                          # yalnızca yeri değişince (gizliyken None)
+            self.at = x, y
+            self.win.geometry(f"{self.W}x{self.H}+{x}+{y}")
+            self.win.deiconify()
 
     def reply(self, sender):
         self.app.open_settings(self.app.own, tab="Mesaj", to=sender)
@@ -3971,7 +4358,7 @@ class Bubble:
     """Maskotun başının sağ üstündeki konuşma baloncuğu: repo adı yazılır, Enter ya da ➤ ile gider."""
 
     def __init__(self, app, mascot, auto):
-        self.app, self.m = app, mascot
+        self.app, self.m, self.geo = app, mascot, None
         self.touched = not auto                  # elle açıldıysa ya da yazılmaya başlandıysa kaybolmaz
         w = self.win = tk.Toplevel(app.root)
         w.overrideredirect(True)
@@ -4022,7 +4409,10 @@ class Bubble:
         l, t, r, _ = m.area()
         x = max(l, min(r - BUBBLE_W, x))
         y = max(t, y)
-        self.win.geometry(f"{BUBBLE_W}x{BUBBLE_H}+{int(x)}+{int(y)}")
+        geo = f"{BUBBLE_W}x{BUBBLE_H}+{int(x)}+{int(y)}"
+        if geo != self.geo:
+            self.geo = geo
+            self.win.geometry(geo)
 
     def expire(self):
         if self.app.bubble is self and not self.touched:
@@ -4195,6 +4585,7 @@ class ProjectRun:
 
     @staticmethod
     def repo_exists(owner, name):
+        import urllib.request
         req = urllib.request.Request(f"https://api.github.com/repos/{owner}/{name}",
                                      headers={"User-Agent": "AgMaskotu"})
         try:
@@ -4386,6 +4777,7 @@ def main():
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
         pass
+    import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", help="ayar dosyası (aynı PC'de ikinci kopya için); "
                                      "verilmezse %%APPDATA%%\\AgMaskotu\\config.json")

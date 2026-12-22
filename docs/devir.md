@@ -1,6 +1,17 @@
 # Devir notu
 
-## Şu anki durum (22.12.2026)
+## Şu anki durum (23.12.2026)
+- **Yapılan iş: "zorla test et, optimize et, eksikleri listele, yenilik düşün"** (kullanıcı 22.12 gecesi istedi, alt ajanlarla).
+  - [x] PC çekirdeği: çizim `Layer` (UpdateLayeredWindow) + poz deposu, uyarlanan döngü (`tick`/`step`/`wake`), gerçek zamana bağlı
+    fizik (60 adım/sn), ekran okumada yalnızca değişen yer (`ScreenReader`), ağır modüller sonradan yükleniyor.
+  - [ ] Beş alt ajan ayrı alanları sınıyor: ağ/güvenlik, arayüz, sunucu, Android, uyum/dağıtım/yenilik. Raporları `docs/raporlar/ham-*.md`,
+    testleri `testler/`. Sunucu ve Android ajanları kendi klasörlerinde düzeltme de yapıyor; PC düzeltmelerini ana oturum yapıyor.
+  - [ ] Sonra: bulguları doğrula, `maskot.py`'yi düzelt, `testler/`i çalıştır, `testler/olcum.py` ile önce/sonra ölç, raporları bitir,
+    exe + APK derle.
+- Ölçüm başlangıcı (0.8.8): boşta %6–7 işlemci (tek çekirdek), "Claude" taramasıyla %19–25.
+- Sunucu değişirse yayınlamak (`wrangler deploy`) **kullanıcı onayı ister**.
+
+### Önceki durum (22.12.2026)
 - **Repo private** (kullanıcı istedi). Bu yüzden otomatik güncelleme çalışmıyor; program bunu elle denetlemede söylüyor.
 - GitHub'da yayında olan son sürüm: **v0.8.8** (0.8.7 ayrıca yayınlanmadı, yenilikleri bunun içinde).
 - Önceki iş: **0.8.7**, derlendi ve denendi (`dist/0.8.7/`): "görüldü" bilgisi (`say_id` → dönüşte `said`+`seen`),
