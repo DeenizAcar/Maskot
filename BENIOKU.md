@@ -106,6 +106,9 @@ Mesajdaki bağlantılar (baloncukta ve **Son mesajlar**'da) mavi ve tıklanabili
   saklanır (en çok 12), birine tıklayınca ona geçer. Silmek için PC'de sağ tıkla, telefonda basılı tut; onay sorar.
 - **Boyut**: Küçük / Normal / Büyük. Sadece kendi ekranındaki maskotları (misafirler dahil) etkiler.
 - **Aksesuar**: silindir şapka, kep, taç, parti şapkası, fiyonk, güneş gözlüğü.
+- **Kendi aksesuarın** (PC): Ayarlar → Görünüm → "Kendi aksesuarlarım…" klasörüne şeffaf PNG koy, maskotu kapatıp aç.
+  Ölçü 12x16 ya da 16x16 (veya tam 2-4 katı): üst 7 satır başın üstü, alt 9 satır gövde ve bacaklar. `#d97757` maskotun kendi
+  rengi, `#1a1a1a` göz olur. Sadece o bilgisayarda görünür; arkadaşının ekranına aksesuarsız gider.
 - **Ad**: maskotunun adı (en çok 20 harf), mesaj baloncuğunda görünür.
 - Renk, aksesuar ve ad arkadaşının ekranında da görünür (eski sürümler görmezden gelir).
 - **Sesler**: yutma, fırlatma, gelme, mesaj ve zıplamada kısa, kısık 8-bit sesler (ayardan kapatılır).

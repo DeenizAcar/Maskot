@@ -61,7 +61,7 @@ except ImportError:                       # sürükle-bırak olmadan da çalış
 #  3. Bilinmeyen alanlar ve bilinmeyen mesaj türleri sessizce yok sayılır, program çökmez.
 #  4. Ping'e "pong" + sürüm döneriz; cevap gelmezse karşı taraf 0.2 ya da öncesidir.
 #  5. Ayar dosyasına da yalnızca yeni alan eklenir; eksik alan varsayılanla doldurulur.
-APP_VERSION = "0.8.7"
+APP_VERSION = "0.8.8"
 PROTOCOL_VERSION = 3          # 1: ilk deneme, 2: dosya + ok yanıtı, 3: renk + sürüm + pong (0.4, 0.5: aynı protokol)
 
 # Otomatik güncelleme: GitHub'daki son sürüm (Releases) denetlenir; "Maskot.exe" eki indirilir.
@@ -160,6 +160,58 @@ HATS = {
     ], {"K": "#141414"}),
 }
 DEFAULT_HAT = "yok"
+
+# Kullanıcının kendi aksesuarları: ayar dosyasının yanındaki "aksesuarlar" klasöründeki PNG'ler.
+# Ölçü 12x16 ya da 16x16 (yanlardan ikişer sütun taşar), daha ince çizim için bunların tam katı.
+# Üstteki 7 satır başın üstü, alttaki 9 satır gövde ve bacaklar. Tam #d97757 maskotun kendi rengi,
+# tam #1a1a1a göz olur. Sadece bu bilgisayarda görünür; arkadaşta aksesuarsız çıkar.
+OWN_PREFIX = "ozel:"
+OWN_ROWS_ABOVE, OWN_ROWS = 7, 16
+FINE = {}                 # kendi aksesuarı → (bir hücredeki piksel sayısı, başladığı sütun)
+BODY_MARK, EYE_MARK = "body", "eye"
+
+
+def load_own_hats(folder):
+    """Klasördeki PNG'leri HATS'e ekler; okunamayan ya da ölçüsü uymayan atlanır (Tk açık olmalı)."""
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        stem, ext = os.path.splitext(name)
+        if ext.lower() != ".png":
+            continue
+        try:
+            img = tk.PhotoImage(file=os.path.join(folder, name))
+            w, h = img.width(), img.height()
+            k = h // OWN_ROWS
+            if not 1 <= k <= 4 or h != k * OWN_ROWS or w not in (12 * k, 16 * k):
+                raise ValueError(f"ölçü {w}x{h}; 12x16 ya da 16x16 (veya 2-4 katı) olmalı")
+            chars, rows = {}, []
+            for y in range(h):
+                row = ""
+                for x in range(w):
+                    if img.transparency_get(x, y):
+                        row += "."
+                        continue
+                    color = "#{:02x}{:02x}{:02x}".format(*img.get(x, y))
+                    row += chars.setdefault(color, chr(0xE000 + len(chars)))
+                rows.append(row)
+        except (tk.TclError, ValueError) as e:
+            print(f"aksesuar okunamadı ({name}):", e, file=sys.stderr)
+            continue
+        marks = {PALETTES[DEFAULT_COLOR][1]: BODY_MARK, PALETTES[DEFAULT_COLOR][2]: EYE_MARK}
+        key = OWN_PREFIX + stem
+        HATS[key] = (stem[:16], -OWN_ROWS_ABOVE, rows, {ch: marks.get(c, c) for c, ch in chars.items()})
+        FINE[key] = (k, (12 - w // k) // 2)
+
+
+def hat_pixels(hat, body, eye):
+    """Aksesuarın dikdörtgenleri: (satır, sütun, genişlik, yükseklik, renk), hücre biriminde."""
+    _, row, lines, colors = HATS.get(hat, HATS[DEFAULT_HAT])
+    k, col0 = FINE.get(hat, (1, 0))
+    for r, line in enumerate(lines):
+        for col, n, ch in runs(line, colors):
+            color = {BODY_MARK: body, EYE_MARK: eye}.get(colors[ch], colors[ch])
+            yield row + r / k, col0 + col / k, n / k, 1 / k, color
+
+
 NAME_MAX = 20             # maskotun adı (arkadaşının ekranında da görünür)
 MSG_MAX = 500             # bir mesajın en çok uzunluğu
 MSG_LOG_MAX = 60          # ayarlarda saklanan son mesaj sayısı
@@ -577,6 +629,10 @@ def save_config(path, cfg):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2, ensure_ascii=False)
     os.replace(tmp, path)
+
+
+def own_hats_dir(cfg_path):
+    return os.path.join(os.path.dirname(os.path.abspath(cfg_path)), "aksesuarlar")
 
 
 def default_config_path():
@@ -1356,10 +1412,10 @@ class Mascot:
         walking = self.walk_dir and grounded
         bob = SCALE * 0.4 if walking and (self.frame // 8) % 2 else 0   # yürürken gövde iner kalkar
 
-        def px(row, col, color, n=1):                   # n: yan yana aynı renkli piksel sayısı
+        def px(row, col, color, n=1, h=1):                   # n: yan yana aynı renkli piksel sayısı
             x0 = cx + (col - 6) * cw
             y0 = bottom - (rows_total - row) * chh - (bob if row < len(SPRITE_BODY) else 0)
-            c.create_rectangle(x0, y0, x0 + n * cw + 0.4, y0 + chh + 0.4, fill=color, width=0)
+            c.create_rectangle(x0, y0, x0 + n * cw + 0.4, y0 + h * chh + 0.4, fill=color, width=0)
 
         _, body, eye, mouth = palette_of(self.color)
         blinking = time.time() < self.blink_until
@@ -1376,10 +1432,9 @@ class Mascot:
                     eyes.append((row, col + look))
         for row, col in eyes:
             px(row, col, eye)
-        _, hat_row, hat_lines, hat_colors = HATS.get(self.hat, HATS[DEFAULT_HAT])
-        for r, line in enumerate(hat_lines):
-            for col, n, ch in runs(line, hat_colors):
-                px(hat_row + r, col, hat_colors[ch], n)
+        _, hat_row, hat_lines, _ = HATS.get(self.hat, HATS[DEFAULT_HAT])
+        for row, col, n, h, color in hat_pixels(self.hat, body, body if blinking else eye):
+            px(row, col, color, n, h)
         for d in self.dust:                              # yere inişte kalkan toz
             s = 2 + d[4] / 5
             c.create_rectangle(d[0] - s / 2, d[1] - s / 2, d[0] + s / 2, d[1] + s / 2, fill=DUST_COLOR, width=0)
@@ -1836,11 +1891,8 @@ def paint_sprite(c, s, left, bottom, color, hat):
         for col, ch in enumerate(line):
             if ch != ".":
                 px(r, col, eye if ch == "E" else body)
-    _, hr, lines, colors = HATS.get(hat, HATS[DEFAULT_HAT])
-    for r, line in enumerate(lines):
-        for col, ch in enumerate(line):
-            if ch in colors:
-                px(hr + r, col, colors[ch])
+    for r, col, n, h, fill in hat_pixels(hat, body, eye):
+        c.create_rectangle(left + col * s, top + r * s, left + (col + n) * s, top + (r + h) * s, fill=fill, width=0)
 
 
 class Settings:
@@ -1878,7 +1930,8 @@ class Settings:
         nav = tk.Frame(mid, bg=UI_SIDE, width=128)
         nav.pack(side="left", fill="y")
         nav.pack_propagate(False)
-        self.content = tk.Frame(mid, bg=UI_BG, width=500, height=515)
+        self.content = tk.Frame(mid, bg=UI_BG, width=500,
+                                height=515 + 43 * max(0, (len(HATS) + 3) // 4 - 2))
         self.content.pack(side="left", fill="both")
         self.content.pack_propagate(False)
         self.pages, self.nav_items, self.current_tab = {}, {}, None
@@ -2094,7 +2147,11 @@ class Settings:
             self.size_items[key] = b
         tk.Label(row, text="(bu ekrandaki maskotlar)", font=UI_SMALL, bg=UI_BG, fg=UI_MUTED).pack(side="left")
 
-        self.section(p, "Aksesuar", "Arkadaşının ekranına gidince de takılı olur.", top=10)
+        self.hat_head = tk.Frame(p, bg=UI_BG)
+        self.hat_head.pack(fill="x", pady=(10, 0))
+        box = tk.Frame(self.hat_head, bg=UI_BG)
+        box.pack(side="left")
+        self.section(box, "Aksesuar", "Arkadaşının ekranında da görünür (kendi çizimlerin hariç).", top=0)
         self.hat_var = tk.StringVar(value=self.app.cfg["hat"])
         grid = tk.Frame(p, bg=UI_BG)
         grid.pack(fill="x", pady=(8, 0))
@@ -2106,6 +2163,7 @@ class Settings:
             b.grid(row=i // 4, column=i % 4, padx=(0, 6), pady=(0, 8), sticky="ew")
             b.bind("<Button-1>", lambda e, k=key: (self.hat_var.set(k), self.on_look_change()))
             self.hat_items[key] = b
+        ui_button(self.hat_head, "Kendi aksesuarlarım…", self.open_own_hats, "link").pack(side="right")
 
     def swatch(self, parent, fill, tip, command, plus=False, grid=None):
         c = tk.Canvas(parent, width=34, height=34, bg=UI_BG, highlightthickness=0, cursor="hand2")
@@ -2158,6 +2216,15 @@ class Settings:
             ui_button(c, "Geri ver", self.give_back).pack(side="right")
 
     # ---------------------------------------------------- görünüm
+    def open_own_hats(self):
+        """Kendi PNG aksesuarlarının klasörünü açar (yeni dosyalar program yeniden açılınca gelir)."""
+        folder = own_hats_dir(self.app.cfg_path)
+        os.makedirs(folder, exist_ok=True)
+        messagebox.showinfo("Kendi aksesuarlarım", "Açılacak klasöre şeffaf arka planlı PNG koy, sonra maskotu kapatıp aç.\n\n"
+                            "Ölçü: 12x16 ya da 16x16 piksel (ya da tam 2, 3, 4 katı). Üst 7 satır başın üstü, alt 9 satır "
+                            "gövde. Dosyanın adı aksesuarın adı olur.", parent=self.win)
+        os.startfile(folder)
+
     def pick_color(self, key):
         self.color_var.set(key)
         self.on_look_change()
@@ -2625,6 +2692,7 @@ class App:
     def __init__(self, root, cfg_path, downloads=None, auto_open=True):
         self.root = root
         self.cfg_path = cfg_path
+        load_own_hats(own_hats_dir(cfg_path))      # ayar okunmadan önce: seçili aksesuar tanınsın
         self.cfg = load_config(cfg_path)
         set_size(self.cfg["size"])
         self.port = self.cfg["port"]
@@ -3296,7 +3364,8 @@ class App:
         msg = {"type": "mascot", "owner": m.owner, "port": self.port,
                "y": y_ratio, "vx": vx, "vy": vy,
                "v": PROTOCOL_VERSION, "app": APP_VERSION, "color": m.color,
-               "hat": m.hat, "mname": m.mname,      # 0.8: aksesuar ve ad (karşıda da görünür)
+               # kendi çizimi sadece bu bilgisayarda: karşıya aksesuarsız gider
+               "hat": DEFAULT_HAT if m.hat.startswith(OWN_PREFIX) else m.hat, "mname": m.mname,      # 0.8: aksesuar ve ad (karşıda da görünür)
                "cloud": self.cfg["id"]}           # internet kişisiysem dönüş adresim
         msg.update(extra or {})
         total = sum(os.path.getsize(p) for p in m.files if os.path.exists(p))
@@ -3372,7 +3441,8 @@ class App:
             m = Mascot(self, owner, is_own=False)
             color = msg.get("color")             # 0.2 renk göndermez → orijinal
             m.color = color if valid_color(color) else DEFAULT_COLOR
-            m.hat = msg.get("hat") if msg.get("hat") in HATS else DEFAULT_HAT
+            hat = msg.get("hat")
+            m.hat = hat if hat in HATS and hat not in FINE else DEFAULT_HAT
             m.mname = str(msg.get("mname") or "").strip()[:NAME_MAX]
             say = msg.get("say")
             if isinstance(say, str) and say.strip():

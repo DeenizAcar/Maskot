@@ -3,10 +3,11 @@
 ## Şu anki durum (22.12.2026)
 - **Repo private** (kullanıcı istedi). Bu yüzden otomatik güncelleme çalışmıyor; program bunu elle denetlemede söylüyor.
 - GitHub'da yayında olan son sürüm: **v0.8.6** (özel renkler, boyut, otomatik başlatma).
-- Son iş: **0.8.7**, derlendi ve denendi (`dist/0.8.7/`), henüz **yayınlanmadı**: "görüldü" bilgisi (`say_id` → dönüşte `said`+`seen`),
+- Önceki iş: **0.8.7**, derlendi ve denendi (`dist/0.8.7/`), henüz **yayınlanmadı**: "görüldü" bilgisi (`say_id` → dönüşte `said`+`seen`),
   gönderim yüzdesi, gidememe nedeni, tam ekranda bekleyen mesaj, telefonda Kime listesinin tazelenmesi.
 - `araclar/maskot-guncelle.ps1`: masaüstündeki "Maskot Güncelle" kısayolu; dist'teki en yeni exe'yi kurar.
-- Kullanıcı kendi çizdiği aksesuarı (12x16 şeffaf PNG) verirse eklenecek; sadece kendi bilgisayarında kalacak.
+- **0.8.8** (`dist/0.8.8/`, yayınlanmadı): kendi PNG aksesuarları (`load_own_hats`, `%APPDATA%\AgMaskotu\aksesuarlar`). Kullanıcının
+  verdiği üç çizim orada; repoya ve release'e girmez, karşı tarafa gönderilmez. Android'de bu özellik yok.
 - Bekleyen onay: yok. Release yayınlamak her seferinde açık onay ister.
 
 ## Sıradaki fikirler

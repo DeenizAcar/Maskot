@@ -21,8 +21,8 @@ android {
         applicationId = "com.agmaskotu"
         minSdk = 30
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.8.7"    // PC sürümüyle aynı özellik seviyesi, aynı protokol (3)
+        versionCode = 12
+        versionName = "0.8.8"    // PC sürümüyle aynı özellik seviyesi, aynı protokol (3)
     }
 
     signingConfigs {
