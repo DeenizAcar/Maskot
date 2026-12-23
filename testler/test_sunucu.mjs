@@ -462,7 +462,7 @@ test("SU-15 yarıda kopan, eksik ve fazla yükleme iz bırakmıyor", async (sv) 
   esit(await parca(), 0, "eksik/fazla");
   esit((await a.istek("PUT", yol, Buffer.alloc(5e6))).durum, 200, "düzgün yeniden deneme");
   esit((await a.istek("PUT", yol, Buffer.alloc(5e6))).durum, 200, "aynı dosya iki kez");
-  esit(await parca(), 5);
+  esit(await parca(), 3);                       // 1.966.080 baytlık parçalar (SU-46)
 }, { depo: true });
 test("SU-15 alınmayan maskot süresi dolunca siliniyor (sonradan gelen de zamanında)", async (sv) => {
   const [a, b] = await cift(sv);

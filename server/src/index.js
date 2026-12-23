@@ -10,7 +10,7 @@
  *
  * Akış (Ali → Ayşe):
  *   POST /send/begin {to, msg}        Ayşe eşleşmiş ve çevrimiçi mi? → {msgId}
- *   PUT  /send/file/<msgId>/<i>       her dosya Ayşe'nin kutusuna 1 MB'lık parçalar hâlinde yazılır
+ *   PUT  /send/file/<msgId>/<i>       her dosya Ayşe'nin kutusuna parçalar hâlinde yazılır
  *   POST /send/commit {msgId}         Ayşe'ye "mascot" olayı gider
  *   (Ayşe) GET /file/<msgId>/<i>      dosyaları indirir
  *   (Ayşe) POST /ack {msgId, ok}      parçalar silinir, Ali'ye "sent" olayı gider
@@ -22,7 +22,9 @@
  */
 import { DurableObject } from "cloudflare:workers";
 
-const CHUNK = 1024 * 1024;                 // DO deposunda tek değer en çok 2 MB
+const CHUNK = 1920 * 1024;                 // DO deposunda tek değer: belgelerin bir sayfası 8, biri 2 MB diyor; ikisinin de altında
+const OLD_CHUNK = 1024 * 1024;             // parça boyu ("cs") yazılmamış eski kayıtlar
+const SERVER = 2;                          // istemciye X-Server ile söylenir; 2: arkadaş listesi bağlantıdan gelir
 const MAX_FILE = 95 * 1024 * 1024;         // Worker istek gövdesi sınırı 100 MB
 const MAX_FILES = 50;
 const MAX_MSG = 64 * 1024;                 // maskot bilgisi (mesaj, dosya adları...) en çok bu kadar harf
@@ -251,7 +253,7 @@ export class User extends DurableObject {
   }
 
   async deleteMsg(msgId, rec) {
-    for (const [i, f] of rec.msg.files.entries()) await this.dropChunks(msgId, i, rec.chunks[i] ?? Math.ceil(f.size / CHUNK));
+    for (const [i, f] of rec.msg.files.entries()) await this.dropChunks(msgId, i, rec.chunks[i] ?? Math.ceil(f.size / (rec.cs || OLD_CHUNK)));
     await this.ctx.storage.delete(`in:${msgId}`);
     this.fetching.delete(msgId);
   }
@@ -487,7 +489,7 @@ export class User extends DurableObject {
       if (total > MAX_BOX) return err(`bir seferde en çok ${MAX_BOX / 1048576} MB gönderilebilir`, 413);
       if (this.ctx.storage.sql.databaseSize + total > MAX_BOX) return err("arkadaşının kutusu dolu, biraz sonra dene", 409);
       await this.ctx.storage.put(`in:${b.msgId}`, {
-        from: b.from, msg: b.msg, chunks: b.msg.files.map(() => null), at: Date.now(), ready: false,
+        from: b.from, msg: b.msg, chunks: b.msg.files.map(() => null), cs: CHUNK, at: Date.now(), ready: false,
       });
       await this.ensureAlarm();
       return json({ ok: true });
@@ -517,14 +519,14 @@ export class User extends DurableObject {
     return err("yok", 404);
   }
 
-  /** Gelen dosyayı 1 MB'lık parçalar hâlinde depoya yaz. Olmazsa yazdıklarını siler. */
+  /** Gelen dosyayı parçalar hâlinde depoya yaz. Olmazsa yazdıklarını siler. */
   async receiveFile(req, from, msgId, i) {
     const key = `in:${msgId}`, up = `${msgId}:${i}`;
     const rec = await this.ctx.storage.get(key);
     if (!rec || rec.from !== from || i >= rec.chunks.length) return err("gönderim yok", 404);
     if (rec.ready || this.uploading.has(up)) return err("dosya zaten gönderildi", 409);
     this.uploading.add(up);
-    const size = rec.msg.files[i].size;
+    const size = rec.msg.files[i].size, cs = rec.cs || OLD_CHUNK;
     let k = 0, total = 0;
     try {
       if (rec.chunks[i] !== null) {        // aynı dosya yeniden: eskisi geçersiz
@@ -534,11 +536,11 @@ export class User extends DurableObject {
       if (req.body) {
         const reader = req.body.getReader({ mode: "byob" });
         for (let done = false; !done && total <= size;) {
-          const r = await reader.readAtLeast(CHUNK, new Uint8Array(CHUNK));
+          const r = await reader.readAtLeast(cs, new Uint8Array(cs));
           const n = r.value ? r.value.byteLength : 0;
-          done = r.done || n < CHUNK;
+          done = r.done || n < cs;
           total += n;
-          if (n && total <= size) await this.ctx.storage.put(`c:${msgId}:${i}:${k++}`, n < CHUNK ? r.value.slice() : r.value);
+          if (n && total <= size) await this.ctx.storage.put(`c:${msgId}:${i}:${k++}`, n < cs ? r.value.slice() : r.value);
         }
       }
       if (total !== size) return err(total > size ? "dosya boyutu tutmuyor" : "dosya eksik geldi", 400);
