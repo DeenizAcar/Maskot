@@ -305,7 +305,7 @@ class MainActivity : Activity(), AppState.CloudListener {
     private fun enterCode() {
         val svc = service() ?: run { Toast.makeText(this, "Maskot çalışmıyor", Toast.LENGTH_SHORT).show(); return }
         val e = EditText(this).apply {
-            hint = "ör. mavi-kedi-42"; setSingleLine()
+            hint = "ör. mavi-kedi-elma-42"; setSingleLine()
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
         val box = LinearLayout(this).apply {

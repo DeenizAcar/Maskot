@@ -561,7 +561,8 @@ export class Pairs extends DurableObject {
       if (old && ((await st.get(`code:${old.code}`)) || {}).id === b.id) await st.delete(`code:${old.code}`);
       let code = "";
       for (let t = 0; t < 20 && !code; t++) {
-        const c = `${WORDS[rand(WORDS.length)]}-${WORDS[rand(WORDS.length)]}-${10 + rand(90)}`;
+        const w = () => WORDS[rand(WORDS.length)];
+        const c = `${w()}-${w()}-${w()}-${10 + rand(90)}`;       // 30³ × 90 = 2.430.000 ihtimal
         const v = await st.get(`code:${c}`);
         if (!v || v.exp < now) code = c;
       }

@@ -78,7 +78,7 @@ Maskot arkadaşındayken ya da teslimat sürerken güncelleme beklenir. Yeni sü
 GitHub'da `v0.6` gibi bir etiketle Release açıp `Maskot.exe` ve `AgMaskotu-x.y.apk` eklemek yeterli.
 
 ## İnternetten eşleşme (IP gerekmez, farklı ağlar)
-Ayarlarda **Kod oluştur**'a bas: `mavi-kedi-42` gibi bir kod çıkar (10 dakika geçerli, tek kullanımlık).
+Ayarlarda **Kod oluştur**'a bas: `mavi-kedi-elma-42` gibi bir kod çıkar (10 dakika geçerli, tek kullanımlık).
 Arkadaşın kendi ayarlarında **Kod gir**'e basıp yazınca ikiniz de birbirinizin kişilerine eklenirsiniz
 (boş bir kenara kendiliğinden konur). Maskot ve dosyalar [Cloudflare](https://workers.cloudflare.com)'daki küçük
 sunucumuz üzerinden gider (`server/` klasörü); dosyalar teslim alınınca sunucudan silinir, alınmazsa 1 saatte silinir.

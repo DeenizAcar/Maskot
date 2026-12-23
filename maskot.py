@@ -3243,7 +3243,7 @@ class Settings:
         d.resizable(False, False)
         f = tk.Frame(d, padx=14, pady=12)
         f.pack()
-        tk.Label(f, text="Arkadaşının verdiği kod (ör. mavi-kedi-42):").pack(anchor="w")
+        tk.Label(f, text="Arkadaşının verdiği kod (ör. mavi-kedi-elma-42):").pack(anchor="w")
         e = tk.Entry(f, width=30)
         e.pack(pady=6)
         result = {"v": None}
