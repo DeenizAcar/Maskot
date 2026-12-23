@@ -2,12 +2,17 @@ package com.agmaskotu
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.VelocityTracker
+import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -32,6 +37,7 @@ fun drawRuns(c: Canvas, p: Paint, runs: IntArray, x0: Float, y0: Float, ds: Floa
 @SuppressLint("ViewConstructor")
 class SpriteView(ctx: Context, private val runs: IntArray, private val scale: Int) : View(ctx) {
     private val p = Paint()
+    init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }      // süs; klasör kendi adını verir
     override fun onDraw(c: Canvas) = drawRuns(c, p, runs, 0f, 0f, scale.toFloat())
 }
 
@@ -41,8 +47,29 @@ class MascotView(ctx: Context, private val m: Mascot) : View(ctx) {
     var topOff = 0
     var airPad = 0                     // havadayken çevresine eklenen görünmez yakalama payı
 
+    init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES }     // tıklama dinleyicisi yok: kendiliğinden atlanabilirdi
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent) = m.onTouch(e)
+
+    // TalkBack: fırlatmak ve çift dokunmak zor; çift dokunuş ayarları, uzun basış "kime göndereyim" listesini açar
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.contentDescription = m.spoken()
+        info.isClickable = true
+        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "ayarları aç"))
+        if (m.canSend()) {
+            info.isLongClickable = true
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "dosyayı birine gönder"))
+        }
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean = when {
+        action == AccessibilityNodeInfo.ACTION_CLICK -> { m.openSettings(); true }
+        action == AccessibilityNodeInfo.ACTION_LONG_CLICK && m.canSend() -> { m.openSettings(send = true); true }
+        else -> super.performAccessibilityAction(action, arguments)
+    }
+
     override fun onDraw(c: Canvas) {
         c.save()
         c.translate(airPad.toFloat(), airPad.toFloat())
@@ -89,8 +116,12 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     var rocketLit = false                             // motor ateşlendi mi
     var lastTouch = now()                             // misafir: son ilgilenilme (10 sn boşta kalırsa eve uçar)
     var hat = DEFAULT_HAT                             // aksesuar (misafirse sahibininki)
+    var ownHat: OwnHat? = null                        // misafir: sahibinin kendi çizdiği aksesuar (hat yerine)
+        set(v) { field = v; hatOpen = v?.bitmap(pal.body, pal.eye); hatBlink = v?.bitmap(pal.body, pal.body) }
+    private var hatOpen: Bitmap? = null; private var hatBlink: Bitmap? = null
     var mname = ""                                    // maskotun adı
     var sayTo: SayTo? = null                          // mesaj götürüyor
+    var sendTo: SendTo? = null                        // listeden seçilen kişiye dosya götürüyor
     var sayText: String? = null                       // misafir: söyleyeceği mesaj
     var sayFrom = ""
     var sayId = ""                                    // misafir: mesajın gönderendeki kimliği (dönerken bildirilir)
@@ -109,6 +140,24 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     private var downX = 0f; private var downY = 0f
     private var vt: VelocityTracker? = null
     private var lastTap = 0L
+
+    /** Ağzında dosyayla basılı tutulunca: "kime göndereyim?" (sürüklemeye başlarsa iptal). */
+    private val hold = Runnable {
+        if (dragging && canSend()) {
+            dragging = false
+            vt?.recycle(); vt = null
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            openSettings(send = true)
+        }
+    }
+
+    /** Arkadaştan gelip daha teslim edilmemiş dosya varken olmaz: hediye başkasına giderdi. */
+    fun canSend() = isOwn && files.isNotEmpty() && !busy && !away && !deliverPending && held.isEmpty()
+    fun openSettings(send: Boolean = false) = s.openSettings(sendFiles = send)
+
+    /** TalkBack'in okuyacağı kısa tanım. */
+    fun spoken(): String = (if (isOwn) "Maskotun" else "Misafir maskot") + (if (mname.isNotEmpty()) " $mname" else "") +
+        if (files.isNotEmpty()) ", ağzında ${files.size} dosya var" else ""
 
     init {
         x = (s.L + s.R) / 2f - s.spriteW / 2f + Random.nextInt(-200, 200) * s.k / 2
@@ -154,7 +203,8 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         if (!attached) attach()
         if (!attached) return
         // paraşüt, başta dosya, ünlem, zarf ya da şapka: pencere yukarı uzar
-        val top = chute || held.isNotEmpty() || files.isNotEmpty() || sayTo != null || (HATS[hat]?.row ?: 0) < 0
+        val top = chute || held.isNotEmpty() || files.isNotEmpty() || sayTo != null || (HATS[hat]?.row ?: 0) < 0 ||
+            ownHat?.above == true
         // Havada uçarken parmakla yakalamak zor: pencere her yandan görünmez bir payla büyür
         // (pencerenin saydam kısmı da dokunuşu alır). Yerdeyken alttaki uygulamalara engel olmasın diye yok.
         val air = if (!dragging && !busy && rocket == 0 && !onGround()) (s.spriteW * 0.6f).toInt() else 0
@@ -181,6 +231,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     private fun lookKey(): Long {
         var h = color.hashCode().toLong()
         h = h * 31 + hat.hashCode()
+        h = h * 31 + (ownHat?.hashCode() ?: 0)
         h = h * 31 + s.S
         h = h * 31 + view.topOff
         h = h * 31 + view.airPad
@@ -231,12 +282,15 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
                 s.wake()
                 vt?.recycle()
                 vt = VelocityTracker.obtain().also { track(it, e) }
+                if (canSend()) s.main.postDelayed(hold, HOLD_MS)
             }
             MotionEvent.ACTION_MOVE -> if (dragging) {
                 x = e.rawX - offX; y = e.rawY - offY
                 vt?.let { track(it, e) }
+                if (abs(e.rawX - downX) + abs(e.rawY - downY) >= 12 * s.density) s.main.removeCallbacks(hold)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (dragging) {
+                s.main.removeCallbacks(hold)
                 dragging = false
                 val moved = abs(e.rawX - downX) + abs(e.rawY - downY)
                 if (moved < 12 * s.density) {
@@ -287,7 +341,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
                 x += vx; y += vy
                 frame++
                 val out = x > s.R || x < s.L - s.spriteW || y + s.spriteH + ROCKET_EXTRA_ROWS * s.S < s.T
-                if (out) { if (sayTo != null) s.messageOut(this) else s.returnHome(this) }
+                if (out) { if (sayTo != null) s.messageOut(this) else if (sendTo != null) s.filesOut(this) else s.returnHome(this) }
             }
             return
         }
@@ -441,7 +495,9 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
             }
         }
         val h = HATS[hat]
-        if (h != null) pxRuns(c, p, h.runs, h.row, 0, 0)
+        val own = ownHat
+        if (own != null) drawOwnHat(c, p, own, (if (now() < blinkUntil) hatBlink else hatOpen)!!)
+        else if (h != null) pxRuns(c, p, h.runs, h.row, 0, 0)
         if (dust.isNotEmpty()) {
             p.color = DUST_COLOR
             for (d in dust) {
@@ -458,7 +514,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         else if (held.isNotEmpty()) drawDoc(c, p, top)
         else if (files.isNotEmpty() || sayTo != null) {
             // ağzında dosya: ünlem; mesaj götürüyor: zarf. Şapka varsa ünlem yana, zarf yukarı kayar.
-            val hatted = h != null && h.row < 0 && h.lines.isNotEmpty()
+            val hatted = own?.above ?: (h != null && h.row < 0 && h.lines.isNotEmpty())
             val ds = maxOf(2, (s.S * 0.8f).roundToInt())
             val bob = if ((frame / 10) % 2 == 1) -2 * s.density else 0f
             if (sayTo != null) {
@@ -470,6 +526,25 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
                 val x0 = if (hatted || sayTo != null) s.winW - w - s.density else s.winW / 2f - w / 2f
                 drawRuns(c, p, EXCL_RUNS, x0, top - EXCL.size * ds - s.S * 0.6f + bob, ds.toFloat())
             }
+        }
+    }
+
+    private val hatFrom = Rect(); private val hatTo = RectF()
+
+    /** Gövde ızgarasına oturur; bacak satırları yürürken inip kalkmadığı için ayrı çizilir. */
+    private fun drawOwnHat(c: Canvas, p: Paint, h: OwnHat, b: Bitmap) {
+        val cols = h.width / h.k
+        val x0 = dcx - cols / 2f * dcw
+        val split = OwnHat.OWN_ROWS_ABOVE + SPRITE_BODY.size
+        p.color = 0xFF000000.toInt()
+        p.isFilterBitmap = false                             // pikseller keskin kalsın
+        for (part in 0..1) {
+            val from = if (part == 0) 0 else split
+            val to = if (part == 0) split else OwnHat.OWN_ROWS
+            val y0 = dbottom - (BODY_ROWS + OwnHat.OWN_ROWS_ABOVE) * dch - (if (part == 0) dbob else 0f)
+            hatFrom.set(0, from * h.k, h.width, to * h.k)
+            hatTo.set(x0, y0 + from * dch, x0 + cols * dcw, y0 + to * dch)
+            c.drawBitmap(b, hatFrom, hatTo, p)
         }
     }
 
@@ -503,5 +578,8 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         drawRuns(c, p, DOC_RUNS, s.winW / 2f - DOC[0].length * ds / 2f, top - DOC.size * ds - s.S * 0.4f + bob, ds.toFloat())
     }
 
-    private companion object { val BODY_ROWS = SPRITE_BODY.size + 2 }      // gövde + bacaklar
+    private companion object {
+        val BODY_ROWS = SPRITE_BODY.size + 2                 // gövde + bacaklar
+        const val HOLD_MS = 800L                             // tutup biraz bekleyerek fırlatan listeyi açmasın diye uzunca
+    }
 }

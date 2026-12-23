@@ -21,6 +21,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -86,6 +87,7 @@ class MainActivity : Activity(), AppState.CloudListener {
     private lateinit var rightSpin: Spinner
     private lateinit var filesText: TextView
     private lateinit var giveBackBtn: Button
+    private lateinit var sendBtn: Button
     private lateinit var saveBtn: Button
     private var askedNotif = false
     private val dp get() = resources.displayMetrics.density
@@ -94,6 +96,12 @@ class MainActivity : Activity(), AppState.CloudListener {
         const val NOBODY = "(kimse)"
         const val REQ_PICK = 7
         val PAGE = 0xFFFAF8F5.toInt()                          // sayfa zemini
+        private val AS_BUTTON = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = Button::class.java.name
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -129,8 +137,9 @@ class MainActivity : Activity(), AppState.CloudListener {
         val i = intent ?: return
         val exit = i.getBooleanExtra("ask_exit", false)
         val update = i.getBooleanExtra("check_update", false)
-        i.removeExtra("ask_exit"); i.removeExtra("check_update")
-        if (exit) exitFlow() else if (update) checkUpdate(manual = true)
+        val send = i.getBooleanExtra("send_files", false)
+        i.removeExtra("ask_exit"); i.removeExtra("check_update"); i.removeExtra("send_files")
+        if (exit) exitFlow() else if (update) checkUpdate(manual = true) else if (send) chooseReceiver()
     }
 
     override fun onDestroy() {
@@ -388,6 +397,32 @@ class MainActivity : Activity(), AppState.CloudListener {
         setPadding(0, (8 * dp).toInt(), 0, (2 * dp).toInt())
     }
 
+    /** Bölüm başlığı: TalkBack başlıktan başlığa atlayabilsin. */
+    private fun head(text: String, size: Float = 14f) = tv(text, size, true).apply { isAccessibilityHeading = true }
+
+    /** Yazı bu alanın adıdır: TalkBack alana gelince onu da okur. */
+    private fun <T : TextView> T.names(v: View): T {
+        if (v.id == View.NO_ID) v.id = View.generateViewId()
+        labelFor = v.id
+        return this
+    }
+
+    /** Seçilen şey yalnızca renkle/kalınlıkla belli: TalkBack'e "seçenek, işaretli" diye bildirilir. */
+    private fun asChoice(v: View, name: String, hold: String? = null) {
+        v.contentDescription = name
+        v.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = RadioButton::class.java.name
+                info.isCheckable = true
+                info.isChecked = host.isSelected
+                info.isSelected = false                        // "seçili" ve "işaretli" iki kez okunmasın
+                if (hold != null) info.addAction(
+                    AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, hold))
+            }
+        }
+    }
+
     private fun btn(text: String, onClick: () -> Unit) = Button(this).apply {
         this.text = text
         isAllCaps = false
@@ -413,7 +448,7 @@ class MainActivity : Activity(), AppState.CloudListener {
                 setColor(0xFFFFFFFF.toInt()); cornerRadius = 14 * dp; setStroke((1 * dp).toInt(), 0xFFE3DCD3.toInt())
             }
         }
-        c.addView(tv(title, 17f, true).apply { setTextColor(0xFF2B2B2B.toInt()) })
+        c.addView(head(title, 17f).apply { setTextColor(0xFF2B2B2B.toInt()) })
         if (sub != null) c.addView(tv(sub, 12f).apply { setTextColor(0xFF8A8178.toInt()); setPadding(0, 0, 0, (4 * dp).toInt()) })
         return c
     }
@@ -437,7 +472,7 @@ class MainActivity : Activity(), AppState.CloudListener {
             setPadding(p, p, p, (24 * dp).toInt())
             setBackgroundColor(PAGE)
         }
-        headPreview = SpritePreview(this)
+        headPreview = SpritePreview(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         col.addView(row(headPreview.also { it.layoutParams = LinearLayout.LayoutParams((52 * dp).toInt(), (52 * dp).toInt()) },
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -453,16 +488,18 @@ class MainActivity : Activity(), AppState.CloudListener {
         val mc = card("Mesaj gönder", "Maskotun zarfı alır, roketle arkadaşına uçar, mesajı onun ekranında söyler ve geri gelir.")
         msgCard = mc
         toSpin = Spinner(this)
-        mc.addView(row(tv("Kime   "), grow(toSpin)))
+        mc.addView(row(tv("Kime   ").names(toSpin), grow(toSpin)))
         msgEdit = EditText(this).apply {
             hint = "Mesajın…"; minLines = 2; maxLines = 5
             filters = arrayOf(android.text.InputFilter.LengthFilter(MSG_MAX))
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         }
         mc.addView(msgEdit)
-        msgStatus = tv("", 12f).apply { setTextColor(0xFF8A8178.toInt()) }
+        msgStatus = tv("", 12f).apply {
+            setTextColor(0xFF8A8178.toInt()); accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
         mc.addView(row(grow(msgStatus), accentBtn("Gönder ➤") { sendMessage() }))
-        mc.addView(row(grow(tv("Son mesajlar", 14f, true)), btn("Geçmişi temizle") { clearLog() }.apply {
+        mc.addView(row(grow(head("Son mesajlar")), btn("Geçmişi temizle") { clearLog() }.apply {
             setBackgroundColor(0); setTextColor(0xFF3D7FD9.toInt())
         }))
         msgLogBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -473,7 +510,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         val kc = card("Kişiler")
         kc.addView(tv("Adresim", 12f).apply { setTextColor(0xFF8A8178.toInt()) })
         addrText = tv("", 16f, true).apply { typeface = Typeface.MONOSPACE }
-        kc.addView(row(grow(addrText), btn("Kopyala") { copyAddr() }))
+        kc.addView(row(grow(addrText), btn("Kopyala") { copyAddr() }.apply { contentDescription = "Adresimi kopyala" }))
         kc.addView(tv("Aynı ağdakiler seni bu adresle ekler. Farklı ağdaysanız kodla eşleşin.", 12f).apply {
             setTextColor(0xFF8A8178.toInt()) })
         cloudText = tv("", 12f)
@@ -486,8 +523,8 @@ class MainActivity : Activity(), AppState.CloudListener {
         kc.addView(btn("Kişi ekle") { contactForm(null) })
         leftSpin = Spinner(this)
         rightSpin = Spinner(this)
-        kc.addView(row(tv("◀ Sola atınca   "), grow(leftSpin)))
-        kc.addView(row(tv("Sağa atınca ▶   "), grow(rightSpin)))
+        kc.addView(row(tv("◀ Sola atınca   ").names(leftSpin), grow(leftSpin)))
+        kc.addView(row(tv("Sağa atınca ▶   ").names(rightSpin), grow(rightSpin)))
         val listener = { isLeft: Boolean ->
             object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
@@ -507,36 +544,37 @@ class MainActivity : Activity(), AppState.CloudListener {
         val gc = card("Görünüm", "Renk, aksesuar ve ad arkadaşının ekranında da görünür.")
         preview = SpritePreview(this)
         gc.addView(preview, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (110 * dp).toInt()))
-        gc.addView(tv("Renk", 14f, true))
+        gc.addView(head("Renk"))
         val sw = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         swatches.clear()
-        PALETTES.forEach { (key, pal) -> sw.addView(swatch(pal.body, false) { color = key; lookChanged() }.also { swatches[key] = it; it.contentDescription = pal.label }) }
-        sw.addView(swatch(0xFFFFFFFF.toInt(), true) { customColor() }.also { it.contentDescription = "Yeni renk" })
+        PALETTES.forEach { (key, pal) -> sw.addView(swatch(pal.body, false) { color = key; lookChanged() }.also { swatches[key] = it; asChoice(it, "Renk: ${pal.label}") }) }
+        sw.addView(swatch(0xFFFFFFFF.toInt(), true) { customColor() }.also { it.contentDescription = "Yeni özel renk"; it.accessibilityDelegate = AS_BUTTON })
         gc.addView(sw)
         customBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         gc.addView(customBox)
         renderColors()
-        gc.addView(tv("Boyut (bu telefondaki maskotlar)", 14f, true))
+        gc.addView(head("Boyut (bu telefondaki maskotlar)"))
         sizeBtns.clear()
         gc.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             SIZES.forEach { (key, v) ->
-                addView(btn(v.first) { size = key; lookChanged() }.also { sizeBtns[key] = it },
+                addView(btn(v.first) { size = key; lookChanged() }.also { sizeBtns[key] = it; asChoice(it, "Boyut: ${v.first}") },
                     LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             }
         })
-        gc.addView(tv("Aksesuar", 14f, true))
+        gc.addView(head("Aksesuar"))
         hatBtns.clear()
         HATS.entries.chunked(3).forEach { chunk ->
             val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             chunk.forEach { (key, h) ->
-                r.addView(btn(h.label) { hat = key; lookChanged() }.also { hatBtns[key] = it },
+                r.addView(btn(h.label) { hat = key; lookChanged() }.also { hatBtns[key] = it; asChoice(it, "Aksesuar: ${h.label}") },
                     LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             }
             repeat(3 - chunk.size) { r.addView(Space(this), LinearLayout.LayoutParams(0, 1, 1f)) }
             gc.addView(r)
         }
-        gc.addView(tv("Adı", 14f, true))
+        val nameHead = head("Adı")
+        gc.addView(nameHead)
         nameEdit = EditText(this).apply {
             hint = "ör. Pıtırcık"; setSingleLine(); setText(mname)
             filters = arrayOf(android.text.InputFilter.LengthFilter(NAME_MAX))
@@ -546,6 +584,7 @@ class MainActivity : Activity(), AppState.CloudListener {
                 override fun afterTextChanged(s: android.text.Editable?) { mname = s.toString().trim(); lookChanged() }
             })
         }
+        nameHead.names(nameEdit)
         gc.addView(nameEdit)
         addCard(col, gc)
 
@@ -566,11 +605,14 @@ class MainActivity : Activity(), AppState.CloudListener {
             isChecked = openLinks
             setOnCheckedChangeListener { _, v -> openLinks = v; changed() }
         })
-        ec.addView(tv("Dosya", 14f, true))
+        ec.addView(head("Dosya"))
         filesText = tv("", 14f)
         ec.addView(filesText)
         giveBackBtn = btn("Geri ver") { giveBack() }
-        ec.addView(row(btn("Dosya ver…") { pickFiles() }, giveBackBtn))
+        sendBtn = btn("Gönder…") { chooseReceiver() }
+        ec.addView(row(grow(btn("Dosya ver…") { pickFiles() }), grow(sendBtn), grow(giveBackBtn)))
+        ec.addView(tv("\"Gönder…\" ya da maskota basılı tutmak: sağa/sola atanmamış arkadaşına da gider.", 12f).apply {
+            setTextColor(0xFF8A8178.toInt()) })
         ec.addView(tv("Başka uygulamada Paylaş > \"Maskota yedir\" ile dosya, yazı ya da bağlantı verebilirsin.", 12f).apply {
             setTextColor(0xFF8A8178.toInt()) })
         ec.addView(btn("Güncellemeleri denetle") { checkUpdate(manual = true) })
@@ -614,15 +656,19 @@ class MainActivity : Activity(), AppState.CloudListener {
     private fun lookChanged() {
         AppState.service?.previewLook(color, hat)
         for ((key, v) in swatches + customSwatches) {
+            v.isSelected = key == color
             (v.background as GradientDrawable).setStroke(((if (key == color) 3 else 1) * dp).toInt(),
                 if (key == color) 0xFF2B2B2B.toInt() else 0xFFE3DCD3.toInt())   // seçili: koyu halka
         }
         AppState.service?.applySize(size)
         for ((b, on) in hatBtns.map { it.value to (it.key == hat) } + sizeBtns.map { it.value to (it.key == size) }) {
+            b.isSelected = on
             b.setTypeface(null, if (on) Typeface.BOLD else Typeface.NORMAL)
             b.setTextColor(if (on) 0xFFB85C3E.toInt() else 0xFF2B2B2B.toInt())
         }
         preview.set(color, hat, mname.ifEmpty { "(adsız)" })
+        preview.contentDescription = "Maskotun önizlemesi: ${mname.ifEmpty { "adsız" }}, renk " +
+            "${PALETTES[color]?.label ?: color}, aksesuar ${HATS[hat]?.label ?: "yok"}"
         headPreview.set(color, hat, null)
         changed()
     }
@@ -635,7 +681,7 @@ class MainActivity : Activity(), AppState.CloudListener {
             val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             chunk.forEach { c ->
                 r.addView(swatch(paletteOf(c).body, false) { color = c; lookChanged() }.also {
-                    it.contentDescription = "Özel renk $c"
+                    asChoice(it, "Özel renk $c", hold = "sil")
                     it.setOnLongClickListener { deleteColor(c); true }
                     customSwatches[c] = it
                 })
@@ -677,7 +723,7 @@ class MainActivity : Activity(), AppState.CloudListener {
             listOf("Kırmızı", "Yeşil", "Mavi").forEachIndexed { i, label ->
                 addView(tv(label, 13f))
                 addView(android.widget.SeekBar(this@MainActivity).apply {
-                    max = 255; progress = vals[i]
+                    max = 255; progress = vals[i]; contentDescription = label
                     setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
                         override fun onProgressChanged(sb: android.widget.SeekBar?, v: Int, user: Boolean) {
                             vals[i] = v; pv.set(hex(), hat, null)
@@ -819,21 +865,25 @@ class MainActivity : Activity(), AppState.CloudListener {
         val svc = service()
         val net = svc?.net
         val cloud = svc?.cloud
-        if (::cloudText.isInitialized) cloudText.text =
-            if (cloud?.connected == true) "(sunucuya bağlı)" else "(sunucuya bağlanılıyor…)"
+        val state = if (cloud?.connected == true) "(sunucuya bağlı)" else "(sunucuya bağlanılıyor…)"
+        if (::cloudText.isInitialized && cloudText.text.toString() != state) cloudText.text = state
         for (c in contacts) {
             if (c.cloud != null) {
                 val where = if (cloud?.online?.get(c.cloud) == true)
                     "çevrimiçi" + (if (cloud.lan[c.cloud] != null) ", aynı ağda" else "") else "çevrimdışı"
                 val t = tv("${c.name} — internet ($where)", 14f)
-                contactsBox.addView(row(grow(t), btn("Düzenle") { contactForm(c) }, btn("Sil") { deleteContact(c) }))
+                contactsBox.addView(row(grow(t), *contactBtns(c)))
                 continue
             }
             val ver = parseAddr(c.addr)?.let { net?.peerVersion?.get(it) }
             val t = tv("${c.name} — ${c.addr}" + (ver?.let { "  (sürüm $it)" } ?: ""), 14f)
-            contactsBox.addView(row(grow(t), btn("Düzenle") { contactForm(c) }, btn("Sil") { deleteContact(c) }))
+            contactsBox.addView(row(grow(t), *contactBtns(c)))
         }
     }
+
+    private fun contactBtns(c: Contact) = arrayOf<View>(
+        btn("Düzenle") { contactForm(c) }.apply { contentDescription = "${c.name} kişisini düzenle" },
+        btn("Sil") { deleteContact(c) }.apply { contentDescription = "${c.name} kişisini sil" })
 
     private fun refreshPermission() {
         permBox.removeAllViews()
@@ -882,6 +932,28 @@ class MainActivity : Activity(), AppState.CloudListener {
         filesText.text = if (files.isEmpty()) "Maskotun ağzında dosya yok."
                          else "Ağzındaki dosyalar: " + files.joinToString(", ")
         giveBackBtn.isEnabled = files.isNotEmpty()
+        sendBtn.isEnabled = files.isNotEmpty()
+    }
+
+    /** Ağzındaki dosyalar kime gitsin? Sağa/sola atanmamış kişiler de listede. */
+    private fun chooseReceiver() {
+        val svc = service() ?: run { Toast.makeText(this, "Maskot çalışmıyor", Toast.LENGTH_SHORT).show(); return }
+        val list = cfg.contacts.toList()                       // yalnızca kaydedilmiş kişiler
+        val n = svc.own.files.size
+        if (list.isEmpty() || n == 0) {
+            Toast.makeText(this, if (n == 0) "Önce maskota bir dosya ver" else "Önce bir kişi ekle (ve kaydet)", Toast.LENGTH_LONG).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(if (n == 1) "Dosyayı kime götüreyim?" else "$n dosyayı kime götüreyim?")
+            .setItems(list.map { it.name + if (svc.contactOnline(it) == false) "  (çevrimdışı)" else "" }.toTypedArray()) { _, i ->
+                val err = svc.sendFiles(list[i].name)
+                if (err != null) Toast.makeText(this, err, Toast.LENGTH_LONG).show()
+                else if (!dirty() && msgEdit.text.isBlank()) finish()      // uçuşu görebilsin
+                refreshFiles()
+            }
+            .setNegativeButton("Vazgeç", null)
+            .show()
     }
 
     private fun giveBack() {
@@ -889,7 +961,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         val n = svc.own.mine().size
         if (n == 0) { Toast.makeText(this, "Arkadaşından gelen dosyalar birazdan teslim edilecek", Toast.LENGTH_SHORT).show(); return }
         confirm("Maskotun ağzındaki $n dosya çıkarılsın mı?\nAsıl dosyaların yerinde kalır; paylaştığın yazılar silinir.", "Çıkar", "Vazgeç") {
-            if (!svc.giveBack()) Toast.makeText(this, "Maskotun yolda; dosyalar şu an gönderiliyor", Toast.LENGTH_SHORT).show()
+            svc.giveBack()?.let { why -> Toast.makeText(this, why, Toast.LENGTH_LONG).show() }
             refreshFiles()
         }
     }
