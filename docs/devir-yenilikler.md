@@ -9,7 +9,7 @@ Dal: `claude/rapor-yenilikler-13ce37`. Görev: `docs/raporlar/yenilik-onerileri.
 - Testler: `py -m unittest testler.test_yenilik`.
 
 ## Durum
-- Y-03 bitti (PC).
+- Y-03, Y-05 bitti (PC).
 
 ## Sırada
-- Y-05, Y-22, sonra grup 1'in Android'i ve subagent denetimi.
+- Y-22, sonra grup 1'in Android'i ve subagent denetimi.

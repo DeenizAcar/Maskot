@@ -1852,7 +1852,7 @@ class Mascot:
         self.mname = app.cfg["name"] if is_own else ""       # maskotun adı
         self.say_to = None            # mesaj götürüyor: {"addr", "side", "name", "text", "mid"}
         self.say_text = None          # misafir: söyleyeceği mesaj
-        self.say_from = ""
+        self.say_from = self.say_mname = ""
         self.say_id = ""              # misafir: mesajın gönderendeki kimliği (dönerken geri bildirilir)
         self.say_seen = False         # misafir: mesaja dokunuldu mu
         self.say_bubble = None
@@ -3448,7 +3448,7 @@ class App:
         self.start_claude_watch()
         self.check_fullscreen()
         self.tick()
-        if self.rescued:
+        if self.rescued and not self.extras.hold_files("?", self.rescued):
             root.after(1500, lambda: self.save_quietly(self.rescued, "Geçen sefer yarım kalmıştı: {} → İndirilenler"))
 
     def apply_size(self, name):
@@ -3587,7 +3587,7 @@ class App:
                 messagebox.showinfo("Güncelleme", f"En güncel sürümü kullanıyorsun ({APP_VERSION}).",
                                     parent=parent)
             return
-        if not manual and info["version"] in self.update_declined:
+        if not manual and (info["version"] in self.update_declined or self.extras.quiet()):
             return
         if not self.can_self_update() or not info["url"]:
             if manual:
@@ -4014,7 +4014,7 @@ class App:
             return
         new = [b for b in boxes if not near(b, old) and not near(b, self.claude_done)
                and b[1] - SPRITE_H >= self.area_of(b[0], b[1])[1]]      # tepedeki yazıda durursa ekrandan taşar
-        if (not new or time.time() - self.claude_last < CLAUDE_COOLDOWN or self.project or self.settings
+        if (not new or time.time() - self.claude_last < CLAUDE_COOLDOWN or self.project or self.settings or self.extras.quiet()
                 or o.away or o.busy or o.dragging or o.scripted or o.chute or o.rocket):
             return
         b = min(new, key=lambda b: abs(b[0] - o.x) + abs(b[1] - o.y))       # en yakınına
@@ -4050,7 +4050,7 @@ class App:
         if not self.tools_ready or self.bubble or not self.cfg["bubble"]:
             return
         o = self.own
-        if (self.project or self.settings or self.fs_hidden
+        if (self.project or self.settings or self.fs_hidden or self.extras.quiet()
                 or o.away or o.busy or o.dragging or o.files):
             self.schedule_bubble(BUBBLE_RETRY_MS)
             return
@@ -4194,6 +4194,7 @@ class App:
         """Misafir teslimatı bitirip roketle ekrandan çıktı: evine gönder. Evde yukarıdan
         girer, paraşütle iner (y=0.15)."""
         extra = {"said": m.say_id, "seen": m.say_seen} if m.say_id else None   # 0.8.7: mesaj görüldü mü
+        extra = self.extras.home_extra(m, extra)
         self._launch(m, m.home, m.exiting_side or m.came_from, 0.15, 10, 0, True, extra=extra)
 
     def on_sent(self, token, ok, why=None):
@@ -4214,6 +4215,8 @@ class App:
         why = why or unreadable(m.sent)
         if m.say_to:
             self.message_failed(m, why or "ulaşamadım")
+            return
+        if returning and self.extras.retry_home(m):
             return
         # ulaşılamadı ya da karşı taraf kabul etmedi: geri sek
         m.arrive(side, y, vx, vy)
@@ -4241,6 +4244,7 @@ class App:
         owner = msg.get("owner") or uuid.uuid4().hex   # çok eski sürüm göndermeyebilir
         if owner == self.cfg["id"]:
             self.message_said(msg)
+            self.extras.came_home(msg)
             trip = next((t for t, p in self.pending.items() if p[0] is self.own), None)
             if self.own.away and trip and self.own.trip in (None, msg.get("_sender")):
                 self.on_sent(trip, True)         # döndüğüne göre varmıştı; onayı yolda kaybolmuş
@@ -4275,6 +4279,8 @@ class App:
             m.home = (msg["_from"], int(num("port", DEFAULT_PORT, 1, 65535)))
         m.came_from = side
         m.files = msg.get("_paths", [])
+        if self.extras.hold(m, msg.get("_sender") or "?"):
+            return
         m.arrive(side, num("y", 0.5, 0, 1), num("vx", 8, -60, 60), num("vy", 0, -60, 60))
         if m.files:
             m.deliver_pending = True
@@ -4348,7 +4354,7 @@ class App:
 
     # ---------------------------------------------------- mesajlar
     def sound(self, name):
-        if self.cfg.get("sounds") and not self.fs_hidden:
+        if self.cfg.get("sounds") and not self.fs_hidden and not self.extras.quiet():
             play_sound(name)
 
     def log_message(self, direction, who, text, ok=None):
@@ -4710,7 +4716,8 @@ class SayBubble:
         c = self.canvas = tk.Canvas(w, width=self.W, height=400, bg=TRANSPARENT, highlightthickness=0)
         c.pack()
         x, y = self.PADX, 10
-        who = sender + (f"  ·  {m.mname}" if m.mname else "")
+        name = m.say_mname if m.is_own else m.mname       # sessizken gelen mesajı kendi maskotum söyler
+        who = sender + (f"  ·  {name}" if name else "")
         mw = self.W - 2 * self.PADX
         t1 = c.create_text(x, y, text=who, anchor="nw", width=mw, font=("Segoe UI", 9, "bold"), fill="#a0522d")
         y = c.bbox(t1)[3] + 4
@@ -5232,6 +5239,8 @@ EXTRA_DEFAULTS = {
     "quick_msg": True,        # maskota tıklayınca mesaj kutusu açılsın (Y-03)
 }
 EXTRA_KEYS = tuple(EXTRA_DEFAULTS)
+QUIET_CHOICES = ((30, "30 dakika"), (60, "1 saat"), (180, "3 saat"))      # rahatsız etme süreleri (dk) (Y-05)
+QUIET_MAX = 24 * 3600         # saat değişse bile sessizlik bundan uzun sürmez
 QUICK_IDLE = 30               # dokunulmayan, boş mesaj kutusu bu kadar sn sonra kapanır
 
 
@@ -5240,6 +5249,24 @@ def clean_extras(cfg):
     for key, value in EXTRA_DEFAULTS.items():
         if type(cfg.get(key)) is not type(value):
             cfg[key] = value
+    until = cfg.get("quiet_until")
+    ok = isinstance(until, (int, float)) and time.time() < until < time.time() + QUIET_MAX
+    cfg["quiet_until"] = until if ok else 0         # bu ana kadar sessiz
+    held = cfg.get("quiet_held")                    # sessizken gelen, daha gösterilmemiş mesajlar
+    cfg["quiet_held"] = [h for h in held if isinstance(h, dict) and isinstance(h.get("who"), str)
+                         and isinstance(h.get("text"), str)] if isinstance(held, list) else []
+
+
+MOON = [
+    "..MMM..",
+    ".MMM...",
+    "MMM....",
+    "MMM....",
+    "MMMM..M",
+    ".MMMMM.",
+    "..MMM..",
+]
+MOON_COLORS = {"M": "#f2c230"}
 
 
 def double_click_ms():
@@ -5247,7 +5274,10 @@ def double_click_ms():
 
 
 def extra_art(extra, px, art, mid):
-    """Maskotun üstüne eklenen küçük çizimler. extra: Extras.look'un döndürdüğü özet."""
+    """Maskotun üstüne eklenen küçük çizimler. extra: Extras.look'un döndürdüğü özet (tek harfli parçalar).
+    px: gövde ızgarasına, art: piksel ölçüsüyle serbest yere çizer. Rozetler başın sol üstünde durur."""
+    if "moon" in extra:
+        art(MOON, MOON_COLORS, AIR_X + 1, CANOPY_H - len(MOON) * 3 - 2, 3)
 
 
 class QuickBox:
@@ -5387,6 +5417,7 @@ class Extras:
         self.app = app
         self.quick = None             # açık hızlı mesaj kutusu
         self.click_timer = None
+        self.held = [dict(h, paths=[]) for h in app.cfg["quiet_held"]]     # sessizken gelenler, geliş sırasıyla
 
     # ---- App'ten gelen çağrılar
     def windows(self):
@@ -5396,6 +5427,10 @@ class Extras:
     def step(self):
         if self.quick and not self.app.fs_hidden:
             self.quick.place()
+        if self.app.cfg["quiet_until"] and not self.quiet():
+            self.quiet_end()
+        if self.held:
+            self.show_held()
 
     def idle(self):
         """Program yeniden başlayabilir mi (yarım kalan bir şey yok)?"""
@@ -5406,7 +5441,10 @@ class Extras:
 
     def look(self, m):
         """Maskotun ek görünümü (aynı değer aynı resim demektir); yoksa None."""
-        return None
+        parts = []
+        if m.is_own and self.quiet():
+            parts.append("moon")
+        return tuple(parts) or None
 
     # ---- tıklama
     def clicked(self, m):
@@ -5432,6 +5470,95 @@ class Extras:
                   or not a.cfg["contacts"]):
             self.quick = QuickBox(a)
 
+    # ---- rahatsız etme: gelen misafir kapıda durdurulur, getirdiği saklanır, kendisi hemen evine yollanır
+    def quiet(self):
+        return time.time() < self.app.cfg["quiet_until"]
+
+    def quiet_for(self, minutes):
+        self.app.cfg["quiet_until"] = time.time() + minutes * 60
+        save_config(self.app.cfg_path, self.app.cfg)
+        until = time.strftime("%H:%M", time.localtime(self.app.cfg["quiet_until"]))
+        self.app.toast(self.app.own, f"Saat {until} olana kadar sessizim; gelenleri sonra gösteririm", 4000)
+        self.app.wake()
+
+    def quiet_end(self):
+        self.app.cfg["quiet_until"] = 0
+        save_config(self.app.cfg_path, self.app.cfg)
+        if self.held:
+            who = list(dict.fromkeys(h["who"] for h in self.held if h["who"] != "?"))
+            self.app.toast(self.app.own, "Sessizken gelenler var" + (f": {', '.join(who)}" if who else ""), 4000)
+        self.app.wake()
+
+    def save_held(self):
+        self.app.cfg["quiet_held"] = [{k: h[k] for k in ("who", "mname", "text", "t") if k in h}
+                                      for h in self.held if h.get("text")]
+        save_config(self.app.cfg_path, self.app.cfg)
+
+    def hold_files(self, who, paths):
+        """Sessizse dosyaları saklar. Program kapanırsa geçici klasördeki notlarıyla sonraki açılışta bulunurlar."""
+        if not self.quiet():
+            return False
+        self.held.append({"who": who, "text": "", "t": int(time.time()), "paths": list(paths)})
+        return True
+
+    def hold(self, m, who):
+        """Yeni gelen maskot (daha görünmedi). Sessizse yükü saklanır; misafirse True döner ve hiç görünmez."""
+        if not self.quiet():
+            return False
+        if m.files:
+            self.hold_files(who, m.files)
+            m.files = []
+        if m.is_own:                               # kendi maskotum evine sessizce girer
+            return False
+        if m.say_text:
+            self.held.append({"who": who, "mname": m.mname, "text": m.say_text, "t": int(time.time()), "paths": []})
+            m.say_text = None
+            self.save_held()
+        m.away = m.sent_back = True
+        self.app.root.after(3000, lambda: self.app.return_home(m))     # gönderen önce "vardı" onayını alsın
+        return True
+
+    def home_extra(self, m, extra):
+        """Eve dönen misafirin sahibine götürdüğü isteğe bağlı bilgiler (eski sürümler yok sayar)."""
+        if getattr(m, "sent_back", False):
+            extra = dict(extra or {}, quiet=True)
+        return extra
+
+    def retry_home(self, m):
+        """Kapıdan döndürülen misafir evine ulaşamadı: sessizlik sürerken görünmeden bekler."""
+        if not getattr(m, "sent_back", False) or not self.quiet():
+            return False
+        self.app.root.after(RETRY_HOME_AFTER * 1000, lambda: self.app.return_home(m))
+        return True
+
+    def came_home(self, msg):
+        """Maskotum eve döndü: karşıdan getirdiği isteğe bağlı haberler."""
+        if msg.get("quiet") is True:
+            who = msg.get("_sender") or "Arkadaşın"
+            self.app.root.after(1500, lambda: self.app.toast(
+                self.app.own, f"{who} şu an rahatsız edilmek istemiyor; götürdüklerimi sonra görecek", 5000))
+
+    def show_held(self):
+        """Sessizlik bitti: önce dosyalar (hepsi birden), sonra mesajlar (kişi kişi) kendi maskotumla gösterilir."""
+        a, o = self.app, self.app.own
+        if (self.quiet() or a.fs_hidden or a.project or o.away or o.busy or o.dragging or o.scripted or o.say_to
+                or o.say_text or o.deliver_pending or not o.on_ground()):
+            return
+        paths = [p for h in self.held for p in h["paths"]]
+        if paths:
+            for h in self.held:
+                h["paths"] = []
+            self.held = [h for h in self.held if h["text"]]
+            o.files = o.files + paths
+            o.deliver_pending = True
+            return
+        first = self.held[0]
+        same = list(itertools.takewhile(lambda h: h["who"] == first["who"], self.held))
+        self.held = self.held[len(same):]
+        o.say_from, o.say_mname = first["who"], str(first.get("mname") or "")
+        o.say_text = "\n".join(h["text"] for h in same)
+        self.save_held()
+
 
 class ExtraPage:
     """Ayarlardaki "Ekstra" sekmesi."""
@@ -5445,6 +5572,29 @@ class ExtraPage:
             self.vars[key] = tk.BooleanVar(value=cfg[key])
             settings.check(p, self.vars[key], text, hint, state)
         check("quick_msg", "Maskota tıklayınca mesaj kutusu açılsın", "Yazıp Enter'a bas; çift tık yine ayarları açar.")
+
+        settings.section(p, "Rahatsız etme", "Gelen dosya ve mesajlar sessizce bekler, süre bitince gösterilir. "
+                                             "Hemen başlar, Kaydet gerekmez.")
+        self.quiet_row = tk.Frame(p, bg=UI_BG)
+        self.quiet_row.pack(fill="x", pady=(8, 0))
+        self.draw_quiet()
+
+    def draw_quiet(self):
+        for w in self.quiet_row.winfo_children():
+            w.destroy()
+        x = self.app.extras
+
+        def do(fn, *args):
+            fn(*args)
+            self.draw_quiet()
+        if x.quiet():
+            until = time.strftime("%H:%M", time.localtime(self.app.cfg["quiet_until"]))
+            tk.Label(self.quiet_row, text=f"Saat {until} olana kadar sessiz", bg=UI_BG, fg=UI_ACCENT_DARK,
+                     font=UI_BOLD).pack(side="left", padx=(0, 10))
+            ui_button(self.quiet_row, "Şimdi bitir", lambda: do(x.quiet_end)).pack(side="left")
+            return
+        for minutes, label in QUIET_CHOICES:
+            ui_button(self.quiet_row, label, lambda n=minutes: do(x.quiet_for, n)).pack(side="left", padx=(0, 8))
 
     def values(self):
         return {k: self.vars[k].get() if k in self.vars else self.app.cfg[k] for k in EXTRA_KEYS}

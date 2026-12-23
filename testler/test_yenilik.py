@@ -150,5 +150,117 @@ class Y03HizliMesaj(Temel):
         self.assertIs(self.app.cfg["quick_msg"], True)
 
 
+class Y05RahatsizEtme(Temel):
+    def sessiz(self, dk=60):
+        self.app.extras.quiet_for(dk)
+
+    def test_misafir_gorunmez_hemen_doner(self):
+        self.ac()
+        self.sessiz()
+        self.gelsin(say="selam", say_id="m1", sid="s1")
+        self.ilerle(1)
+        self.assertTrue(all(m.away for m in self.misafirler()))
+        self.ilerle(4)
+        adres, msg, yollar, token = self.cagri()
+        self.assertEqual((msg["said"], msg["seen"], msg["quiet"]), ("m1", False, True))
+        self.app.inbox.put({"type": "_sent", "token": token, "ok": True})
+        self.ilerle(1)
+        self.assertEqual(self.misafirler(), [])
+        self.assertFalse(any(m.say_bubble for m in self.app.mascots))
+
+    def test_sure_bitince_mesaj_ve_dosya_gosterilir(self):
+        self.ac()
+        self.sessiz()
+        self.gelsin(say="bir")
+        self.gelsin(say="iki")
+        self.gelsin(_paths=[self.dosya("rapor.txt", gelen=True)])
+        self.gelsin(say="ben veli", _sender="Veli")
+        self.ilerle(60 * 59)
+        self.assertEqual(self.inenler(), [])
+        self.assertIsNone(self.own.say_bubble)
+        self.ilerle(90, dek=lambda: self.inenler())
+        self.assertEqual(self.inenler(), ["rapor.txt"])
+        self.ilerle(30, dek=lambda: self.own.say_bubble)
+        self.assertEqual((self.own.say_from, self.own.say_text), ("Ali", "bir\niki"))
+        self.own.say_bubble.tapped()
+        self.ilerle(30, dek=lambda: self.own.say_bubble)
+        self.assertEqual(self.own.say_text, "ben veli")
+        self.own.say_bubble.tapped()
+        self.ilerle(5)
+        self.assertEqual((self.app.extras.held, self.app.cfg["quiet_held"]), ([], []))
+        self.assertEqual(self.hatalar, [])
+
+    def test_kapanip_acilinca_kaybolmaz(self):
+        self.ac(quiet_until=self.gelecek(1800), quiet_held=[{"who": "Ali", "text": "bekleyen"}, "bozuk", {"who": 3}])
+        self.assertTrue(self.app.extras.quiet())
+        self.ilerle(1790)
+        self.assertIsNone(self.own.say_bubble)
+        self.ilerle(60, dek=lambda: self.own.say_bubble)
+        self.assertEqual(self.own.say_text, "bekleyen")
+
+    def gelecek(self, sn):
+        return 1_790_000_000.0 + sn
+
+    def test_mesaj_dosyaya_hemen_yazilir(self):
+        self.ac()
+        self.sessiz()
+        self.gelsin(say="önemli")
+        self.ilerle(1)
+        with open(self.app.cfg_path, encoding="utf-8") as f:
+            c = json.load(f)
+        self.assertEqual([h["text"] for h in c["quiet_held"]], ["önemli"])
+        self.assertGreater(c["quiet_until"], self.simdi)
+
+    def test_kendi_maskotum_dosyayla_donerse_dosya_bekler(self):
+        self.ac()
+        self.own.hide()
+        self.own.trip = "Ali"
+        self.sessiz()
+        self.gelsin(owner=self.app.cfg["id"], _paths=[self.dosya("d.txt", gelen=True)])
+        self.ilerle(20)
+        self.assertFalse(self.own.away)
+        self.assertEqual(self.inenler(), [])
+        self.app.extras.quiet_end()
+        self.ilerle(30, dek=self.inenler)
+        self.assertEqual(self.inenler(), ["d.txt"])
+
+    def test_donus_basarisizsa_gorunmeden_yeniden_dener(self):
+        self.ac()
+        self.sessiz()
+        self.gelsin(say="x")
+        self.ilerle(4)
+        self.app.inbox.put({"type": "_sent", "token": self.cagri()[3], "ok": False})
+        self.ilerle(1)
+        self.assertTrue(self.misafirler()[0].away)
+        n = len(self.app.net.giden)
+        self.ilerle(25)
+        self.assertEqual(len(self.app.net.giden), n + 1)
+
+    def test_gonderen_ogrenir(self):
+        self.ac()
+        self.own.hide()
+        self.own.trip = "Ali"
+        yazilar = []
+        self.app.toast = lambda m, yazi, ms=0: yazilar.append(yazi)
+        self.gelsin(owner=self.app.cfg["id"], quiet=True)
+        self.ilerle(3)
+        self.assertTrue(any("rahatsız" in y for y in yazilar), yazilar)
+
+    def test_ayardan_ac_kapat(self):
+        self.ac()
+        s = self.ayarlar()
+        dugme = lambda: [w for w in s.extra.quiet_row.winfo_children() if w.cget("cursor") == "hand2"]
+        self.assertEqual(len(dugme()), 3)
+        self.app.extras.quiet_for(30)
+        s.extra.draw_quiet()
+        self.assertEqual([w.cget("text") for w in dugme()], ["Şimdi bitir"])
+        self.assertEqual(s.snapshot(), s.saved, "sessizlik kaydedilmemiş değişiklik sayılmamalı")
+
+    def test_bozuk_sure(self):
+        for deger in ("x", None, 9e99, -5, True):
+            self.ac(quiet_until=deger)
+            self.assertFalse(self.app.extras.quiet(), deger)
+
+
 if __name__ == "__main__":
     unittest.main()
