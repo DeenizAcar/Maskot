@@ -18,6 +18,7 @@ Protokol (TCP, her gönderim yeni bağlantı):
     alıcı her şeyi aldıysa "ok\\n" döner; dönmezse gönderen maskotu geri sektirir.
 """
 
+import atexit
 import collections
 import copy
 import ctypes
@@ -32,6 +33,7 @@ import random
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -183,6 +185,23 @@ HATS = {
         ".KKKKKKKKKK.",
         "..KKK..KKK..",
     ], {"K": "#141414"}),
+    "yilbasi": ("Yılbaşı şapkası", -4, [
+        "........WW..",
+        "....RRRRWW..",
+        "...RRRRRR...",
+        "..WWWWWWWW..",
+    ], {"R": "#d6313f", "W": "#ffffff"}),
+    "pasta": ("Doğum günü pastası", -5, [
+        "...F....F...",
+        "...C....C...",
+        "..WWWWWWWW..",
+        "..PWPPWPPW..",
+        "..PPPPPPPP..",
+    ], {"F": "#ffb52e", "C": "#5fb3e6", "W": "#fff6ea", "P": "#e88bb0"}),
+    "cicek": ("Çiçek tacı", -2, [
+        "..PP.YY.PP..",
+        "..PPGYYGPP..",
+    ], {"P": "#f08fb4", "Y": "#ffd23e", "G": "#4f9d4f"}),
 }
 DEFAULT_HAT = "yok"
 
@@ -405,6 +424,7 @@ FOLDER_SCALE = 5
 FOLDER_ZIPS = set()        # bizim oluşturduğumuz klasör zip'leri (gönderilince silinir)
 MADE_FILES = set()         # bizim oluşturduğumuz geçici dosyalar (zip, .txt, .url)
 RECEIVED_FOLDERS = set()   # gelen, klasör olarak açılacak zip'ler
+SENT_BY = {}               # gelen dosyanın yolu → kimden geldiği ("Gelenler" listesi için)
 
 
 def file_infos(paths):
@@ -992,6 +1012,7 @@ def load_config(path):
         cfg["name"] = ""                  # maskotun adı
     log = cfg.get("msg_log")              # son mesajlar: {"dir": "in"/"out", "who", "text", "t", "ok"}
     cfg["msg_log"] = [e for e in log if isinstance(e, dict)] if isinstance(log, list) else []
+    clean_extras(cfg)
     changed = False
     if not isinstance(cfg.get("id"), str) or not cfg["id"]:        # bu kurulumun maskotunu tanımak için
         cfg["id"] = uuid.uuid4().hex
@@ -2173,11 +2194,12 @@ class Mascot:
         self.say_to = None            # mesaj götürüyor: {"addr", "side", "name", "text", "mid"}
         self.send_to = None           # menüden seçilen kişiye dosya götürüyor: {"addr", "side", "name"}
         self.say_text = None          # misafir: söyleyeceği mesaj
-        self.say_from = ""
+        self.say_from = self.say_mname = ""
         self.say_id = ""              # misafir: mesajın gönderendeki kimliği (dönerken geri bildirilir)
         self.say_seen = False         # misafir: mesaja dokunuldu mu
         self.say_held = False         # misafir: mesajı posta kutusunda beklemişti (sahibi çevrimdışı olabilir)
         self.say_bubble = None
+        self.react, self.react_until = None, 0        # misafire verilen (ya da maskotumun getirdiği) tepki
         self.drawn = None             # ekrandaki görünüm (poz); aynıysa yeniden çizilmez
         self.drawn_at = None          # pencerenin ekrandaki yeri
         self.sent = []                # yolda giden dosyalar (o sırada yutulan yenileri karışmasın)
@@ -2357,7 +2379,7 @@ class Mascot:
         return (SCALE, self.color, self.hat, legs, bool(self.walk_dir and grounded and step), now < self.blink_until,
                 self.look_dir(), bool(self.files or self.cargo), self.mouth_open, self.rocket,
                 self.rocket_lit and 1 + (self.frame // 3) % 2, min(self.chute_t, 6) if self.chute else None,
-                carry, bool(carry) and (self.frame // 10) % 2, air, round(sq * 96))
+                carry, bool(carry) and (self.frame // 10) % 2, air, round(sq * 96), self.app.extras.look(self))
 
     def draw(self):
         if self.app.fs_hidden:                                   # tam ekran var: kimse görmüyor
@@ -2386,7 +2408,8 @@ class Mascot:
     @staticmethod
     def pose_rects(pose):
         """Pozun dikdörtgenleri: (x0, y0, x1, y1, renk), alttan üste."""
-        (_, color, hat, legs, up, blinking, look, full, mouth_open, rocket, flame, chute, carry, tilt, air, sq) = pose
+        (_, color, hat, legs, up, blinking, look, full, mouth_open, rocket, flame, chute, carry, tilt, air, sq,
+         extra) = pose
         sq /= 96
         rows_total = len(SPRITE_BODY) + 2
         cw, chh = SCALE * (1 + sq * 0.6), SCALE * (1 - sq)        # basıkken yayvan, uzarken ince
@@ -2461,6 +2484,8 @@ class Mascot:
                 ew, eh = len(EXCL[0]) * DOC_SCALE, len(EXCL) * DOC_SCALE
                 art(EXCL, EXCL_COLORS, AIR_X + WIN_W - ew - 1 if hatted or "say" in carry else mid - ew / 2,
                     CANOPY_H - eh - 3 - 2 * tilt)
+        if extra:
+            extra_art(extra, px, art, mid)
         return out
 
     # ---------------------------------------------------- fare
@@ -2472,8 +2497,10 @@ class Mascot:
             self.perched = None                       # yazının üstünden ya da zıplarken yakalandı:
             self.scripted = False                     # normal sürükleme
         if self.busy:
+            self.app.extras.open_react(self)
             return
         self.last_touch = time.time()
+        self.app.extras.unclick()                     # tıklayıp hemen fırlatınca mesaj kutusu açılmasın
         self.dragging = True
         self.app.wake()
         self.walk_dir = 0
@@ -2485,6 +2512,7 @@ class Mascot:
     def on_double(self, e):
         """Çift tık: ayarlar. İkinci basış sürükleme başlatmasın."""
         self.dragging = False
+        self.app.extras.unclick()
         self.app.open_settings(self)
 
     def on_menu(self, e):
@@ -2513,6 +2541,7 @@ class Mascot:
         if moved < 4:
             self.vy = -12
             self.blink_until = time.time() + 0.3
+            self.app.extras.clicked(self)
             return
         t0, x0, y0 = self.drag_hist[0]
         frames = max(time.time() - t0, 1e-3) * FPS
@@ -2555,6 +2584,11 @@ class Mascot:
         else:
             self.mouth_open = False
             return e.action
+        self.swallow(items, files, folders, e)
+        return e.action
+
+    def swallow(self, items, files, folders, e=None):
+        """items: bırakılanlar; files: yutulacak dosyalar; folders: önce zip'lenecek klasörler."""
         self.mouth_open = True
         mx, my = self.mouth_pos()
         start = (getattr(e, "x_root", mx), getattr(e, "y_root", my - 40))
@@ -2576,7 +2610,7 @@ class Mascot:
 
         if not folders:
             self.app.fly_doc(start, (mx, my), frames=12, arc=0, then=lambda: swallowed(files))
-            return e.action
+            return
 
         # klasör: arka planda zip'lenir (büyükse sürebilir), o sırada ağzı açık bekler
         self.busy = True
@@ -2599,7 +2633,6 @@ class Mascot:
             self.app.fly_doc(start, (mx, my), frames=12, arc=0,
                              then=lambda: swallowed(files + result["zips"]))
         threading.Thread(target=work, daemon=True).start()
-        return e.action
 
     # ---------------------------------------------------- senaryolu hareket (yeni proje sahnesi)
     def hop_to(self, x, y, done=None):
@@ -3035,7 +3068,8 @@ def paint_sprite(c, s, left, bottom, color, hat):
 
 class Settings:
     NOBODY = "(kimse)"
-    TABS = ("Kişiler", "Mesaj", "Görünüm", "Genel")
+    PICK = "(kişi seç)"
+    TABS = ("Kişiler", "Mesaj", "Gelenler", "Görünüm", "Genel", "Ekstra")
     STATE_KEYS = ("right", "left", "color", "colors", "size", "hat", "name", "bubble", "claude_jump", "open_links", "sounds",
                   "autostart", "own_hat_send")
 
@@ -3108,6 +3142,8 @@ class Settings:
         self.build_message(self.pages["Mesaj"], to)
         self.build_look(self.pages["Görünüm"])
         self.build_general(self.pages["Genel"])
+        self.extra = ExtraPage(self, self.pages["Ekstra"])
+        self.got = InboxPage(self, self.pages["Gelenler"])
 
         tk.Frame(w, bg=UI_LINE, height=1).pack(fill="x")
         foot = tk.Frame(w, bg=UI_BG, padx=16, pady=10)
@@ -3317,6 +3353,7 @@ class Settings:
         self.msg_text.bind("<KeyRelease>", lambda e: self.update_count())
         named(self.msg_text, "Mesaj", hint=f"En çok {MSG_MAX} harf, Ctrl+Enter gönderir")
         self.msg_text.bind("<Control-Return>", lambda e: (self.send_msg(), "break")[1])
+        self.app.extras.paste_feeds(self.msg_text, self.set_status)
         row = tk.Frame(p, bg=UI_BG)
         row.pack(fill="x", pady=(6, 0))
         self.count_label = tk.Label(row, text=f"0/{MSG_MAX}", bg=UI_BG, fg=UI_MUTED, font=UI_SMALL)
@@ -3657,8 +3694,7 @@ class Settings:
             return
         self.msg_text.insert("1.0", text)        # mesaj kaybolmasın: kutuya geri koy
         self.update_count()
-        if name in self.to_combo["values"]:
-            self.to_var.set(name)
+        self.to_var.set(name if name in self.to_combo["values"] else self.PICK)       # başkasına gitmesin
         self.set_status(f"Mesaj {name} kişisine gitmedi; yazdığın kutuda duruyor.", "bad")
 
     def refresh_messages(self):
@@ -3676,10 +3712,11 @@ class Settings:
                 when = "?"
             if e.get("dir") == "out":
                 held = e.get("held") and e.get("ok") is None and not e.get("lost") and time.time() - e.get("t", 0) < 26 * 3600
+                got = REACTION_TEXT.get(e.get("react"), "") if isinstance(e.get("react"), str) else ""
                 state = "✓✓ görüldü" if e.get("seen") else "geri alındı" if e.get("back") else \
                     {True: "✓ iletildi", False: "✗ gitmedi"}.get(e.get("ok"), "⏳ açılınca iletilecek" if held
                                                                  else "sonucu bilinmiyor" if e.get("held") else "gidiyor…")
-                lt.insert("end", f"Sen → {e.get('who', '?')}  ·  {when}  ·  {state}", "meta_out")
+                lt.insert("end", f"Sen → {e.get('who', '?')}  ·  {when}  ·  {state}{'  ' + got if got else ''}", "meta_out")
                 if held:
                     tag = f"link_geri_{e.get('id')}"
                     lt.insert("end", "  ·  geri al", ("meta_out", tag))
@@ -3747,7 +3784,7 @@ class Settings:
                 "name": self.name_var.get().strip()[:NAME_MAX], "bubble": self.bubble_var.get(),
                 "claude_jump": self.claude_var.get(), "open_links": self.links_var.get(),
                 "sounds": self.sounds_var.get(), "autostart": self.autostart_var.get(),
-                "own_hat_send": self.own_hat_var.get()}
+                "own_hat_send": self.own_hat_var.get(), **self.extra.values()}
 
     def snapshot(self):
         return self.snapshot_of(self.current())
@@ -3789,7 +3826,7 @@ class Settings:
                 var.set(self.NOBODY)
         saved = [c["name"] for c in self.app.cfg["contacts"]]   # mesaj sadece kayıtlı kişilere
         self.to_combo["values"] = saved
-        if self.to_var.get() not in saved:
+        if self.to_var.get() not in saved + [self.PICK]:
             cfg = self.app.cfg
             pick = next((n for n in (self.initial_to, cfg["right"], cfg["left"]) if n in saved),
                         saved[0] if saved else "")
@@ -4066,6 +4103,7 @@ class Settings:
         removed = [c["cloud"] for c in cfg["contacts"] if c.get("cloud") and c["cloud"] not in kept]
         bubble_was = cfg["bubble"]
         cfg["contacts"] = self.contacts
+        self.app.extras.hat_saved(cur)
         for k in self.STATE_KEYS:
             cfg[k] = cur[k]
         own = self.app.own
@@ -4133,6 +4171,8 @@ class App:
         self.folder = None
         self.folder_saved = []
 
+        self.extras = Extras(self)
+
         self.portals = {}
         self.portal_colors = {}
         self.progress_win = None      # gönderim yüzdesi yazısı: (pencere, etiket)
@@ -4174,7 +4214,7 @@ class App:
         self.start_claude_watch()
         self.check_fullscreen()
         self.tick()
-        if self.rescued:
+        if self.rescued and not self.extras.hold_files("?", self.rescued):
             root.after(1500, lambda: self.save_quietly(self.rescued, "Geçen sefer yarım kalmıştı: {} → İndirilenler"))
 
     def apply_size(self, name):
@@ -4247,7 +4287,7 @@ class App:
         if self.folder:
             wins.append(self.folder[0])
         self.popups = [w for w in self.popups if w.winfo_exists()]
-        return wins + self.popups
+        return wins + self.popups + self.extras.windows()
 
     def check_fullscreen(self):
         """Yarım saniyede bir: önde tam ekran bir şey (oyun, video, sunum) varsa her şeyi gizle."""
@@ -4256,7 +4296,10 @@ class App:
         if self.monitor_check % 6 == 0:               # 3 sn'de bir
             retry_save()
             self.watch_monitors()
-        fs = fullscreen_active() or screen_locked()   # kilitliyken gelen mesaj da kilit açılınca söylenir
+        self.update_hidden()
+
+    def update_hidden(self):
+        fs = self.extras.hidden or bool(self.extras.snip) or fullscreen_active() or screen_locked()   # kilitliyken gelen mesaj da kilit açılınca söylenir
         if fs != self.fs_hidden:
             self.fs_hidden = fs
             for m in self.mascots:                    # pencere gizlenince bırakma olayı gelmez
@@ -4324,7 +4367,7 @@ class App:
                 messagebox.showinfo("Güncelleme", f"En güncel sürümü kullanıyorsun ({APP_VERSION}).",
                                     parent=parent)
             return
-        if not manual and info["version"] in self.update_declined:
+        if not manual and (info["version"] in self.update_declined or self.extras.quiet()):
             return
         if not self.can_self_update() or not info["url"]:
             if manual:
@@ -4348,7 +4391,7 @@ class App:
 
     def update_ready(self):
         """Maskot evde, hiçbir sahne/gönderim ve kaydedilmemiş bir şey yokken yeniden başlatmak güvenli."""
-        return (not self.own.away and not self.pending and not self.unsaved_text() and not UNSAVED
+        return (not self.own.away and not self.pending and not self.unsaved_text() and not UNSAVED and self.extras.idle()
                 and not any(m.busy or m.deliver_pending or m.say_text for m in self.mascots))
 
     def unsaved_text(self):
@@ -4629,6 +4672,8 @@ class App:
                 self.bubble.close()
                 if self.bubble:
                     return
+            if not self.extras.may_quit():
+                return
             retry_save()
             self.root.destroy()
 
@@ -4689,7 +4734,7 @@ class App:
                 m.deliver_pending = False
                 self.start_delivery(m)
             elif (m.say_text and not any(o.say_bubble for o in self.mascots) and not self.fs_hidden and not m.away and m.on_ground() and not m.dragging
-                  and not m.busy and not m.deliver_pending):
+                  and not m.busy and not m.deliver_pending and not (m.is_own and self.extras.quiet())):
                 self.start_say(m)
             elif self.idle_guest(m):
                 self.fly_home(m)                 # misafirle kimse ilgilenmedi: evine uçar
@@ -4700,6 +4745,7 @@ class App:
                 self.bubble.place()
         self.watch_away()
         self.show_progress()
+        self.extras.step()
 
     def watch_away(self):
         """Maskotum arkadaştayken onun programı kapanırsa (ya da çok uzarsa) eve döner. Sonradan yine de
@@ -4831,7 +4877,7 @@ class App:
             return
         new = [b for b in boxes if not near(b, old) and not near(b, self.claude_done)
                and b[1] - SPRITE_H >= self.area_of(b[0], b[1])[1]]      # tepedeki yazıda durursa ekrandan taşar
-        if (not new or time.time() - self.claude_last < CLAUDE_COOLDOWN or self.project or self.settings
+        if (not new or time.time() - self.claude_last < CLAUDE_COOLDOWN or self.project or self.settings or self.extras.occupied()
                 or o.away or o.busy or o.dragging or o.scripted or o.chute or o.rocket):
             return
         b = min(new, key=lambda b: abs(b[0] - o.x) + abs(b[1] - o.y))       # en yakınına
@@ -4867,7 +4913,7 @@ class App:
         if not self.tools_ready or self.bubble or not self.cfg["bubble"]:
             return
         o = self.own
-        if (self.project or self.settings or self.fs_hidden
+        if (self.project or self.settings or self.fs_hidden or self.extras.occupied()
                 or o.away or o.busy or o.dragging or o.files):
             self.schedule_bubble(BUBBLE_RETRY_MS)
             return
@@ -4952,6 +4998,7 @@ class App:
                 elif t == "_cloud_mascot":
                     self.on_cloud_mascot(msg["ev"], msg["paths"], msg["tmp"])
                 elif t == "_show":                # "zaten açık": ayarları öne getir
+                    self.extras.set_hidden(False)
                     if not self.own.away:
                         self.toast(self.own, "Buradayım! Zaten açığım :)", 3000)
                     self.open_settings(self.own)
@@ -5019,6 +5066,7 @@ class App:
         """Misafir teslimatı bitirip roketle ekrandan çıktı: evine gönder. Evde yukarıdan
         girer, paraşütle iner (y=0.15)."""
         extra = {"said": m.say_id, "seen": m.say_seen} if m.say_id else None   # 0.8.7: mesaj görüldü mü
+        extra = self.extras.home_extra(m, extra)
         self._launch(m, m.home, m.exiting_side or m.came_from, 0.15, 10, 0, True, extra=extra)
 
     def on_held(self, token, mid):
@@ -5055,7 +5103,7 @@ class App:
             return
         m, side, y, vx, vy, returning = self.pending.pop(token)
         if ok:
-            forget_made(m.sent)                  # bizim yaptığımız zip/.txt/.url kopyaları
+            forget_made([p for p in m.sent if not self.extras.tour or p not in self.extras.tour.files])   # bizim yaptığımız zip/.txt/.url kopyaları
             m.files, m.sent = [f for f in m.files if f not in m.sent], []
             if m.say_to:                         # mesaj teslim edildi
                 self.set_message_ok(m.say_to["mid"], True)
@@ -5070,6 +5118,8 @@ class App:
             return
         if returning and m.say_held and not m.files:      # sahibi mesajı bırakıp kapatmıştı: ekranda beklemesin
             m.destroy()
+            return
+        if returning and self.extras.retry_home(m):
             return
         # ulaşılamadı ya da karşı taraf kabul etmedi: geri sek
         m.arrive(side, y, vx, vy)
@@ -5094,13 +5144,15 @@ class App:
                 discard(msg.get("_paths", []))
                 return
             self.received.append(sid)
+        SENT_BY.update((p, msg.get("_sender") or "") for p in msg.get("_paths", []))
         side = self.side_of(msg.get("_sender"))
         owner = msg.get("owner") or uuid.uuid4().hex   # çok eski sürüm göndermeyebilir
         if owner == self.cfg["id"]:
             self.message_said(msg)
+            self.extras.came_home(msg)
             e = msg.get("said") and next((e for e in self.cfg["msg_log"] if e.get("id") == msg["said"]), None)
             if msg.get("held") or e and e.get("held"):       # bıraktığım mesajı söyleyen kopya: maskotum onunla gitmemişti
-                if msg.get("_paths"):
+                if msg.get("_paths") and not self.extras.hold_files(msg.get("_sender") or "?", msg["_paths"]):
                     self.save_quietly(msg["_paths"])
                 return
             trip = next((t for t, p in self.pending.items() if p[0] is self.own), None)
@@ -5108,7 +5160,7 @@ class App:
                 self.on_sent(trip, True)         # döndüğüne göre varmıştı; onayı yolda kaybolmuş
             elif not self.own.away or trip:
                 # maskotum zaten evde (ya da başka yolda): dönen, ikizi olmasın; getirdiği doğrudan kaydedilir
-                if msg.get("_paths"):
+                if msg.get("_paths") and not self.extras.hold_files(msg.get("_sender") or "?", msg["_paths"]):
                     self.save_quietly(msg["_paths"])
                 self.sound("geldi")
                 return
@@ -5140,9 +5192,12 @@ class App:
         else:
             m.home = (msg["_from"], int(num("port", DEFAULT_PORT, 1, 65535)))
         m.came_from = side
-        m.files = m.files + msg.get("_paths", [])      # ağzında yoldayken yuttuğu dosya olabilir
+        paths = msg.get("_paths", [])
+        m.files = m.files + paths                # ağzında yoldayken yuttuğu dosya olabilir
+        if self.extras.hold(m, msg.get("_sender") or "?", paths):
+            return
         m.arrive(side, num("y", 0.5, 0, 1), num("vx", 8, -60, 60), num("vy", 0, -60, 60))
-        if msg.get("_paths"):
+        if paths and paths[0] in m.files:        # sessizlikte saklandıysa ağzında değil
             m.deliver_pending = True
 
     # ---------------------------------------------------- teslimat sahnesi
@@ -5214,7 +5269,7 @@ class App:
 
     # ---------------------------------------------------- mesajlar
     def sound(self, name):
-        if self.cfg.get("sounds") and not self.fs_hidden:
+        if self.cfg.get("sounds") and not self.fs_hidden and not self.extras.quiet():
             play_sound(name)
 
     def log_message(self, direction, who, text, ok=None, t=0):
@@ -5268,7 +5323,7 @@ class App:
         to = self.ready_for(name)
         if isinstance(to, str):
             return to
-        mid = self.log_message("out", name, text)
+        mid = self.log_message("out", name, text) if text else ""      # yalnız dosya götürüyor (birkaç kişiye)
         m.say_to = dict(to, text=text, mid=mid)
         m.walk_dir, m.target_x, m.on_arrive = 0, None, None
         self.rocket_off(m, to["side"])
@@ -5370,12 +5425,15 @@ class App:
             m.hide()
             self.root.after(900, lambda: self.message_failed(m, "çevrimdışı"))
             return
-        self._launch(m, st["addr"], st["side"], 0.3, 12, 0, False, extra={"say": st["text"], "say_id": st["mid"]})
+        self._launch(m, st["addr"], st["side"], 0.3, 12, 0, False,
+                     extra={"say": st["text"], "say_id": st["mid"]} if st["text"] else None)
 
     def message_failed(self, m, why):
         st, m.say_to = m.say_to, None
         m.arrive(st["side"], 0.3, 10, -4)               # geri sekip döner
         self.set_message_ok(st["mid"], False)
+        if self.extras.tour and self.extras.tour.failed(st["name"], why):
+            return
         self.toast(m, f"{st['name']}: {why}, mesaj gitmedi", 4000)
         if self.settings:
             self.settings.message_bounced(st["name"], st["text"])
@@ -5438,6 +5496,7 @@ class App:
             def saved_all(result):
                 saved, failed = result
                 self.show_failed(failed)
+                self.extras.log_saved(saved)
                 self.folder_bump()
                 self.folder_saved = saved
                 quiet = self.fs_hidden               # tam ekranda (oyun, video) araya pencere girmesin
@@ -5491,6 +5550,7 @@ class App:
         """Sahne oynatmadan kaydeder ve yazıyla söyler."""
         def then(result):
             saved, failed = result
+            self.extras.log_saved(saved)
             if saved:
                 self.folder_saved = saved
                 name = os.path.basename(saved[0]) if len(saved) == 1 else f"{len(saved)} dosya"
@@ -5517,6 +5577,7 @@ class App:
                     shutil.move(p, dest)
                     mark_from_web(dest)
                 saved.append(dest)
+                SENT_BY[dest] = SENT_BY.pop(p, "")
                 drop_empty(os.path.dirname(p))
             except Exception as e:
                 failed.append(f"{os.path.basename(p)}: {e}" + (f"\nDosya burada duruyor: {p}" if os.path.exists(p) else ""))
@@ -5643,7 +5704,8 @@ class SayBubble:
         c = self.canvas = tk.Canvas(w, width=self.W, height=400, bg=TRANSPARENT, highlightthickness=0)
         c.pack()
         x, y = self.PADX, 10
-        who = sender + (f"  ·  {m.mname}" if m.mname else "")
+        name = m.say_mname if m.is_own else m.mname       # sessizken gelen mesajı kendi maskotum söyler
+        who = sender + (f"  ·  {name}" if name else "")
         mw = self.W - 2 * self.PADX
         t1 = c.create_text(x, y, text=who, anchor="nw", width=mw, font=("Segoe UI", 9, "bold"), fill="#a0522d")
         y = c.bbox(t1)[3] + 4
@@ -5665,6 +5727,12 @@ class SayBubble:
         y += th + 6
         reply = c.create_text(x, y, text="↩ cevap yaz", anchor="nw", font=("Segoe UI", 9, "underline"),
                               fill="#3d7fd9", activefill="#1f4f99")
+        if not m.is_own:                                   # tepki (Y-15); tıklayınca baloncuk da kapanır
+            for i, (key, rows) in enumerate(REACTIONS.items()):
+                left = 104 + i * 30
+                c.create_rectangle(left - 5, y - 2, left + 23, y + 18, fill="#fffdf8", width=0, tags=("react", key))
+                draw_art(c, rows, REACTION_COLORS, left, y, 2, ("react", key))
+                c.tag_bind(key, "<Button-1>", lambda e, k=key: app.extras.react(m, k))
         c.create_text(self.W - self.PADX, y, text="kapat ✕", anchor="ne", font=("Segoe UI", 9), fill="#888")
         body_b = c.bbox(reply)[3] + 8
         self.H = body_b + self.TAIL + 2
@@ -5699,7 +5767,8 @@ class SayBubble:
                 self.at = None
                 self.win.withdraw()
             return
-        self.left -= dt
+        if not m.is_own or input_idle() < 60:               # sen yokken biriken mesaj sen gelmeden kapanmasın
+            self.left -= dt
         if self.left <= 0:
             self.close()
             return
@@ -6168,6 +6237,1667 @@ class ProjectRun:
         self.finish(f"Hazır! \"{name}\" Claude Code'da açılıyor ({path})", 7000)
 
 
+# ---------------------------------------------------------------- yenilikler
+# Sonradan eklenen özellikler (docs/raporlar/yenilik-onerileri.md). Hepsi bu bölümde durur; programın geri
+# kalanı buraya yalnızca kısa çağrılarla bağlanır (App.extras). Ayarlar: ad → varsayılan.
+EXTRA_DEFAULTS = {
+    "quick_msg": True,        # maskota tıklayınca mesaj kutusu açılsın (Y-03)
+    "season_hats": True,      # özel günlerde o günün aksesuarını kendiliğinden taksın (Y-19)
+    "birthday": "",           # doğum günü "AA-GG"; boş: yok
+    "sleep": True,            # uzun süre dokunulmayınca uyusun (Y-18)
+}
+EXTRA_KEYS = tuple(EXTRA_DEFAULTS)
+QUIET_CHOICES = ((30, "30 dakika"), (60, "1 saat"), (180, "3 saat"))      # rahatsız etme süreleri (dk) (Y-05)
+QUIET_MAX = 24 * 3600         # saat değişse bile sessizlik bundan uzun sürmez
+INBOX_LOG_MAX = 30            # "Gelenler" listesinde tutulan dosya sayısı (Y-09)
+HELD_CHARS, HELD_LINES = 300, 4           # sessizken gelenler gösterilirken bir baloncuğa sığanlar
+SLEEP_AFTER, SLEEP_NIGHT = 600, 120       # dokunulmayınca bu kadar sn sonra uyur (gündüz, gece) (Y-18)
+SLEEP_AGAIN = 60              # bir şey uyandırdıysa (misafir, baloncuk...) bu kadar sn sonra yeniden dalar
+NIGHT = (23, 7)               # gece: uyku tulumuyla uyur
+QUICK_IDLE = 30               # dokunulmayan, boş mesaj kutusu bu kadar sn sonra kapanır
+
+
+MONTHS = ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık")
+
+
+def valid_birthday(text):
+    try:
+        time.strptime("2000-" + text, "%Y-%m-%d")          # 2000: 29 Şubat da olur
+        return re.fullmatch(r"\d\d-\d\d", text) is not None
+    except ValueError:
+        return False
+
+
+def season_hat(day, birthday=""):
+    """O günün aksesuarı ("YYYY-AA-GG" → aksesuar adı), özel gün değilse None. 29 Şubat doğumlular öbür yıllarda 28'inde kutlar."""
+    year, md = int(day[:4]), day[5:]
+    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    if birthday and md == ("02-28" if birthday == "02-29" and not leap else birthday):
+        return "pasta"
+    if md >= "12-24" or md == "01-01":
+        return "yilbasi"
+    return "cicek" if md == "03-21" else None
+
+
+def clean_extras(cfg):
+    """Yeni özelliklerin eksik ya da bozuk ayarlarını varsayılanla doldurur."""
+    for key, value in EXTRA_DEFAULTS.items():
+        if type(cfg.get(key)) is not type(value):
+            cfg[key] = value
+    until = cfg.get("quiet_until")
+    ok = isinstance(until, (int, float)) and time.time() < until < time.time() + QUIET_MAX
+    cfg["quiet_until"] = until if ok else 0         # bu ana kadar sessiz
+    if cfg["birthday"] and not valid_birthday(cfg["birthday"]):
+        cfg["birthday"] = ""
+    if not isinstance(cfg.get("season_skip"), str):
+        cfg["season_skip"] = ""                     # o gün başka aksesuar seçildi: "YYYY-AA-GG"
+    held = cfg.get("quiet_held")                    # sessizken gelen, daha gösterilmemiş mesajlar
+    cfg["quiet_held"] = [h for h in held if isinstance(h, dict) and isinstance(h.get("who"), str)
+                         and isinstance(h.get("text"), str)] if isinstance(held, list) else []
+    log = cfg.get("inbox_log")                      # son gelen dosyalar: {"who", "path", "size", "t"}
+    cfg["inbox_log"] = [e for e in log if isinstance(e, dict) and isinstance(e.get("path"), str)
+                        and isinstance(e.get("who"), str)][-INBOX_LOG_MAX:] if isinstance(log, list) else []
+
+
+MOON = [
+    "..MMM..",
+    ".MMM...",
+    "MMM....",
+    "MMM....",
+    "MMMM..M",
+    ".MMMMM.",
+    "..MMM..",
+]
+MOON_COLORS = {"M": "#f2c230"}
+
+
+SLEEP_Z = [[                  # uyurken yükselen z'ler: iki kare
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    "..ZZZ....",
+    "...Z.....",
+    "..ZZZ....",
+], [
+    "ZZZZ.....",
+    "..Z......",
+    ".Z.......",
+    "ZZZZ.....",
+    ".........",
+    "..ZZZ....",
+    "...Z.....",
+    "..ZZZ....",
+]]
+SLEEP_COLORS = {"Z": "#6d93d6"}
+SLEEP_BAG_ROW = 5             # tulum gövdenin bu satırından başlar, bacakları da örter; bir sütun soldan
+SLEEP_BAG = [
+    "LLLLLLLLLLLLLL",
+    "BBBBBBBBBBBBBB",
+    "BYBBBBYBBBBYBB",
+    ".BBBBBBBBBBBB.",
+]
+SLEEP_BAG_COLORS = {"L": "#dfe8f7", "B": "#4a6fa5", "Y": "#f2c230"}
+
+
+# Tepkiler (Y-15): dönüş iletisindeki ad → çizim. Bilinmeyen ad yok sayılır.
+REACTIONS = {
+    "heart": [
+        ".RR...RR.",
+        "RWRR.RRRR",
+        "RWRRRRRRR",
+        "RRRRRRRRR",
+        ".RRRRRRR.",
+        "..RRRRR..",
+        "...RRR...",
+        "....R....",
+    ],
+    "laugh": [
+        "..YYYYY..",
+        ".YYYYYYY.",
+        "YKKYYYKKY",
+        "YYYYYYYYY",
+        "BYKKKKKYB",
+        "BYKWWWKYB",
+        ".YYKKKYY.",
+        "..YYYYY..",
+    ],
+    "like": [
+        "....SS...",
+        "....SS...",
+        "...SSS...",
+        "BBSSSSSS.",
+        "BBSSSSSSS",
+        "BBSSSSSS.",
+        "BBSSSSSSS",
+        "BBSSSSSS.",
+    ],
+}
+REACTION_COLORS = {"R": "#e23b5b", "W": "#ffffff", "Y": "#ffcc33", "K": "#4a2b10", "B": "#3d7fd9", "S": "#ffd49a"}
+REACTION_TEXT = {"heart": "❤", "laugh": "😂", "like": "👍"}
+
+
+def double_click_ms():
+    return U32.GetDoubleClickTime() or 500
+
+
+def extra_art(extra, px, art, mid):
+    """Maskotun üstüne eklenen küçük çizimler. extra: Extras.look'un döndürdüğü özet (tek harfli parçalar).
+    px: gövde ızgarasına, art: piksel ölçüsüyle serbest yere çizer. Rozetler başın sol üstünde durur."""
+    if "bag" in extra:
+        for r, line in enumerate(SLEEP_BAG):
+            for col, n, ch in runs(line, SLEEP_BAG_COLORS):
+                px(SLEEP_BAG_ROW + r, col - 1, SLEEP_BAG_COLORS[ch], n)
+    react = next((REACTIONS[p[1]] for p in extra if p[0] == "react"), None)
+    if react:
+        art(react, REACTION_COLORS, AIR_X + 1, CANOPY_H - len(react) * 3 - 2, 3)
+    elif "moon" in extra:
+        art(MOON, MOON_COLORS, AIR_X + 1, CANOPY_H - len(MOON) * 3 - 2, 3)
+    elif "z1" in extra or "z2" in extra:
+        art(SLEEP_Z["z2" in extra], SLEEP_COLORS, AIR_X + 1, CANOPY_H - len(SLEEP_Z[0]) * 3 - 2, 3)
+
+
+# ---- pano (Y-07)
+CF_BITMAP, CF_UNICODETEXT, CF_HDROP = 2, 13, 15
+SHELL32 = ctypes.WinDLL("shell32")
+for _dll, _name, _res, _args in (
+        (U32, "OpenClipboard", _I, [_P]), (U32, "CloseClipboard", _I, []), (U32, "GetClipboardData", _P, [_U]),
+        (U32, "IsClipboardFormatAvailable", _I, [_U]),
+        (G32, "GetDIBits", _I, [_P, _P, _U, _U, _P, _P, _U]),
+        (K32, "GlobalLock", _P, [_P]), (K32, "GlobalUnlock", _I, [_P]), (K32, "GlobalSize", ctypes.c_size_t, [_P]),
+        (SHELL32, "DragQueryFileW", _U, [_P, _U, _P, _U])):
+    _fn = getattr(_dll, _name)
+    _fn.restype, _fn.argtypes = _res, _args
+
+
+def png_bytes(w, h, bgrx):
+    """32 bitlik (mavi, yeşil, kırmızı, boş) piksellerden PNG. Resim kitaplığı gerekmesin diye elle yazılır."""
+    rgb = bytearray(w * h * 3)
+    rgb[0::3], rgb[1::3], rgb[2::3] = bgrx[2::4], bgrx[1::4], bgrx[0::4]
+    rows = b"".join(b"\0" + rgb[i:i + w * 3] for i in range(0, len(rgb), w * 3))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
+
+
+def bitmap_pixels(bmp):
+    """HBITMAP'in (genişlik, yükseklik, 32 bitlik pikselleri)."""
+    head, dc = BITMAPINFOHEADER(40), U32.GetDC(None)
+    try:
+        if not G32.GetDIBits(dc, bmp, 0, 0, None, ctypes.byref(head), 0):
+            raise OSError("resim okunamadı")
+        w, h = head.biWidth, abs(head.biHeight)
+        info = (ctypes.c_uint32 * 16)()                    # başlık + renk tablosu payı
+        ctypes.memmove(info, ctypes.byref(BITMAPINFOHEADER(40, w, -h, 1, 32, 0, 0, 0, 0, 0, 0)), 40)
+        buf = ctypes.create_string_buffer(w * h * 4)
+        if G32.GetDIBits(dc, bmp, 0, h, buf, info, 0) != h:
+            raise OSError("resim okunamadı")
+        return w, h, buf.raw
+    finally:
+        U32.ReleaseDC(None, dc)
+
+
+def clipboard_has(*formats):
+    return any(U32.IsClipboardFormatAvailable(f) for f in formats)
+
+
+def read_clipboard():
+    """("files", yollar) / ("text", yazı) / ("image", (w, h, pikseller)) / None. Word, Excel gibi programlar yazının
+    yanına resmini de koyar: yazı varsa o alınır."""
+    for _ in range(10):
+        if U32.OpenClipboard(None):
+            break
+        time.sleep(0.02)                                   # başka program o an kullanıyor
+    else:
+        raise OSError("pano şu an meşgul")
+    try:
+        if clipboard_has(CF_HDROP):
+            drop, out = U32.GetClipboardData(CF_HDROP), []
+            for i in range(SHELL32.DragQueryFileW(drop, 0xFFFFFFFF, None, 0) if drop else 0):
+                name = ctypes.create_unicode_buffer(SHELL32.DragQueryFileW(drop, i, None, 0) + 1)
+                SHELL32.DragQueryFileW(drop, i, name, len(name))
+                out.append(name.value)
+            return ("files", out) if out else None
+        if clipboard_has(CF_UNICODETEXT):
+            mem = U32.GetClipboardData(CF_UNICODETEXT)
+            at = K32.GlobalLock(mem) if mem else None
+            if at:
+                try:
+                    raw = ctypes.string_at(at, K32.GlobalSize(mem) // 2 * 2)
+                finally:
+                    K32.GlobalUnlock(mem)
+                text = raw.decode("utf-16-le", "replace").split("\0")[0]
+                if text.strip():
+                    return "text", text
+        if clipboard_has(CF_BITMAP):
+            bmp = U32.GetClipboardData(CF_BITMAP)
+            return ("image", bitmap_pixels(bmp)) if bmp else None
+        return None
+    finally:
+        U32.CloseClipboard()
+
+
+def image_file(pixels, name):
+    """Pikselleri geçici bir PNG'ye yazar (gönderilince ya da geri verilince silinir)."""
+    path = os.path.join(tempfile.mkdtemp(prefix="maskot_out_"), name + time.strftime("-%Y%m%d-%H%M%S.png"))
+    with open(path, "wb") as f:
+        f.write(png_bytes(*pixels))
+    MADE_FILES.add(path)
+    return path
+
+
+def capture_screen(x, y, w, h):
+    """Ekranın bir parçasının (genişlik, yükseklik, pikselleri). Yalnızca kullanıcı alan seçince çağrılır (Y-06)."""
+    dc, bmp, addr = new_bitmap(w, h, 32)
+    screen = U32.GetDC(None)
+    try:
+        if not G32.BitBlt(dc, 0, 0, w, h, screen, x, y, SRCCOPY):
+            raise OSError("ekran okunamadı")
+        return w, h, ctypes.string_at(addr, w * h * 4)
+    finally:
+        U32.ReleaseDC(None, screen)
+        G32.DeleteDC(dc)
+        G32.DeleteObject(bmp)
+
+
+def virtual_screen():
+    """Bütün monitörleri içine alan alan: (sol, üst, genişlik, yükseklik)."""
+    return tuple(U32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+
+
+class Tour:
+    """Aynı mesajı ve ağızdaki dosyaları birkaç kişiye götürme (Y-08): maskot sırayla uğrar, her seferinde eve döner.
+    Çevrimdışı olan atlanır; sonunda kime gidip kime gitmediği söylenir."""
+
+    def __init__(self, app, names, text):
+        self.app, self.todo, self.text = app, list(names), text
+        self.files = list(app.own.files)                   # turun sonuna kadar silinmez
+        self.now, self.ok, self.bad = None, [], []
+        self.rest = 0                                      # eve inince kısa bir soluk: tıklayıp durdurulabilsin
+
+    def step(self):
+        a, o = self.app, self.app.own
+        if (a.fs_hidden or a.settings or o.away or o.busy or o.dragging or o.scripted or o.rocket or o.say_to or o.held
+                or o.say_bubble or o.deliver_pending or a.project or not o.on_ground()):
+            self.rest = time.time() + (2 if self.now or self.ok or self.bad else 0)
+            return
+        if self.now:                                       # gidemese failed derdi: vardı ve döndü
+            self.ok.append(self.now)
+            self.now, self.rest = None, time.time() + 2
+        if time.time() < self.rest:
+            return
+        if not self.todo:
+            self.finish()
+            return
+        name = self.todo.pop(0)
+        o.files = [p for p in self.files if os.path.exists(p)] + [p for p in o.files if p not in self.files]
+        if not self.text and not o.files:
+            self.bad.append((name, "dosya artık yok"))
+            return
+        err = a.send_message(name, self.text)
+        if err:
+            self.bad.append((name, err))
+        else:
+            self.now = name
+            a.toast(o, f"{name} kişisine gidiyorum" + (f", sonra {len(self.todo)} kişi daha" if self.todo else ""), 2500)
+
+    def failed(self, name, why):
+        """Gidemedi; True: tur sürüyor, mesaj kutuya geri konmasın."""
+        if name != self.now:
+            return False
+        self.now = None
+        self.bad.append((name, why))
+        return True
+
+    def stop(self):
+        """Kullanıcı turu bitirdi: gidilmeyenlere gidilmez."""
+        self.bad += [(n, "gidilmedi") for n in self.todo]
+        self.todo = []
+
+    def finish(self):
+        a, o = self.app, self.app.own
+        a.extras.tour = None
+        if self.bad:                                       # dosyalar ağzında, yazı kutuda kalsın: yeniden denenebilsin
+            o.files = [p for p in self.files if os.path.exists(p)] + [p for p in o.files if p not in self.files]
+            if self.text and not a.unsent:
+                a.unsent = (self.bad[0][0], self.text)
+        else:
+            o.files = [p for p in o.files if p not in self.files]
+            forget_made(self.files)
+        parts = [f"{', '.join(self.ok)}: gitti ✓"] if self.ok else []
+        parts += [f"{n}: {why} ✗" for n, why in self.bad]
+        a.toast(o, "  ·  ".join(parts), 7000)
+
+
+def pick_people(parent, app, chosen):
+    """Kişi listesinden birkaç kişi seçtirir; Vazgeç → None."""
+    d = tk.Toplevel(parent)
+    d.title("Kimlere gitsin?")
+    d.attributes("-topmost", True)
+    d.resizable(False, False)
+    d.configure(bg=UI_BG, padx=18, pady=14)
+    result = {"v": None}
+    tk.Label(d, text="Maskotun sırayla hepsine uğrar. Çevrimdışı olanı atlar.", bg=UI_BG, fg=UI_MUTED, font=UI_SMALL).pack(anchor="w")
+    names = [c["name"] for c in app.cfg["contacts"]]
+    box = tk.Listbox(d, selectmode="multiple", height=min(10, len(names)), width=34, activestyle="none", relief="flat", bd=0,
+                     highlightthickness=1, highlightbackground=UI_LINE, highlightcolor=UI_ACCENT, exportselection=False,
+                     selectbackground=UI_ACCENT, selectforeground="#ffffff", font=UI_FONT)
+    for i, n in enumerate(names):
+        box.insert("end", n)
+        if n in chosen:
+            box.selection_set(i)
+    box.pack(fill="x", pady=10)
+
+    def done(ok):
+        if ok:
+            result["v"] = [names[i] for i in box.curselection()]
+        d.destroy()
+    row = tk.Frame(d, bg=UI_BG)
+    row.pack(fill="x")
+    ui_button(row, "Tamam", lambda: done(True), "accent", width=8).pack(side="right")
+    ui_button(row, "Vazgeç", lambda: done(False), width=8).pack(side="right", padx=8)
+    d.box, d.done = box, done
+    d.bind("<Escape>", lambda e: done(False))
+    d.bind("<Return>", lambda e: done(True))
+    d.protocol("WM_DELETE_WINDOW", lambda: done(False))
+    d.update_idletasks()
+    x = max(0, parent.winfo_rootx() + parent.winfo_width() // 2 - d.winfo_reqwidth() // 2)
+    d.geometry(f"+{x}+{max(0, parent.winfo_rooty() - 60)}")
+    d.grab_set()
+    box.focus_force()
+    parent.wait_window(d)
+    return result["v"]
+
+
+class Snip:
+    """Ekrandan alan seçme (Y-06): karartılan ekranda fareyle çizilen kutu. Esc ya da sağ tık vazgeçer.
+    done(kutu ya da None) pencere kapandıktan sonra çağrılır."""
+    MIN = 8                                                # bundan küçüğü yanlışlıkla tıklamadır
+
+    def __init__(self, app, done):
+        self.app, self.done, self.start = app, done, None
+        self.x, self.y, sw, sh = self.screen = virtual_screen()
+        w = self.win = tk.Toplevel(app.root)
+        w.withdraw()
+        w.overrideredirect(True)
+        w.attributes("-topmost", True, "-alpha", 0.35)
+        w.geometry(f"{sw}x{sh}+{self.x}+{self.y}")
+        w.protocol("WM_DELETE_WINDOW", self.cancel)
+        c = self.canvas = tk.Canvas(w, bg="#101418", highlightthickness=0, cursor="crosshair")
+        c.pack(fill="both", expand=True)
+        l, t, r, _ = app.own.area()
+        c.create_text((l + r) // 2 - self.x, t + 60 - self.y, fill="#ffffff", font=UI_TITLE,
+                      text="Maskota verilecek alanı fareyle seç  ·  vazgeçmek için Esc")
+        self.box = c.create_rectangle(0, 0, 0, 0, outline="#ffffff", width=2, fill="#7fb2ff", state="hidden")
+        c.bind("<Button-1>", self.press)
+        c.bind("<B1-Motion>", self.drag)
+        c.bind("<ButtonRelease-1>", self.release)
+        c.bind("<Button-3>", lambda e: self.cancel())
+        w.bind("<Escape>", lambda e: self.cancel())
+        w.deiconify()
+        w.focus_force()
+
+    def press(self, e):
+        self.start = e.x, e.y
+
+    def rect(self, e):
+        (a, b), (_, _, c, d) = self.start, self.screen
+        ex, ey = max(0, min(c, e.x)), max(0, min(d, e.y))
+        return min(a, ex), min(b, ey), max(a, ex), max(b, ey)
+
+    def drag(self, e):
+        if self.start:
+            self.canvas.coords(self.box, *self.rect(e))
+            self.canvas.itemconfig(self.box, state="normal")
+
+    def release(self, e):
+        if not self.start:
+            return
+        l, t, r, b = self.rect(e)
+        self.start = None
+        if r - l < self.MIN or b - t < self.MIN:
+            self.canvas.itemconfig(self.box, state="hidden")
+            return
+        self.close((self.x + l, self.y + t, r - l, b - t))
+
+    def cancel(self):
+        self.close(None)
+
+    def close(self, area):
+        self.win.destroy()
+        self.app.root.after(120, lambda: self.done(area))      # karartma ekrandan silinsin
+
+
+class QuickBox:
+    """Maskota tek tıklayınca başının üstünde açılan küçük mesaj kutusu (Y-03)."""
+    BG = "#fffdf8"
+
+    def __init__(self, app):
+        self.app, self.at, self.touched = app, None, time.time()
+        w = self.win = tk.Toplevel(app.root)
+        w.withdraw()
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        w.protocol("WM_DELETE_WINDOW", self.close)
+        f = tk.Frame(w, bg=self.BG, padx=10, pady=8, highlightthickness=2, highlightbackground="#2b2b2b",
+                     highlightcolor="#2b2b2b")
+        f.pack()
+        row = tk.Frame(f, bg=self.BG)
+        row.pack(fill="x")
+        tk.Label(row, text="Kime", bg=self.BG, fg=UI_MUTED, font=UI_SMALL).pack(side="left")
+        names = [c["name"] for c in app.cfg["contacts"]]
+        cfg = app.cfg
+        pick = next((n for n in (cfg.get("quick_to"), cfg["right"], cfg["left"]) if n in names), names[0])
+        self.to_var = tk.StringVar(value=pick)
+        self.many = []                             # birkaç kişi seçildiyse adları (Y-08)
+        to = ttk.Combobox(row, textvariable=self.to_var, values=names, state="readonly", width=20, font=UI_SMALL)
+        to.pack(side="left", padx=8)
+        to.bind("<<ComboboxSelected>>", lambda e: self.many.clear())
+        if len(names) > 1:
+            ui_button(row, "Birkaç kişi…", self.pick_many).pack(side="left")
+        close = tk.Label(row, text="✕", bg=self.BG, fg="#888", font=UI_FONT, cursor="hand2", padx=4)
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda e: self.close())
+        self.text = tk.Text(f, width=34, height=2, wrap="word", font=UI_FONT, relief="flat", bg="#ffffff", undo=True,
+                            fg=UI_TEXT, highlightthickness=1, highlightbackground=UI_LINE, highlightcolor=UI_ACCENT,
+                            padx=6, pady=4)
+        self.text.pack(fill="x", pady=(6, 4))
+        self.tools = tk.Frame(f, bg=self.BG)
+        self.tools.pack(fill="x")
+        self.status = tk.Label(self.tools, text="Enter: gönder", bg=self.BG, fg=UI_MUTED, font=UI_SMALL, anchor="w",
+                               justify="left", wraplength=170)
+        self.status.pack(side="left")
+        ui_button(self.tools, "Gönder  ➤", self.send, "accent").pack(side="right")
+        self.text.bind("<Return>", lambda e: None if e.state & 1 else (self.send(), "break")[1])    # Shift+Enter: alt satır
+        self.text.bind("<Key>", lambda e: setattr(self, "touched", time.time()), add="+")
+        app.extras.paste_feeds(self.text, self.say)
+        feeds = tk.Frame(f, bg=self.BG)
+        feeds.pack(fill="x", pady=(6, 0))
+        ui_button(feeds, "Panodakini yedir", self.feed_clipboard).pack(side="left")
+        ui_button(feeds, "Ekrandan yedir…", lambda: app.extras.feed_screen(self.say)).pack(side="left", padx=6)
+        w.bind("<Escape>", lambda e: self.close())
+        w.bind("<FocusOut>", lambda e: app.root.after(200, self.left))
+        if app.unsent:                             # geri seken mesaj kaybolmasın: kutuya geri konur
+            (name, text), app.unsent = app.unsent, None
+            self.text.insert("1.0", text)
+            self.to_var.set(name if name in names else "")
+            self.say("Bu mesaj gitmemişti, yeniden gönderebilirsin" if name in names
+                     else f"{name} artık kişilerinde yok; kime gideceğini seç", "bad")
+        w.update_idletasks()
+        self.w, self.h = w.winfo_reqwidth(), w.winfo_reqheight()
+        self.place()
+        if not app.fs_hidden:
+            w.deiconify()
+        self.focus()
+
+    def draft(self):
+        return self.text.get("1.0", "end").strip()
+
+    def pick_many(self):
+        got = pick_people(self.win, self.app, self.many or [self.to_var.get()])
+        self.touched = time.time()
+        if got:
+            self.many = got if len(got) > 1 else []
+            self.to_var.set(f"{len(got)} kişi" if self.many else got[0])
+            if self.many:
+                self.say(", ".join(got))
+        self.focus()
+
+    def feed_clipboard(self):
+        self.touched = time.time()
+        self.app.extras.feed_clipboard(self.say)
+
+    def say(self, text, kind="muted"):
+        self.status.config(text=text, fg={"muted": UI_MUTED, "bad": UI_DANGER}[kind])
+        self.win.update_idletasks()
+        self.w, self.h, self.at = self.win.winfo_reqwidth(), self.win.winfo_reqheight(), None
+
+    def focus(self):
+        self.win.lift()
+        self.win.focus_force()
+        self.text.focus_set()
+
+    def left(self):
+        """Başka yere tıklandı: içinde yazı yoksa kapanır."""
+        if self.app.extras.quick is not self or self.draft():
+            return
+        try:
+            inside = str(self.app.root.tk.call("focus")).startswith(str(self.win))
+        except tk.TclError:
+            inside = False
+        if not inside:
+            self.close()
+
+    def place(self):
+        m = self.app.own
+        if time.time() - self.touched > QUICK_IDLE and not self.draft():
+            self.close()
+            return
+        if m.away:                                 # maskot gitti: yazı varsa kutu olduğu yerde kalır
+            if not self.draft():
+                self.close()
+            return
+        if m.on_ground() and not m.busy:           # yazarken altından yürüyüp gitmesin
+            m.next_idle = max(m.next_idle, time.time() + 1)
+            if m.target_x is None:
+                m.walk_dir = 0
+        l, t, r, _ = m.area()
+        x = max(l, min(r - self.w, int(m.x + SPRITE_W / 2 - self.w / 2)))
+        y = max(t, int(m.y - CANOPY_H + 10 - self.h))
+        if self.at is None or abs(x - self.at[0]) > 2 or abs(y - self.at[1]) > 60:      # küçük zıplamada oynamaz
+            self.at = x, y
+            self.win.geometry(f"+{x}+{y}")
+
+    def send(self):
+        text, name, m = self.draft(), self.to_var.get(), self.app.own
+        many = [n for n in self.many if self.app.contact_by_name(n)]
+        if many and len(text) <= MSG_MAX:
+            err = self.app.extras.start_tour(many, text)
+            if err:
+                self.say(err, "bad")
+            else:
+                self.close(force=True)
+            return
+        if not text:
+            self.say("Önce bir şey yaz", "bad")
+            return
+        if not self.app.contact_by_name(name):
+            self.say("Kime gideceğini seç", "bad")
+            return
+        if len(text) > MSG_MAX:
+            self.say(f"Mesaj çok uzun ({len(text)}/{MSG_MAX})", "bad")
+            return
+        if m.files and not m.away and not ask(
+                self.win, "Mesaj", f"Maskotunun ağzında {len(m.files)} dosya var; mesajla birlikte onlar da "
+                                   f"{name} kişisine gidecek. Gönderilsin mi?", "Birlikte gönder", "Vazgeç"):
+            self.focus()
+            return
+        err = self.app.send_message(name, text)
+        if err:
+            self.say(err, "bad")
+            return
+        self.app.cfg["quick_to"] = name            # bir dahaki sefere aynı kişi seçili gelsin
+        save_config(self.app.cfg_path, self.app.cfg)
+        self.close(force=True)
+
+    def close(self, force=False):
+        """Kapandıysa True. Yazılmış ama gönderilmemiş mesaj varsa önce sorar."""
+        if not force and self.draft() and not ask(
+                self.win, "Mesaj", "Yazdığın mesaj gönderilmedi. Yine de kapatılsın mı?", "Kapat", "Vazgeç"):
+            self.focus()
+            return False
+        if self.app.extras.quick is self:
+            self.app.extras.quick = None
+            self.win.destroy()
+        return True
+
+
+def draw_art(c, rows, colors, x, y, s, tags=()):
+    """Piksel resmi bir Tk tuvaline çizer."""
+    for r, line in enumerate(rows):
+        for col, n, ch in runs(line, colors):
+            c.create_rectangle(x + col * s, y + r * s, x + (col + n) * s, y + (r + 1) * s, fill=colors[ch], width=0, tags=tags)
+
+
+class ReactBar:
+    """Misafire tıklayınca üstünde çıkan üç tepki düğmesi (Y-15). Birkaç saniye dokunulmazsa kapanır."""
+    S = 3
+
+    def __init__(self, app, m):
+        self.app, self.m, self.until, self.at = app, m, time.time() + 6, None
+        w = self.win = tk.Toplevel(app.root)
+        w.withdraw()
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        w.protocol("WM_DELETE_WINDOW", self.close)
+        step = 9 * self.S + 14
+        self.w, self.h = step * len(REACTIONS) + 8, 8 * self.S + 16
+        c = self.canvas = tk.Canvas(w, width=self.w, height=self.h, bg=QuickBox.BG, highlightthickness=0, cursor="hand2")
+        c.pack()
+        c.create_rectangle(1, 1, self.w - 1, self.h - 1, outline="#2b2b2b", width=2)
+        for i, (key, rows) in enumerate(REACTIONS.items()):
+            x = 4 + i * step
+            c.create_rectangle(x, 4, x + step, self.h - 4, fill=QuickBox.BG, width=0, tags=key)
+            draw_art(c, rows, REACTION_COLORS, x + 7, 8, self.S, key)
+            c.tag_bind(key, "<Button-1>", lambda e, k=key: self.pick(k))
+        self.place()
+
+    def pick(self, key):
+        self.app.extras.react(self.m, key)
+        self.close()
+
+    def place(self):
+        m = self.m
+        if m.away or m.rocket or m.say_bubble or m not in self.app.mascots or time.time() > self.until:
+            self.close()
+            return
+        l, t, r, _ = m.area()
+        at = (max(l, min(r - self.w, int(m.x + SPRITE_W / 2 - self.w / 2))), max(t, int(m.y - CANOPY_H + 10 - self.h)))
+        if at != self.at:
+            self.win.geometry(f"{self.w}x{self.h}+{at[0]}+{at[1]}")
+            if self.at is None and not self.app.fs_hidden:
+                self.win.deiconify()
+            self.at = at
+
+    def close(self):
+        if self.app.extras.bar is self:
+            self.app.extras.bar = None
+        self.win.destroy()
+
+
+def claude_settings_path():
+    return os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude"),
+                        "settings.json")
+
+
+def git_bash():
+    """Claude Code'un komutları çalıştırdığı Git Bash; yoksa None (o zaman PowerShell kullanır)."""
+    git = shutil.which("git")
+    near = [os.path.dirname(os.path.dirname(git))] if git else []
+    folders = near + [os.path.join(os.environ[v], "Git") for v in ("PROGRAMFILES", "PROGRAMFILES(X86)") if v in os.environ]
+    paths = [os.environ.get("CLAUDE_CODE_GIT_BASH_PATH", "")] + [os.path.join(f, "bin", "bash.exe") for f in folders]
+    return next((p for p in paths if p and os.path.isfile(p)), None)
+
+
+class ClaudeNews:
+    """Claude Code işini bitirince (ya da izin bekleyince) maskot haber verir (Y-22). Claude Code'un "hook"u her
+    haberi "claude-haber" klasörüne ayrı bir dosya olarak bırakır; maskot saniyede bir bakar, okur ve siler. Klasör
+    yalnızca program açıkken vardır: kapalıyken hook sessizce geçer, geride bir şey kalmaz. Hook yalnızca kullanıcı
+    onaylayınca kurulur, var olan hook'lara dokunulmaz."""
+    EVENTS = ("Stop", "Notification")
+    WAITING = ("permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input")
+
+    def __init__(self, app):
+        self.app, self.next, self.stuck = app, 0, set()
+        self.path = os.path.join(os.path.dirname(os.path.abspath(app.cfg_path)), "claude-haber")
+        self.pending, self.waiting, self.count = None, False, 0      # söylenecek haber ve kaç haber biriktiği
+        self.drop()                                    # program çökmüşse kalan eski haberler
+        atexit.register(self.drop)
+        self.on = self.installed()
+        if self.on:
+            os.makedirs(self.path, exist_ok=True)
+
+    def drop(self):
+        shutil.rmtree(self.path, ignore_errors=True)
+
+    # ---- hook'u kurma ve kaldırma
+    def command(self):
+        """Haberi önce .tmp'ye yazar, bitince adını değiştirir: yarım dosya okunmaz, aynı anda gelenler karışmaz."""
+        path = self.path.replace(os.sep, "/")
+        if git_bash():
+            f = "'" + path.replace("'", "'\\''") + "'/$$"
+            return f"{{ cat > {f}.tmp && mv {f}.tmp {f}.json; }} 2>/dev/null || true"
+        f = "'" + path.replace("'", "''") + "/' + $PID"
+        return (f"try {{ $f = {f}; $o = [IO.File]::Create($f + '.tmp'); [Console]::OpenStandardInput().CopyTo($o); "
+                "$o.Close(); Move-Item -LiteralPath ($f + '.tmp') ($f + '.json') } catch {}; exit 0")
+
+    def handler(self):
+        h = {"type": "command", "command": self.command(), "async": True, "timeout": 10}
+        return h if git_bash() else {**h, "shell": "powershell"}
+
+    @staticmethod
+    def read():
+        """Claude Code ayarları. Okunamıyorsa ya da biçimi beklendiği gibi değilse ValueError."""
+        path = claude_settings_path()
+        if not os.path.exists(path):
+            return {}
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+        hooks = data.get("hooks", {}) if isinstance(data, dict) else None
+        if not isinstance(hooks, dict) or not all(isinstance(hooks.get(e, []), list) for e in ClaudeNews.EVENTS):
+            raise ValueError("beklenmeyen biçim")
+        return data
+
+    @staticmethod
+    def write(data):
+        path = os.path.realpath(claude_settings_path())
+        if os.path.exists(path) and not os.path.exists(path + ".maskot-yedek"):     # ilk, dokunulmamış hâli saklanır
+            shutil.copy2(path, path + ".maskot-yedek")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".maskot-tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+                f.write("\n")
+            os.replace(tmp, path)
+        except (OSError, ValueError):
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise
+
+    def ours(self, h):
+        name = self.path.replace(os.sep, "/").replace("'", "")
+        return isinstance(h, dict) and name in str(h.get("command", "")).replace("'\\''", "").replace("'", "")
+
+    def without(self, data):
+        """Bizim eklediklerimiz çıkarılmış hâli; başkasının hiçbir satırı değişmez."""
+        if not self.has_ours(data):
+            return data
+        data = copy.deepcopy(data)
+        hooks = data.get("hooks", {})
+        for e in self.EVENTS:
+            groups = []
+            for g in hooks.get(e, []):
+                if isinstance(g, dict) and isinstance(g.get("hooks"), list) and any(map(self.ours, g["hooks"])):
+                    g["hooks"] = [h for h in g["hooks"] if not self.ours(h)]
+                    if not g["hooks"]:
+                        continue
+                groups.append(g)
+            if e in hooks and not groups and hooks[e]:
+                del hooks[e]
+            elif e in hooks:
+                hooks[e] = groups
+        if "hooks" in data and not hooks:
+            del data["hooks"]
+        return data
+
+    def has_ours(self, data):
+        return any(self.ours(h) for e in self.EVENTS for g in data.get("hooks", {}).get(e, [])
+                   if isinstance(g, dict) and isinstance(g.get("hooks"), list) for h in g["hooks"])
+
+    def installed(self):
+        try:
+            return self.has_ours(self.read())
+        except (OSError, ValueError):
+            return False
+
+    def install(self, parent):
+        try:
+            self.read()
+            new = {e: [{"hooks": [self.handler()]}] for e in self.EVENTS}
+            shown = "\n".join(f'"{e}": {json.dumps(v[0], ensure_ascii=False)}' for e, v in new.items())
+            path = claude_settings_path()
+            if not ask(parent, "Claude habercisi", "Claude Code işini bitirince ya da senden izin bekleyince maskot "
+                       f"zıplayıp haber verir. Bunun için şu dosyaya:\n{path}\n\n\"hooks\" bölümüne şunlar eklenecek:\n\n"
+                       f"{shown}\n\nVar olan hook'ların ve ayarların değerleri değişmez (dosya 2 boşluk girintiyle yeniden yazılır); dosyanın önceki hâli "
+                       "settings.json.maskot-yedek olarak saklanır. Haber okununca silinir. Buradan istediğin an kaldırabilirsin.", "Ekle", "Vazgeç"):
+                return
+            data = self.without(self.read())           # soru açıkken dosya değişmiş olabilir: yeniden oku
+            hooks = data.setdefault("hooks", {})
+            for e, groups in new.items():
+                hooks.setdefault(e, []).extend(groups)
+            self.write(data)
+            self.on = True
+            os.makedirs(self.path, exist_ok=True)
+        except (OSError, ValueError) as e:
+            self.failed(parent, e)
+
+    def uninstall(self, parent):
+        try:
+            if ask(parent, "Claude habercisi", "Maskotun Claude Code ayarlarına eklediği iki hook silinsin mi?\n"
+                   "Öbür hook'ların ve ayarların kalır.", "Sil", "Vazgeç"):
+                self.write(self.without(self.read()))
+                self.on = False
+                self.drop()
+        except (OSError, ValueError) as e:
+            self.failed(parent, e)
+
+    @staticmethod
+    def failed(parent, e):
+        messagebox.showerror("Claude habercisi", f"{claude_settings_path()}\n\nbu dosya okunamadı ya da yazılamadı, "
+                             f"hiçbir şey değiştirilmedi:\n{e}", parent=parent)
+
+    # ---- haberler
+    def step(self):
+        now = time.monotonic()                         # saat değişse de sürsün
+        if self.on and now >= self.next:
+            self.next = now + 1
+            self.fetch()
+        if self.pending:
+            self.tell()
+
+    def fetch(self):
+        try:
+            names = [f for f in os.listdir(self.path) if f.endswith(".json")]
+        except OSError:                                # klasör silinmiş: yeniden aç
+            os.makedirs(self.path, exist_ok=True)
+            return
+        self.stuck &= set(names)
+        for name in names:
+            path = os.path.join(self.path, name)
+            if name in self.stuck:                     # okundu ama silinemedi: yeniden söyleme
+                continue
+            try:
+                with open(path, encoding="utf-8-sig", errors="replace") as f:
+                    self.heard(json.load(f))
+            except (OSError, ValueError, RecursionError) as e:
+                print("haber okunamadı:", repr(e), file=sys.stderr)
+            try:
+                os.remove(path)
+            except OSError:
+                self.stuck.add(name)
+
+    def heard(self, data):
+        if not isinstance(data, dict):
+            return
+        waiting = data.get("notification_type") in self.WAITING
+        if not waiting and data.get("hook_event_name") != "Stop":
+            return
+        folder = os.path.basename(str(data.get("cwd") or "").replace("\\", "/").rstrip("/"))
+        self.count += 1
+        if waiting or not self.waiting:                # cevap bekleyen haber, bitenlerin altında kaybolmasın
+            self.waiting = waiting
+            self.pending = ("Claude senden cevap bekliyor" if waiting else "Claude işini bitirdi") \
+                + (f"  ·  {folder[:40]}" if folder else "")
+
+    def tell(self):
+        a, o = self.app, self.app.own
+        if a.extras.quiet() or a.fs_hidden or (not o.away and (o.dragging or o.scripted or o.rocket or o.say_to)):
+            return
+        text = self.pending + (f"  ({self.count} haber)" if self.count > 1 else "")
+        self.pending, self.waiting, self.count = None, False, 0
+        a.sound("mesaj")
+        if o.away:                                     # maskot gezmede: yazı ana ekranın sağ altında çıkar
+            _, _, r, b = a.primary
+            a.toast_at(r, b, text, 6000)
+            return
+        if not o.busy and o.on_ground():
+            o.vy = -13
+            a.root.after(900, lambda: o.on_ground() and not (o.busy or o.dragging or o.away) and setattr(o, "vy", -9))
+            a.wake()
+        a.toast(o, text, 6000)
+
+
+# ---- görev çubuğu simgesi (Y-11)
+WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, _P, _U, ctypes.c_size_t, ctypes.c_ssize_t)
+
+
+class WNDCLASS(ctypes.Structure):
+    _fields_ = [("style", _U), ("lpfnWndProc", WNDPROC), ("cbClsExtra", _I), ("cbWndExtra", _I), ("hInstance", _P),
+                ("hIcon", _P), ("hCursor", _P), ("hbrBackground", _P), ("lpszMenuName", ctypes.c_wchar_p),
+                ("lpszClassName", ctypes.c_wchar_p)]
+
+
+class NOTIFYICONDATA(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint32), ("hWnd", _P), ("uID", _U), ("uFlags", _U), ("uCallbackMessage", _U),
+                ("hIcon", _P), ("szTip", ctypes.c_wchar * 128), ("dwState", ctypes.c_uint32),
+                ("dwStateMask", ctypes.c_uint32), ("szInfo", ctypes.c_wchar * 256), ("uVersion", _U),
+                ("szInfoTitle", ctypes.c_wchar * 64), ("dwInfoFlags", ctypes.c_uint32), ("guidItem", ctypes.c_byte * 16),
+                ("hBalloonIcon", _P)]
+
+
+for _dll, _name, _res, _args in (
+        (U32, "RegisterClassW", ctypes.c_ushort, [_P]), (U32, "RegisterWindowMessageW", _U, [ctypes.c_wchar_p]),
+        (U32, "CreateWindowExW", _P, [ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32, _I, _I, _I, _I,
+                                      _P, _P, _P, _P]),
+        (U32, "DefWindowProcW", ctypes.c_ssize_t, [_P, _U, ctypes.c_size_t, ctypes.c_ssize_t]),
+        (U32, "GetMessageW", _I, [_P, _P, _U, _U]), (U32, "DispatchMessageW", ctypes.c_ssize_t, [_P]),
+        (U32, "PostMessageW", _I, [_P, _U, ctypes.c_size_t, ctypes.c_ssize_t]), (U32, "PostQuitMessage", None, [_I]),
+        (U32, "DestroyWindow", _I, [_P]), (U32, "SetForegroundWindow", _I, [_P]), (U32, "GetCursorPos", _I, [_P]),
+        (U32, "LoadImageW", _P, [_P, ctypes.c_wchar_p, _U, _I, _I, _U]), (U32, "LoadIconW", _P, [_P, _P]),
+        (U32, "CreatePopupMenu", _P, []), (U32, "DestroyMenu", _I, [_P]),
+        (U32, "AppendMenuW", _I, [_P, _U, ctypes.c_size_t, ctypes.c_wchar_p]),
+        (U32, "TrackPopupMenu", _I, [_P, _U, _I, _I, _I, _P, _P]),
+        (K32, "GetModuleHandleW", _P, [_P]), (SHELL32, "Shell_NotifyIconW", _I, [ctypes.c_uint32, _P])):
+    _fn = getattr(_dll, _name)
+    _fn.restype, _fn.argtypes = _res, _args
+
+
+class Tray:
+    """Görev çubuğundaki simge. Kendi iş parçacığında bekler (boştayken hiç iş yapmaz); seçilen işi ana döngüye yollar."""
+    CALLBACK, CLICK, MENU, CLOSE, DESTROY = 0x8001, 0x0202, 0x0205, 0x0010, 0x0002      # WM_APP+1, WM_LBUTTONUP, WM_RBUTTONUP...
+
+    def __init__(self, app, icon):
+        self.app, self.icon, self.hwnd, self.ready = app, icon, None, threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        try:
+            self.proc = WNDPROC(self.on_message)               # başvurusu tutulmazsa silinir, program çöker
+            inst = K32.GetModuleHandleW(None)
+            name = f"AgMaskotuSimge{id(self)}"
+            U32.RegisterClassW(ctypes.byref(WNDCLASS(lpfnWndProc=self.proc, hInstance=inst, lpszClassName=name)))
+            self.restarted = U32.RegisterWindowMessageW("TaskbarCreated")      # Gezgin yeniden başladı: simge yeniden eklenir
+            self.hwnd = U32.CreateWindowExW(0, name, "Ağ Maskotu", 0, 0, 0, 0, 0, None, None, inst, None)
+            size = U32.GetSystemMetrics(49)                    # SM_CXSMICON
+            self.hicon = U32.LoadImageW(None, self.icon, 1, size, size, 0x10) or U32.LoadIconW(None, 32512)
+            self.notify(0)
+        finally:
+            self.ready.set()
+        msg = (ctypes.c_byte * 64)()
+        while self.hwnd and U32.GetMessageW(msg, None, 0, 0) > 0:
+            U32.DispatchMessageW(msg)
+
+    def notify(self, action):
+        """action: 0 ekle, 2 sil."""
+        d = NOTIFYICONDATA(hWnd=self.hwnd, uID=1, uFlags=1 | 2 | 4, uCallbackMessage=self.CALLBACK, hIcon=self.hicon,
+                           szTip="Ağ Maskotu")
+        d.cbSize = ctypes.sizeof(d)
+        return bool(SHELL32.Shell_NotifyIconW(action, ctypes.byref(d)))
+
+    def on_message(self, hwnd, msg, wp, lp):
+        try:
+            if msg == self.CALLBACK and lp & 0xFFFF == self.CLICK:
+                self.do(self.app.extras.tray_click)
+            elif msg == self.CALLBACK and lp & 0xFFFF == self.MENU:
+                self.menu(hwnd)
+            elif msg == self.restarted:
+                self.notify(0)
+            elif msg == self.CLOSE:
+                self.notify(2)
+                U32.DestroyWindow(hwnd)
+            elif msg == self.DESTROY:
+                U32.PostQuitMessage(0)
+            else:
+                return U32.DefWindowProcW(hwnd, msg, wp, lp)
+        except Exception as e:
+            print("simge hatası:", repr(e), file=sys.stderr)
+        return 0
+
+    def do(self, fn):
+        # pencere açan işler (ask, ayarlar) döngünün dışında çalışsın: açıkken maskotlar donmasın
+        self.app.inbox.put({"type": "_call", "fn": lambda: self.app.root.after(0, fn)})
+
+    def build(self, items, jobs):
+        menu = U32.CreatePopupMenu()
+        for item in items:
+            if item is None:
+                U32.AppendMenuW(menu, 0x800, 0, None)
+            elif isinstance(item[1], list):
+                U32.AppendMenuW(menu, 0x10, self.build(item[1], jobs), item[0])
+            else:
+                jobs.append(item[1])
+                U32.AppendMenuW(menu, 0 if item[1] else 1, len(jobs), item[0])
+        return menu
+
+    def menu(self, hwnd):
+        jobs, at = [], POINT()
+        menu = self.build(self.app.extras.tray_menu(), jobs)
+        U32.GetCursorPos(ctypes.byref(at))
+        U32.SetForegroundWindow(hwnd)                          # yoksa dışarı tıklayınca kapanmaz
+        n = U32.TrackPopupMenu(menu, 0x100 | 0x80 | 0x2, at.x, at.y, 0, hwnd, None)
+        U32.DestroyMenu(menu)
+        if n and jobs[n - 1]:
+            self.do(jobs[n - 1])
+
+    def stop(self):
+        self.ready.wait(3)
+        if self.hwnd:
+            U32.PostMessageW(self.hwnd, self.CLOSE, 0, 0)
+            self.thread.join(3)
+
+
+class Extras:
+    """App'in yeni özellikleri: tıklama, döngüdeki küçük işler, çıkış denetimi."""
+
+    def __init__(self, app):
+        self.app = app
+        self.quick = None             # açık hızlı mesaj kutusu
+        self.bar = None               # misafirin üstündeki tepki düğmeleri
+        self.tour = None              # birkaç kişiye uğruyor (Y-08)
+        self.snip = None              # ekrandan alan seçiliyor (Y-06)
+        self.hidden = False           # görev çubuğundaki simgeden gizlendi (yeniden açılışta görünür)
+        self.click_timer = None
+        self.asleep = self.night = False
+        self.dress_at = 0
+        self.awake_until = 0          # dokunma dışında bir şey uyandırdı: o ana kadar uyanık
+        self.showing = 0              # baloncukta gösterilmekte olan saklı mesaj sayısı (held'in başından)
+        self.held = [dict(h, paths=[]) for h in app.cfg["quiet_held"]]     # sessizken gelenler, geliş sırasıyla
+        self.news = ClaudeNews(app)
+
+    # ---- App'ten gelen çağrılar
+    def windows(self):
+        """Tam ekranda gizlenecek pencereler."""
+        return [w.win for w in (self.quick, self.bar) if w]
+
+    def step(self):
+        if self.quick and not self.app.fs_hidden:
+            self.quick.place()
+        if self.bar:
+            self.bar.place()
+        if self.app.cfg["quiet_until"] and not self.quiet():
+            self.quiet_end()
+        if self.held:
+            self.show_held()
+        if self.tour:
+            self.tour.step()
+        self.nap()
+        self.dress()
+        self.news.step()
+
+    def idle(self):
+        """Program yeniden başlayabilir mi (yarım kalan bir şey yok)?"""
+        return not self.tour and not (self.quick and self.quick.draft()) and not any(getattr(m, "sent_back", False) for m in self.app.mascots)
+
+    def may_quit(self):
+        a = self.app
+        if self.tour and not ask(a.root, "Mesaj", f"Maskotun daha şu kişilere uğramadı: {self.tour_left()}.\n\nYine de çıkılsın mı?",
+                                 "Çık", "Vazgeç"):
+            return False
+        if a.unsent and not ask(a.root, "Mesaj", f"{a.unsent[0]} kişisine gitmeyen bir mesajın var:\n\n{a.unsent[1][:200]}\n\n"
+                                "Yine de çıkılsın mı?", "Çık", "Vazgeç"):
+            self.open_quick()
+            return False
+        return not self.quick or self.quick.close()
+
+    def look(self, m):
+        """Maskotun ek görünümü (aynı değer aynı resim demektir); yoksa None."""
+        parts = []
+        if m.is_own and self.timed():
+            parts.append("moon")
+        if m.is_own and self.asleep:
+            parts.append("z1" if int(time.time()) % 2 else "z2")
+            if self.night:
+                parts.append("bag")
+        if m.react and (not m.is_own or time.time() < m.react_until):
+            parts.append(("react", m.react))
+        return tuple(parts) or None
+
+    # ---- özel günler (Y-19)
+    def todays_hat(self):
+        cfg, day = self.app.cfg, time.strftime("%Y-%m-%d", time.localtime(time.time()))
+        return season_hat(day, cfg["birthday"]) if cfg["season_hats"] and cfg["season_skip"] != day else None
+
+    def dress(self):
+        """Özel günde maskot o günün aksesuarını takar; ayarlardaki seçim değişmez, ertesi gün ona döner."""
+        if self.app.settings:                      # orada seçilen önizleniyor; kapanınca hemen bakılır
+            self.dress_at = 0
+            return
+        now = time.monotonic()
+        if now >= self.dress_at:
+            self.dress_at = now + 1
+            self.app.own.hat = self.todays_hat() or self.app.cfg["hat"]
+
+    def hat_saved(self, new):
+        """Ayarlar kaydedilmek üzere: özel günde başka aksesuar seçildiyse o gün o takılı kalır."""
+        cfg = self.app.cfg
+        if new["season_hats"] and not cfg["season_hats"]:
+            cfg["season_skip"] = ""
+        elif new["hat"] != cfg["hat"] and self.todays_hat():
+            cfg["season_skip"] = time.strftime("%Y-%m-%d", time.localtime(time.time()))
+
+    # ---- uyku (Y-18)
+    def nap(self):
+        """Uzun süre dokunulmayan maskot olduğu yerde uyur. Dokunmak, misafir, haber ya da baloncuk uyandırır."""
+        a, o, now = self.app, self.app.own, time.time()
+        if not a.cfg["sleep"]:
+            self.wake_up()
+            return
+        if (o.away or o.busy or o.dragging or o.scripted or o.chute or o.rocket or o.files or o.held or o.say_to or o.say_bubble
+                or o.target_x is not None or a.settings or a.bubble or a.project or self.quick or len(a.mascots) > 1):
+            self.awake_until = now + SLEEP_AGAIN
+        self.night = not NIGHT[1] <= time.localtime(now).tm_hour < NIGHT[0]
+        if not self.asleep and not o.on_ground():      # keyfinden zıpladı: inince
+            return
+        if now < self.awake_until or now - o.last_touch < (SLEEP_NIGHT if self.night else SLEEP_AFTER):
+            self.wake_up()
+            return
+        self.asleep = True
+        o.walk_dir, o.next_idle, o.blink_until = 0, now + 2, now + 1
+
+    def wake_up(self):
+        if self.asleep:
+            self.asleep, self.app.own.blink_until = False, 0
+
+    # ---- tıklama
+    def clicked(self, m):
+        """Tek tık. Çift tık ayarları açtığı için ikinci tık gelmeyecek kadar beklenir."""
+        self.unclick()
+        self.click_timer = self.app.root.after(double_click_ms() + 30, lambda: self.single_click(m))
+
+    def unclick(self):
+        if self.click_timer:
+            self.app.root.after_cancel(self.click_timer)
+            self.click_timer = None
+
+    def single_click(self, m):
+        self.click_timer = None
+        if not m.is_own:
+            self.open_react(m)
+        elif self.tour:
+            self.ask_tour()
+        elif self.app.cfg["quick_msg"]:
+            self.open_quick()
+
+    # ---- birkaç kişiye (Y-08)
+    def start_tour(self, names, text):
+        """Sorun varsa metni döner. Tek kişiyse bildiğimiz gönderimdir."""
+        if self.tour:
+            return f"Maskotun turda, önce şunlara uğrayacak: {self.tour_left()}"
+        why = self.cant_feed()
+        if why:
+            return why
+        if not text and not self.app.own.files:
+            return "Önce bir şey yaz ya da maskota dosya yedir"
+        self.tour = Tour(self.app, names, text)
+        self.app.wake()
+
+    def tour_left(self):
+        return ", ".join(([self.tour.now] if self.tour.now else []) + self.tour.todo) or "kimse"
+
+    def ask_tour(self):
+        left = ", ".join(self.tour.todo)
+        if left and ask(self.app.root, "Birkaç kişiye", f"Maskotun sırayla uğruyor. Kalanlar: {left}.\n\nOnlara gitmesin mi?",
+                        "Turu bitir", "Devam etsin") and self.tour:
+            self.tour.stop()
+
+    def open_quick(self):
+        a = self.app
+        if self.quick:
+            self.quick.focus()
+        elif not (self.tour or a.settings or a.bubble or a.project or a.own.away or a.own.dragging or a.own.say_to
+                  or not a.cfg["contacts"]):
+            self.quick = QuickBox(a)
+
+    # ---- tepkiler (Y-15)
+    def open_react(self, m):
+        """Misafire tıklandı: üstünde kalp, gülen yüz, beğeni çıkar. Mesaj baloncuğunda zaten vardır."""
+        if m.is_own or m.away or m.rocket or m.say_bubble or m.say_text or not m.home:
+            return
+        if self.bar:
+            self.bar.close()
+        self.bar = ReactBar(self.app, m)
+
+    def react(self, m, key):
+        """Tepki misafirin üstünde görünür; evine dönünce sahibine gösterilir."""
+        m.react, m.last_touch = key, time.time()
+        self.app.wake()
+
+    def reacted(self, msg):
+        """Maskotum tepkiyle döndü."""
+        key, o = msg.get("react"), self.app.own
+        if not isinstance(key, str) or key not in REACTIONS:
+            return
+        e = next((e for e in self.app.cfg["msg_log"] if msg.get("said") and e.get("id") == msg["said"]
+                  and e.get("dir") == "out"), None)
+        if e:
+            e["react"] = key
+            save_config(self.app.cfg_path, self.app.cfg)
+            if self.app.settings:
+                self.app.settings.refresh_messages()
+
+        def show():
+            o.react, o.react_until = key, time.time() + 8
+            self.app.toast(o, f"{msg.get('_sender') or 'Arkadaşın'}: {REACTION_TEXT[key]}", 5000)
+            self.app.wake()
+        self.app.root.after(2500, show)                    # "gördü" yazısından sonra, yere inince
+
+    # ---- görev çubuğu simgesi (Y-11)
+    def set_hidden(self, on):
+        """Maskotu (ve misafirleri, şeritleri) gizler ya da geri getirir. Gizliyken gelenler sessizce bekler."""
+        if on != self.hidden:
+            self.hidden = on
+            self.app.update_hidden()
+
+    def tray_menu(self):
+        """Simgenin menüsü: (yazı, iş); alt menüde iş yerine liste; çizgi None; iş None ise soluk."""
+        a, on = self.app, not self.hidden
+        quiet = ("Sessizliği bitir", self.quiet_end) if self.timed() else (
+            "Rahatsız etme", [(label, lambda n=n: self.quiet_for(n)) for n, label in QUIET_CHOICES])
+        tour = [("Turu bitir…", self.ask_tour)] if self.tour and self.tour.todo else []
+        return tour + [("Maskotu gizle" if on else "Maskotu göster", lambda: self.set_hidden(on)), None,
+                ("Mesaj yaz…", self.write), ("Panodakini yedir", self.feed_clipboard if on else None),
+                ("Ekrandan bir parça yedir…", self.feed_screen if on else None), None,
+                quiet, None,
+                ("Ayarlar…", lambda: a.open_settings(a.own)), ("Çık", a.quit)]
+
+    def tray_click(self):
+        if self.hidden:
+            self.set_hidden(False)
+        else:
+            self.app.open_settings(self.app.own)
+
+    def write(self):
+        self.set_hidden(False)
+        self.open_quick()
+        if not self.quick:                                 # maskot gezmede, kimse ekli değil...
+            self.app.open_settings(self.app.own, tab="Mesaj")
+
+    # ---- son gelenler (Y-09)
+    def log_saved(self, saved):
+        """Kaydedilen dosyalar listeye yazılır (dosyanın kendisi İndirilenler'dedir, burada yalnızca yolu durur)."""
+        cfg = self.app.cfg
+        for p in saved:
+            try:
+                size = None if os.path.isdir(p) else os.path.getsize(p)
+            except OSError:
+                size = None
+            cfg["inbox_log"].append({"who": SENT_BY.pop(p, ""), "path": p, "size": size, "t": int(time.time())})
+        if saved:
+            del cfg["inbox_log"][:-INBOX_LOG_MAX]
+            save_config(self.app.cfg_path, cfg)
+            if self.app.settings:
+                self.app.settings.got.refresh()
+
+    def open_logged(self, path):
+        """Listedeki dosyayı açar. Program çalıştırabilen türler açılmaz, klasöründe gösterilir. Yoksa False."""
+        if not os.path.exists(path):
+            return False
+        url = url_of(path)
+        if url:
+            self.app.open_link(url)
+        elif os.path.splitext(path)[1].lower() in RUNNABLE_EXT | {".url"}:
+            self.show_logged(path)
+        else:
+            try:
+                os.startfile(path)
+            except OSError:                                # bu türü açacak program yok
+                self.show_logged(path)
+        return True
+
+    def show_logged(self, path):
+        if not os.path.exists(path):
+            return False
+        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        return True
+
+    # ---- panodan yedirme (Y-07)
+    def cant_feed(self):
+        """Maskot şu an bir şey yutamıyorsa nedeni, yoksa None."""
+        o = self.app.own
+        if o.away:
+            return "Maskotun şu an başka yerde; dönünce tekrar dene"
+        if o.busy or o.scripted or o.rocket or o.dragging or o.say_to or self.app.project:
+            return "Maskot şu an meşgul, birazdan tekrar dene"
+
+    def feed_image(self, pixels, name, say):
+        """Resmi arka planda PNG yapıp maskota yutturur."""
+        def work():
+            try:
+                return image_file(pixels, name), None
+            except (OSError, MemoryError) as e:
+                return None, e
+
+        def then(result):
+            path, error = result
+            if error:
+                say(f"Resim hazırlanamadı: {error}", "bad")
+                return
+            why = self.cant_feed()
+            if why:                                        # resim hazırlanırken maskot gitti
+                forget_made([path])
+                say(why, "bad")
+                return
+            self.app.own.swallow([path], [path], [])
+            self.app.wake()
+        self.app.in_background(work, then)
+
+    def feed_clipboard(self, say=None, text_too=True):
+        """Panodaki dosyayı, resmi ya da yazıyı maskota verir. Pano bununla ilgili değilse False.
+        text_too kapalıysa yazıya dokunmaz (kutuya yapıştırılacaktır)."""
+        say = say or (lambda text, kind="muted": self.app.toast(self.app.own, text, 4000))
+        try:
+            got = read_clipboard()
+        except OSError as e:
+            say(f"Pano okunamadı: {e}", "bad")
+            return True
+        if got and got[0] == "text" and not text_too:
+            return False
+        if got and got[0] == "files":
+            got = ("files", [p for p in got[1] if os.path.exists(p)])
+        if not got or not got[1]:
+            say("Panoda verilecek bir şey yok", "bad")
+            return text_too
+        why = self.cant_feed()
+        if why:
+            say(why, "bad")
+            return True
+        kind, data = got
+        if kind == "image":
+            self.feed_image(data, "resim", say)
+        else:
+            items = data if kind == "files" else [text_to_file(data)]
+            self.app.own.swallow(items, [p for p in items if os.path.isfile(p)], [p for p in items if os.path.isdir(p)])
+            self.app.wake()
+        say("Maskota verdim: fırlat ya da mesajla gönder", "muted")
+        return True
+
+    # ---- ekran görüntüsü yedirme (Y-06): yalnız düğmeyle; resim geçici dosyadır, gönderilince ya da geri verilince silinir
+    def feed_screen(self, say=None):
+        say = say or (lambda text, kind="muted": self.app.toast(self.app.own, text, 4000))
+        if self.snip:
+            return
+        why = self.cant_feed()
+        if why:
+            say(why, "bad")
+            return
+
+        def done(area):
+            try:
+                pixels = capture_screen(*area) if area else None
+            except (OSError, MemoryError) as e:
+                pixels = None
+                say(f"Ekran okunamadı: {e}", "bad")
+            self.snip = None
+            self.app.update_hidden()                       # maskot ve kutular geri gelir
+            if self.quick:
+                self.quick.touched = time.time()
+                self.quick.focus()
+            if pixels:
+                self.feed_image(pixels, "ekran", say)
+        self.snip = Snip(self.app, done)
+        self.app.update_hidden()                           # maskot resimde çıkmasın
+
+    def paste_feeds(self, box, say):
+        """Yazı kutusunda Ctrl+V: panoda dosya ya da resim varsa maskota yedirir, yazı her zamanki gibi yapışır."""
+        def paste(e):
+            if clipboard_has(CF_HDROP, CF_BITMAP) and self.feed_clipboard(say, text_too=False):
+                return "break"
+        box.bind("<<Paste>>", paste)
+
+    # ---- rahatsız etme: gelen misafir kapıda durdurulur, getirdiği saklanır, kendisi hemen evine yollanır
+    def quiet(self):
+        """Gelenler bekletilsin mi: süreli sessizlik ya da maskot gizli."""
+        return self.hidden or self.timed()
+
+    def occupied(self):
+        """Maskot kendiliğinden bir şey yapmasın: sessiz, ya da kullanıcı hızlı mesaj kutusuna yazıyor."""
+        return self.quiet() or bool(self.quick)
+
+    def timed(self):
+        return time.time() < self.app.cfg["quiet_until"] < time.time() + QUIET_MAX      # saat geri alınırsa takılmasın
+
+    def quiet_for(self, minutes):
+        self.app.cfg["quiet_until"] = time.time() + minutes * 60
+        save_config(self.app.cfg_path, self.app.cfg)
+        until = time.strftime("%H:%M", time.localtime(self.app.cfg["quiet_until"]))
+        self.quiet_changed()
+        self.app.toast(self.app.own, f"Saat {until} olana kadar sessizim; gelenleri sonra gösteririm", 4000)
+        self.app.wake()
+
+    def quiet_changed(self):
+        if self.app.settings:
+            self.app.settings.extra.draw_quiet()
+
+    def quiet_end(self):
+        self.app.cfg["quiet_until"] = 0
+        save_config(self.app.cfg_path, self.app.cfg)
+        self.quiet_changed()
+        if self.held:
+            who = list(dict.fromkeys(h["who"] for h in self.held if h["who"] != "?"))
+            self.app.toast(self.app.own, "Sessizken gelenler var" + (f": {', '.join(who)}" if who else ""), 4000)
+        self.app.wake()
+
+    def save_held(self):
+        self.app.cfg["quiet_held"] = [{k: h[k] for k in ("who", "mname", "text", "t") if k in h}
+                                      for h in self.held if h.get("text")]
+        save_config(self.app.cfg_path, self.app.cfg)
+
+    def hold_files(self, who, paths):
+        """Sessizse dosyaları saklar. Program kapanırsa geçici klasördeki notlarıyla sonraki açılışta bulunurlar."""
+        if not self.quiet():
+            return False
+        self.held.append({"who": who, "text": "", "t": int(time.time()), "paths": list(paths)})
+        return True
+
+    def hold(self, m, who, paths):
+        """Yeni gelen maskot (daha görünmedi). Sessizse yükü saklanır; misafirse True döner ve hiç görünmez."""
+        if not self.quiet():
+            return False
+        if paths:                                  # yoldayken yuttuğu kendi dosyası ağzında kalır
+            self.hold_files(who, paths)
+            m.files = [p for p in m.files if p not in paths]
+        if m.is_own:                               # kendi maskotum evine sessizce girer
+            return False
+        if m.say_text:
+            self.held.append({"who": who, "mname": m.mname, "text": m.say_text, "t": int(time.time()), "paths": []})
+            m.say_text = None
+            self.save_held()
+        m.away = m.sent_back = True
+        self.app.root.after(3000, lambda: self.app.return_home(m))     # gönderen önce "vardı" onayını alsın
+        return True
+
+    def home_extra(self, m, extra):
+        """Eve dönen misafirin sahibine götürdüğü isteğe bağlı bilgiler (eski sürümler yok sayar)."""
+        if getattr(m, "sent_back", False):
+            extra = dict(extra or {}, quiet=True)
+        if m.react:
+            extra = dict(extra or {}, react=m.react)
+        return extra
+
+    def retry_home(self, m):
+        """Kapıdan döndürülen misafir evine ulaşamadı: sessizlik sürerken görünmeden bekler."""
+        if not getattr(m, "sent_back", False) or not self.quiet():
+            m.sent_back = False                    # artık görünüyor: "rahatsız edilmek istemiyor" demesin
+            return False
+        self.app.root.after(RETRY_HOME_AFTER * 1000, lambda: self.app.return_home(m))
+        return True
+
+    def came_home(self, msg):
+        """Maskotum eve döndü: karşıdan getirdiği isteğe bağlı haberler."""
+        self.reacted(msg)
+        if msg.get("quiet") is True:
+            who = msg.get("_sender") or "Arkadaşın"
+            self.app.root.after(1500, lambda: self.app.toast(
+                self.app.own, f"{who} şu an rahatsız edilmek istemiyor; götürdüklerimi sonra görecek", 5000))
+
+    def show_held(self):
+        """Sessizlik bitti: önce dosyalar (hepsi birden), sonra mesajlar (kişi kişi) kendi maskotumla gösterilir."""
+        a, o = self.app, self.app.own
+        if (self.occupied() or a.fs_hidden or a.project or o.away or o.busy or o.dragging or o.scripted or o.say_to
+                or o.say_text or o.deliver_pending or not o.on_ground()):
+            return
+        if self.showing:                           # baloncuk kapandı: gösterilenler artık saklanmaz
+            self.held, self.showing = self.held[self.showing:], 0
+            self.save_held()
+            return
+        paths = [p for h in self.held for p in h["paths"]]
+        if paths:
+            for h in self.held:
+                h["paths"] = []
+            self.held = [h for h in self.held if h["text"]]
+            o.files = o.files + paths
+            o.deliver_pending = True
+            return
+        first = self.held[0]
+        same = [first["text"]]                     # aynı kişinin arka arkaya kısa mesajları tek baloncukta
+        for h in self.held[1:]:
+            if h["who"] != first["who"] or len("\n".join(same)) + len(h["text"]) > HELD_CHARS or len(same) == HELD_LINES:
+                break
+            same.append(h["text"])
+        self.showing = len(same)
+        o.say_from, o.say_mname = first["who"], str(first.get("mname") or "")
+        o.say_text = "\n".join(same)
+
+
+class InboxPage:
+    """Ayarlardaki "Gelenler" sekmesi: kimden ne geldi, tıkla ve aç (Y-09)."""
+
+    def __init__(self, settings, p):
+        self.s, self.app = settings, settings.app
+        settings.section(p, "Son gelenler", "Adına tıkla: açılır. Dosyalar İndirilenler klasöründedir.", top=0)
+        row = tk.Frame(p, bg=UI_BG)                        # altta: liste uzasa da görünür kalsın
+        row.pack(side="bottom", fill="x", pady=(8, 0))
+        ui_button(row, "İndirilenler'i aç", self.open_folder).pack(side="left")
+        ui_button(row, "Listeyi temizle", self.clear, "link").pack(side="right")
+        self.status = tk.Label(p, text="", bg=UI_BG, fg=UI_DANGER, font=UI_SMALL, anchor="w")
+        self.status.pack(side="bottom", fill="x")
+        box = tk.Frame(p, bg=UI_BG)
+        box.pack(fill="both", expand=True, pady=(8, 0))
+        t = self.list = tk.Text(box, height=10, width=52, wrap="none", state="disabled", relief="flat", bg=UI_CARD,
+                                highlightthickness=1, highlightbackground=UI_LINE, font=UI_FONT, padx=10, pady=8,
+                                cursor="arrow")
+        bar = ttk.Scrollbar(box, command=t.yview)
+        bar.pack(side="right", fill="y")
+        t.config(yscrollcommand=bar.set)
+        t.pack(side="left", fill="both", expand=True)
+        t.tag_configure("name", foreground=UI_TEXT, font=UI_BOLD)
+        t.tag_configure("gone", foreground=UI_MUTED, overstrike=True)
+        t.tag_configure("meta", foreground=UI_MUTED, font=UI_SMALL, spacing3=8)
+        t.tag_configure("show", foreground="#3d7fd9", font=UI_SMALL)
+        t.tag_configure("empty", foreground=UI_MUTED, justify="center")
+        self.refresh()
+
+    def refresh(self):
+        t, log = self.list, self.app.cfg["inbox_log"]
+        t.config(state="normal")
+        t.tag_delete("open", *[n for n in t.tag_names() if n.startswith(("open", "folder"))])
+        t.delete("1.0", "end")
+        if not log:
+            t.insert("end", "\nHenüz dosya gelmedi.", "empty")
+        for i, e in enumerate(reversed(log)):
+            path, there = e["path"], os.path.exists(e["path"])
+            try:
+                when = time.strftime("%d.%m %H:%M", time.localtime(e.get("t", 0)))
+            except (TypeError, ValueError, OSError, OverflowError):
+                when = "?"
+            name = os.path.basename(path)
+            name = name if len(name) <= 52 else name[:34] + "…" + name[-16:]
+            t.insert("end", name + "\n", ("name", f"open{i}") if there else ("gone",))
+            size = human_size(e["size"]) if isinstance(e.get("size"), int) else "klasör" if os.path.isdir(path) else ""
+            t.insert("end", "  ·  ".join(x for x in (e["who"] or "?", when, size) if x), "meta")
+            if there:
+                t.insert("end", "    ", "meta")
+                t.insert("end", "klasörde göster", ("show", f"folder{i}"))
+            else:
+                t.insert("end", "  ·  yerinde yok", "meta")
+            t.insert("end", "\n", "meta")
+            for tag, fn in ((f"open{i}", self.app.extras.open_logged), (f"folder{i}", self.app.extras.show_logged)):
+                t.tag_bind(tag, "<Button-1>", lambda ev, fn=fn, p=path: self.run(fn, p))
+                t.tag_bind(tag, "<Enter>", lambda ev: t.config(cursor="hand2"))
+                t.tag_bind(tag, "<Leave>", lambda ev: t.config(cursor="arrow"))
+        t.config(state="disabled")
+
+    def run(self, fn, path):
+        ok = fn(path)
+        self.status.config(text="" if ok else f"{os.path.basename(path)} artık yerinde değil")
+        if not ok:                                         # liste açıkken silinmiş ya da taşınmış
+            self.app.root.after(0, self.refresh)
+
+    def open_folder(self):
+        os.makedirs(self.app.downloads, exist_ok=True)
+        os.startfile(self.app.downloads)
+
+    def clear(self):
+        n = len(self.app.cfg["inbox_log"])
+        if n and ask(self.s.win, "Son gelenler", f"{n} satırlık liste silinsin mi?\nDosyaların kendisi İndirilenler'de kalır.",
+                     "Sil", "Vazgeç"):
+            self.app.cfg["inbox_log"] = []
+            save_config(self.app.cfg_path, self.app.cfg)
+            self.refresh()
+
+
+def scrolled(p, height=300):
+    """Uzayan sekme: içine konanlar p'ye sığmazsa kaydırılır. Döndürdüğü çerçeveye yerleştirilir."""
+    c = tk.Canvas(p, bg=UI_BG, highlightthickness=0, height=height)
+    bar = ttk.Scrollbar(p, command=c.yview)
+    c.config(yscrollcommand=bar.set)
+    bar.pack(side="right", fill="y")
+    c.pack(side="left", fill="both", expand=True)
+    inner = tk.Frame(c, bg=UI_BG)
+    item = c.create_window(0, 0, anchor="nw", window=inner)
+    inner.bind("<Configure>", lambda e: c.config(scrollregion=(0, 0, 1, inner.winfo_reqheight()), width=inner.winfo_reqwidth()))
+    c.bind("<Configure>", lambda e: c.itemconfig(item, width=e.width))
+
+    def wheel(e):
+        if c.winfo_ismapped() and inner.winfo_reqheight() > c.winfo_height():
+            c.yview_scroll(-1 if e.delta > 0 else 1, "units")
+        return "break"
+
+    def focus(e):                                          # Tab ile gidilen düğme görünür yere gelsin
+        if not str(e.widget).startswith(str(inner)):
+            return
+        top, h = e.widget.winfo_rooty() - inner.winfo_rooty(), inner.winfo_reqheight()
+        if top < c.canvasy(0) or top + e.widget.winfo_height() > c.canvasy(c.winfo_height()):
+            c.yview_moveto(max(0, top - 40) / h)
+    c.config(yscrollincrement=40)
+    p.winfo_toplevel().bind("<MouseWheel>", wheel, add="+")
+    p.winfo_toplevel().bind("<FocusIn>", focus, add="+")
+    inner.wheel = wheel
+    return inner
+
+
+class ExtraPage:
+    """Ayarlardaki "Ekstra" sekmesi."""
+    NONE = "–"
+
+    def __init__(self, settings, p):
+        self.s, self.app = settings, settings.app
+        p = self.page = scrolled(p)
+        cfg, self.vars = self.app.cfg, {}
+        settings.section(p, "Ekstralar", top=0)
+
+        def check(key, text, hint=None, state="normal"):
+            self.vars[key] = tk.BooleanVar(value=cfg[key])
+            settings.check(p, self.vars[key], text, hint, state)
+        check("quick_msg", "Maskota tıklayınca mesaj kutusu açılsın", "Yazıp Enter'a bas; çift tık yine ayarları açar.")
+
+        check("sleep", "Uzun süre dokunmayınca uyusun", "Gece uyku tulumuna girer; dokununca ya da biri gelince uyanır.")
+
+        check("season_hats", "Özel günlerde kendiliğinden aksesuar taksın",
+              "Yılbaşında şapka, 21 Mart'ta çiçek tacı, doğum gününde pasta. Ertesi gün kendi seçtiğine döner.")
+        row = tk.Frame(p, bg=UI_BG)
+        row.pack(fill="x", pady=(6, 0))
+        tk.Label(row, text="Doğum günün", bg=UI_BG, fg=UI_TEXT, font=UI_FONT).pack(side="left", padx=(0, 10))
+        month, day = cfg["birthday"].split("-") if cfg["birthday"] else (0, 0)
+        self.day_var = tk.StringVar(value=str(int(day)) if day else self.NONE)
+        self.month_var = tk.StringVar(value=MONTHS[int(month) - 1] if month else self.NONE)
+        for var, values, width in ((self.day_var, [self.NONE, *map(str, range(1, 32))], 4),
+                                   (self.month_var, [self.NONE, *MONTHS], 9)):
+            box = ttk.Combobox(row, textvariable=var, values=values, state="readonly", width=width, font=UI_FONT)
+            box.pack(side="left", padx=(0, 6))
+            box.bind("<MouseWheel>", p.wheel)              # tekerlek sayfayı kaydırsın, seçimi değiştirmesin
+        self.birth_hint = tk.Label(row, bg=UI_BG, fg=UI_ACCENT_DARK, font=UI_SMALL)
+        self.birth_hint.pack(side="left")
+        for var in (self.day_var, self.month_var):
+            var.trace_add("write", lambda *a: self.check_birthday())
+
+        settings.section(p, "Rahatsız etme", "Gelen dosya ve mesajlar sessizce bekler, süre bitince gösterilir. "
+                                             "Hemen başlar, Kaydet gerekmez.")
+        self.quiet_row = tk.Frame(p, bg=UI_BG)
+        self.quiet_row.pack(fill="x", pady=(8, 0))
+        self.draw_quiet()
+
+        settings.section(p, "Claude habercisi", "Claude Code işini bitirince ya da senden izin bekleyince maskot zıplayıp "
+                                                "haber verir. Kurmadan önce ne ekleneceğini gösterir.")
+        self.news_row = tk.Frame(p, bg=UI_BG)
+        self.news_row.pack(fill="x", pady=(8, 0))
+        self.draw_news()
+
+    def draw_news(self):
+        for w in self.news_row.winfo_children():
+            w.destroy()
+        news = self.app.extras.news
+
+        def do(fn):
+            fn(self.s.win)
+            self.draw_news()
+        if news.installed():
+            tk.Label(self.news_row, text="● Kurulu", bg=UI_BG, fg=UI_OK, font=UI_FONT).pack(side="left", padx=(0, 10))
+            ui_button(self.news_row, "Kaldır…", lambda: do(news.uninstall)).pack(side="left")
+        elif os.path.isdir(os.path.dirname(claude_settings_path())):
+            ui_button(self.news_row, "Kur…", lambda: do(news.install)).pack(side="left")
+        else:
+            tk.Label(self.news_row, text="Bu bilgisayarda Claude Code bulunamadı.", bg=UI_BG, fg=UI_MUTED,
+                     font=UI_FONT).pack(side="left")
+
+    def draw_quiet(self):
+        for w in self.quiet_row.winfo_children():
+            w.destroy()
+        x = self.app.extras
+
+        if x.timed():
+            until = time.strftime("%H:%M", time.localtime(self.app.cfg["quiet_until"]))
+            tk.Label(self.quiet_row, text=f"Saat {until} olana kadar sessiz", bg=UI_BG, fg=UI_ACCENT_DARK,
+                     font=UI_BOLD).pack(side="left", padx=(0, 10))
+            ui_button(self.quiet_row, "Şimdi bitir", x.quiet_end).pack(side="left")
+            return
+        for minutes, label in QUIET_CHOICES:
+            ui_button(self.quiet_row, label, lambda n=minutes: x.quiet_for(n)).pack(side="left", padx=(0, 8))
+
+    def birthday(self):
+        """Seçilen gün ve ay "AA-GG"; biri seçilmemiş ya da öyle bir gün yoksa boş."""
+        day, month = self.day_var.get(), self.month_var.get()
+        text = f"{MONTHS.index(month) + 1:02}-{int(day):02}" if day != self.NONE and month != self.NONE else ""
+        return text if text and valid_birthday(text) else ""
+
+    def check_birthday(self):
+        day, month = self.day_var.get(), self.month_var.get()
+        self.birth_hint.config(text="" if self.birthday() or day == month == self.NONE else
+                               "Gün ve ayı birlikte seç" if self.NONE in (day, month) else "Böyle bir gün yok")
+
+    def values(self):
+        return {k: self.vars[k].get() if k in self.vars else self.app.cfg[k] for k in EXTRA_KEYS} | {
+            "birthday": self.birthday()}
+
+
+Settings.STATE_KEYS += EXTRA_KEYS
+
+
 # ---------------------------------------------------------------- başlat
 _INSTANCE_LOCK = []
 
@@ -6231,8 +7961,10 @@ def main():
         root.iconbitmap(default=icon)             # tüm pencereler (ayarlar, onaylar) bu ikonu alır
     if not TkinterDnD:
         messagebox.showwarning("Ağ Maskotu", "Dosya sürüklemek için:  py -m pip install tkinterdnd2")
-    App(root, cfg_path)
+    app = App(root, cfg_path)
+    tray = Tray(app, icon)
     root.mainloop()
+    tray.stop()                                   # simge ortada kalmasın
 
 
 if __name__ == "__main__":

@@ -95,7 +95,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     var walkDir = 0
     private var frame = 0
     var blinkUntil = 0L
-    private var nextIdle = now() + 2000
+    var nextIdle = now() + 2000
     var chute = false
     private var chuteT = 0
 
@@ -124,6 +124,10 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     var sendTo: SendTo? = null                        // listeden seçilen kişiye dosya götürüyor
     var sayText: String? = null                       // misafir: söyleyeceği mesaj
     var sayFrom = ""
+    var sayMname = ""                                 // kendi maskotum sessizken gelen mesajı söylerken: getirenin adı
+    var react = ""                                    // misafire verilen (ya da maskotumun getirdiği) tepki
+    var reactUntil = 0L
+    var sentBack = false                              // misafir: sessizlikte kapıdan döndürüldü (hiç görünmedi)
     var sayId = ""                                    // misafir: mesajın gönderendeki kimliği (dönerken bildirilir)
     var saySeen = false                               // misafir: mesaja dokunuldu mu
     var sayHeld = false                               // misafir: mesajı posta kutusunda beklemişti (sahibi çevrimdışı olabilir)
@@ -205,7 +209,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         if (!attached) return
         // paraşüt, başta dosya, ünlem, zarf ya da şapka: pencere yukarı uzar
         val top = chute || held.isNotEmpty() || files.isNotEmpty() || sayTo != null || (HATS[hat]?.row ?: 0) < 0 ||
-            ownHat?.above == true
+            ownHat?.above == true || s.extras.tall(this)
         // Havada uçarken parmakla yakalamak zor: pencere her yandan görünmez bir payla büyür
         // (pencerenin saydam kısmı da dokunuşu alır). Yerdeyken alttaki uygulamalara engel olmasın diye yok.
         val air = if (!dragging && !busy && rocket == 0 && !onGround()) (s.spriteW * 0.6f).toInt() else 0
@@ -246,6 +250,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         h = h * 31 + (if (files.isNotEmpty() || held.isNotEmpty() || sayTo != null) (frame / 10) % 2 else 0)
         h = h * 31 + (if (rocket != 0) rocket * 8 + (if (rocketLit) 4 else 0) + (frame / 3) % 2 else 0)
         h = h * 31 + (if (chute) 1 + minOf(chuteT, 8) else 0)
+        h = h * 31 + s.extras.look(this)
         return h * 31 + dust.size
     }
 
@@ -275,8 +280,9 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     fun onTouch(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (busy) return true
+                if (busy) { s.extras.openReact(this); return true }
                 lastTouch = now()
+                s.extras.untap()                          // dokunup hemen fırlatınca mesaj kutusu açılmasın
                 dragging = true; walkDir = 0; chute = false
                 offX = e.rawX - x; offY = e.rawY - y
                 downX = e.rawX; downY = e.rawY
@@ -298,11 +304,13 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
                     val t = now()
                     if (t - lastTap < 350) {              // çift dokunma: ayarlar
                         lastTap = 0
+                        s.extras.untap()
                         s.openSettings()
                     } else {                              // tek dokunma: zıpla
                         lastTap = t
                         vy = -12f * s.k
                         blinkUntil = t + 300
+                        s.extras.tapped(this)
                     }
                 } else {
                     vt?.let {
@@ -467,7 +475,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     }
 
     /** Hazır parçalar gövde ızgarasında; renk 0 olanlar `color` ile (o da 0 ise çizilmez). */
-    private fun pxRuns(c: Canvas, p: Paint, runs: IntArray, row: Int, col: Int, color: Int) {
+    fun pxRuns(c: Canvas, p: Paint, runs: IntArray, row: Int, col: Int, color: Int) {
         var i = 0
         while (i < runs.size) {
             val v = if (runs[i + 3] != 0) runs[i + 3] else color
@@ -511,6 +519,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         if (rocket != 0)                                     // sola giderken aynalı; alev titrer
             pxRuns(c, p, if (rocket < 0) ROCKET_LEFT_RUNS else ROCKET_RIGHT_RUNS, ROCKET_ROW, -2,
                 if (rocketLit) FLAME_COLORS[(frame / 3) % 2] else 0)
+        s.extras.draw(this, c, p, top)
         if (chute) drawChute(c, p)
         else if (held.isNotEmpty()) drawDoc(c, p, top)
         else if (files.isNotEmpty() || sayTo != null) {

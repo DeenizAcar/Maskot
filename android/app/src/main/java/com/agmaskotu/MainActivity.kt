@@ -89,6 +89,8 @@ class MainActivity : Activity(), AppState.CloudListener {
     private lateinit var giveBackBtn: Button
     private lateinit var sendBtn: Button
     private lateinit var saveBtn: Button
+    private lateinit var extraCard: ExtraCard
+    private val inboxCard by lazy { InboxCard(this, cfg) }
     private var askedNotif = false
     private val dp get() = resources.displayMetrics.density
 
@@ -166,7 +168,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         outState.putString("taslak", JSONObject().put("contacts", cs).put("right", right ?: JSONObject.NULL)
             .put("left", left ?: JSONObject.NULL).put("color", color).put("colors", JSONArray(colors)).put("links", openLinks)
             .put("hat", hat).put("name", mname).put("size", size).put("sounds", sounds).put("autostart", autostart)
-            .put("msg", msgEdit.text.toString()).toString())
+            .put("msg", msgEdit.text.toString()).put("extra", extraCard.draft()).toString())
     }
 
     private fun restoreDraft(o: JSONObject) {
@@ -179,6 +181,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         colors = o.optJSONArray("colors")?.let { a -> List(a.length()) { a.optString(it) } } ?: colors
         openLinks = o.optBoolean("links", openLinks); hat = o.optString("hat", hat); mname = o.optString("name", mname)
         size = o.optString("size", size); sounds = o.optBoolean("sounds", sounds); autostart = o.optBoolean("autostart", autostart)
+        extraCard.restore(o.optString("extra"))
     }
 
     @SuppressLint("GestureBackNavigation")                     // Android 13+ yukarıdaki geri çağrısını kullanır
@@ -248,6 +251,7 @@ class MainActivity : Activity(), AppState.CloudListener {
     override fun onResume() {
         super.onResume()
         AppState.ui = this
+        if (dirty()) AppState.service?.takeIf { it.isNetReady() }?.previewLook(color, hat)   // arka plandayken bugünün aksesuarı takılmış olabilir
         syncCloudContacts()
         refreshPermission()
         ensureRunning()
@@ -257,6 +261,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         AppState.bouncedDraft?.let { (who, text) -> messageBounced(who, text) }
         refreshTo()
         renderMessages()
+        extraCard.refresh()
         if (intent?.getStringExtra("reply_to") != null) { intent.removeExtra("reply_to"); focusMessage() }
     }
 
@@ -366,6 +371,7 @@ class MainActivity : Activity(), AppState.CloudListener {
 
     // ---------------------------------------------------- çalışma kopyası
     private fun loadWorking() {
+        if (::extraCard.isInitialized) extraCard.reset() else extraCard = ExtraCard(this, cfg)
         contacts = cfg.contacts.map { it.copy() }.toMutableList()
         right = cfg.right
         left = cfg.left
@@ -386,7 +392,8 @@ class MainActivity : Activity(), AppState.CloudListener {
         saved = extras()
     }
 
-    private fun extras() = JSONArray().put(hat).put(mname).put(sounds).put(autostart).put(JSONArray(colors)).put(size).toString()
+    private fun extras() = JSONArray().put(hat).put(mname).put(sounds).put(autostart).put(JSONArray(colors)).put(size)
+        .put(extraCard.draft()).toString()
 
     private fun snapshotOf(cs: List<Contact>, r: String?, l: String?, col: String, links: Boolean): String = JSONArray()
         .put(JSONArray().apply { cs.forEach { put(it.name + "\u0000" + it.addr + "\u0000" + (it.cloud ?: "")) } })
@@ -395,12 +402,12 @@ class MainActivity : Activity(), AppState.CloudListener {
     private fun dirty() = snapshotOf(contacts, right, left, color, openLinks) != snapshotOf(savedContacts, savedRight, savedLeft, savedColor, savedOpenLinks) ||
         extras() != saved
 
-    private fun changed() {
+    fun changed() {
         if (::saveBtn.isInitialized) saveBtn.isEnabled = dirty()
     }
 
     // ---------------------------------------------------- arayüz
-    private fun tv(text: String, size: Float = 15f, bold: Boolean = false) = TextView(this).apply {
+    fun tv(text: String, size: Float = 15f, bold: Boolean = false) = TextView(this).apply {
         this.text = text
         textSize = size
         if (bold) setTypeface(typeface, Typeface.BOLD)
@@ -433,7 +440,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         }
     }
 
-    private fun btn(text: String, onClick: () -> Unit) = Button(this).apply {
+    fun btn(text: String, onClick: () -> Unit) = Button(this).apply {
         this.text = text
         isAllCaps = false
         setOnClickListener { onClick() }
@@ -445,11 +452,11 @@ class MainActivity : Activity(), AppState.CloudListener {
         views.forEach { addView(it) }
     }
 
-    private fun grow(v: View) = v.apply {
+    fun grow(v: View) = v.apply {
         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     }
 
-    private fun card(title: String, sub: String? = null): LinearLayout {
+    fun card(title: String, sub: String? = null): LinearLayout {
         val c = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = (14 * dp).toInt()
@@ -627,6 +634,8 @@ class MainActivity : Activity(), AppState.CloudListener {
             setTextColor(0xFF8A8178.toInt()) })
         ec.addView(btn("Güncellemeleri denetle") { checkUpdate(manual = true) })
         addCard(col, ec)
+        addCard(col, inboxCard.build())
+        addCard(col, extraCard.build())
 
         saveBtn = accentBtn("Kaydet") { save() }
         val closeBtn = btn("Maskotu kapat") { exitFlow() }.apply { setTextColor(0xFFB00020.toInt()) }
@@ -824,8 +833,9 @@ class MainActivity : Activity(), AppState.CloudListener {
             val waits = held && !e.optBoolean("lost") && System.currentTimeMillis() / 1000 - e.optLong("t") < 26 * 3600
             val meta = (if (out) "Sen → ${e.optString("who")}" else e.optString("who")) + "  ·  " +
                 fmt.format(java.util.Date(e.optLong("t") * 1000)) +
-                (if (out) "  ·  " + if (e.optBoolean("seen")) "✓✓ görüldü" else if (e.optBoolean("back")) "geri alındı" else when (okv) {
-                    true -> "✓ iletildi"; false -> "✗ gitmedi"; else -> if (waits) "⏳ açılınca iletilecek" else if (held) "sonucu bilinmiyor" else "gidiyor…" } else "")
+                (if (out) "  ·  " + (if (e.optBoolean("seen")) "✓✓ görüldü" else if (e.optBoolean("back")) "geri alındı" else when (okv) {
+                    true -> "✓ iletildi"; false -> "✗ gitmedi"; else -> if (waits) "⏳ açılınca iletilecek" else if (held) "sonucu bilinmiyor" else "gidiyor…" }) +
+                    (REACTIONS[e.optString("react")]?.let { "  " + it.text } ?: "") else "")
             val g = if (out) Gravity.END else Gravity.START
             msgLogBox.addView(tv(meta, 11f).apply { gravity = g; setTextColor(0xFF8A8178.toInt()) },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -870,6 +880,8 @@ class MainActivity : Activity(), AppState.CloudListener {
     }
 
     override fun messagesChanged() = renderMessages()
+    override fun inboxChanged() = inboxCard.refresh()
+    override fun extrasChanged() = extraCard.refresh()
 
     override fun messageBounced(name: String, text: String) {
         AppState.bouncedDraft = null
@@ -998,7 +1010,7 @@ class MainActivity : Activity(), AppState.CloudListener {
     }
 
     // ---------------------------------------------------- kişiler
-    private fun confirm(msg: String, yes: String, no: String, onYes: () -> Unit) {
+    fun confirm(msg: String, yes: String, no: String, onYes: () -> Unit) {
         AlertDialog.Builder(this).setMessage(msg)
             .setPositiveButton(yes) { _, _ -> onYes() }
             .setNegativeButton(no, null)
@@ -1096,6 +1108,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         cfg.color = color
         cfg.colors = colors
         cfg.openLinks = openLinks
+        extraCard.save(hat, cfg.hat)
         cfg.hat = hat
         cfg.name = mname
         cfg.size = size
@@ -1140,8 +1153,14 @@ class MainActivity : Activity(), AppState.CloudListener {
     /** Geri tuşu, "Maskotu kapat" ve bildirimdeki "Kapat": önce kaydedilmemiş değişiklik, sonra çıkış onayı. */
     private fun exitFlow() = draftGuard { exitFlow0() }
 
-    private fun exitFlow0() {
-        if (dirty()) confirm("Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç") { discard(); askExit() }
+    private fun exitFlow0(tourOk: Boolean = false) {
+        val left = QuickActivity.left
+        val tour = AppState.service?.takeIf { it.isNetReady() }?.extras?.tour
+        if (tour != null && !tourOk) confirm("Maskotun daha şu kişilere uğramadı: ${tour.left()}.\n\nYine de çıkılsın mı?",
+            "Çık", "Vazgeç") { exitFlow0(true) }
+        else if (left != null) confirm("Hızlı mesaj kutusunda gönderilmemiş yazın var:\n\n${left.second.take(200)}\n\nYine de çıkılsın mı?",
+            "Çık", "Vazgeç") { QuickActivity.left = null; exitFlow0(tourOk) }
+        else if (dirty()) confirm("Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç") { discard(); askExit() }
         else askExit()
     }
 

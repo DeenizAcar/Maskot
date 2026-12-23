@@ -137,7 +137,7 @@ class SayBubble(private val s: MascotService, private val m: Mascot, sender: Str
             setColor(0xFFFFFDF8.toInt()); cornerRadius = 16 * d; setStroke((2 * d).toInt(), 0xFF2B2B2B.toInt())
         }
         addView(TextView(s).apply {
-            this.text = sender + if (m.mname.isNotEmpty()) "  ·  ${m.mname}" else ""
+            this.text = sender + (if (m.isOwn) m.sayMname else m.mname).let { if (it.isNotEmpty()) "  ·  $it" else "" }
             setTextColor(0xFFA0522D.toInt()); textSize = 12f; setTypeface(typeface, Typeface.BOLD)
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END
         })
@@ -161,6 +161,9 @@ class SayBubble(private val s: MascotService, private val m: Mascot, sender: Str
                 setPadding(0, (4 * d).toInt(), (16 * d).toInt(), (2 * d).toInt())
                 setOnClickListener { s.openSettings(replyTo = sender); tapped() }
             })
+            gravity = Gravity.CENTER_VERTICAL
+            addView(View(s), LinearLayout.LayoutParams(0, 1, 1f))
+            if (!m.isOwn) addView(reactRow(s, (2.4f * d).toInt(), 10) { s.extras.react(m, it); tapped() })
             addView(View(s), LinearLayout.LayoutParams(0, 1, 1f))
             addView(TextView(s).apply {
                 this.text = "kapat ✕"; setTextColor(Color.GRAY); textSize = 13f; gravity = Gravity.END
@@ -188,7 +191,7 @@ class SayBubble(private val s: MascotService, private val m: Mascot, sender: Str
     fun place() {
         if (closed) return
         val t = now()
-        val dt = t - last
+        val dt = minOf(t - last, 1000L)               // ekran kapalıyken geçen süre sayılmaz
         last = t
         if (m.away || s.fsHidden) {
             if (shown) { try { s.wm.removeView(view) } catch (_: Exception) {}; shown = false }

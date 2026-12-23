@@ -76,6 +76,7 @@ class Config(private val file: File) {
     val msgLog = mutableListOf<JSONObject>()   // son mesajlar: {"id", "dir": in/out, "who", "text", "t", "ok"}
     var token = ""                          // sunucuda bu kurulumun gizli anahtarı (paylaşılmaz)
     val unpairTodo = mutableListOf<String>()   // silinmiş ama sunucuya henüz bildirilememiş eşleşmeler
+    val extra = ExtraCfg()                  // yeni özelliklerin ayarları (Extras.kt)
     private var raw = JSONObject()          // bilmediğimiz (gelecek sürüm) alanları korumak için
     var unsaved = false                     // son kayıt yazılamadı (yer yok): servis yeniden dener
         private set
@@ -119,6 +120,7 @@ class Config(private val file: File) {
         contacts = list
         unpairTodo.clear()
         raw.optJSONArray("unpair_todo")?.let { a -> for (i in 0 until a.length()) unpairTodo.add(a.optString(i)) }
+        extra.load(raw)
         var changed = false
         if (id.isEmpty()) {
             id = UUID.randomUUID().toString().replace("-", "")
@@ -151,6 +153,7 @@ class Config(private val file: File) {
         raw.put("hat", hat).put("size", size).put("name", name).put("sounds", sounds).put("autostart", autostart)
         while (msgLog.size > MSG_LOG_MAX) msgLog.removeAt(0)
         raw.put("msg_log", JSONArray().apply { msgLog.forEach { put(it) } })
+        extra.save(raw)
         // önce geçici dosyaya yaz, sonra tek hamlede değiştir: yarıda kalırsa eski ayar bozulmaz
         val tmp = File(file.path + ".tmp")
         try { tmp.writeText(raw.toString(2)) } catch (_: java.io.IOException) { tmp.delete(); unsaved = true; return false }
@@ -237,6 +240,8 @@ object AppState {
         fun cloudRemoved(id: String)
         fun cloudChanged()
         fun messagesChanged() {}
+        fun inboxChanged() {}
+        fun extrasChanged() {}
         fun messageBounced(name: String, text: String) {}
     }
 
@@ -364,6 +369,12 @@ val HATS: Map<String, Hat> = linkedMapOf(
     "fiyonk" to Hat("Fiyonk", -3, listOf("......R...R.", "......RRDRR.", "......R...R."),
         mapOf('R' to 0xFFE23B5B.toInt(), 'D' to 0xFF8A1C33.toInt())),
     "gozluk" to Hat("Güneş gözlüğü", 2, listOf(".KKKKKKKKKK.", "..KKK..KKK.."), mapOf('K' to 0xFF141414.toInt())),
+    "yilbasi" to Hat("Yılbaşı şapkası", -4, listOf("........WW..", "....RRRRWW..", "...RRRRRR...", "..WWWWWWWW.."),
+        mapOf('R' to 0xFFD6313F.toInt(), 'W' to 0xFFFFFFFF.toInt())),
+    "pasta" to Hat("Doğum günü pastası", -5, listOf("...F....F...", "...C....C...", "..WWWWWWWW..", "..PWPPWPPW..", "..PPPPPPPP.."),
+        mapOf('F' to 0xFFFFB52E.toInt(), 'C' to 0xFF5FB3E6.toInt(), 'W' to 0xFFFFF6EA.toInt(), 'P' to 0xFFE88BB0.toInt())),
+    "cicek" to Hat("Çiçek tacı", -2, listOf("..PP.YY.PP..", "..PPGYYGPP.."),
+        mapOf('P' to 0xFFF08FB4.toInt(), 'Y' to 0xFFFFD23E.toInt(), 'G' to 0xFF4F9D4F.toInt())),
 )
 const val NAME_MAX = 20
 const val MSG_MAX = 500
