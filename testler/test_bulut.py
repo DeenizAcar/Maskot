@@ -244,7 +244,7 @@ class PC:
         return r[-1] is True
 
     def gec(self, t):
-        return any(e.get("type") == "_cloud" and e["ev"] == {"type": "too_late", "token": t} for e in list(self.gelen))
+        return any(e.get("type") == "_cloud" and e["ev"]["type"] in ("too_late", "not_stopped") and e["ev"]["token"] == t for e in list(self.gelen))
 
     def ilerleme(self, t):
         return self.mk.PROGRESS.get(t, [0] * 5)[4]
@@ -574,13 +574,17 @@ class Ortak:
         k.kapali = True
         k.hepsini_kopar()
         self.assertTrue(bekle(lambda: not a.gorur(b.id)))
-        t = a.gonder(b.id, maskot(a, say="merhaba", say_id="m1"), beklet=True)
+        giden = maskot(a, say="merhaba", say_id="m1")
+        sid = giden["sid"]
+        t = a.gonder(b.id, giden, beklet=True)
         if self.KAYNAK != "yeni":
             self.assertTrue(bekle(lambda: a.sonuc(t)))
             self.assertEqual(a.sonuc(t), (False, "çevrimdışı"))
             return
         self.assertTrue(bekle(lambda: a.birakildi(t)), "posta kutusuna bırakılmadı")
         self.assertIsNone(a.sonuc(t))
+        self.assertEqual(a.istek("POST", "/send/begin", {"to": b.id, "hold": True, "msg": {"say": "merhaba", "sid": sid}})[1]["msgId"],
+                         a.birakildi(t), "yinelenen istek ikinci kez bırakıldı")
         t2 = a.gonder(b.id, maskot(a, say="vazgeçtim", say_id="m2"), beklet=True)
         self.assertTrue(bekle(lambda: a.birakildi(t2)))
         self.assertTrue(a.geri_al(a.birakildi(t2)))
@@ -592,10 +596,6 @@ class Ortak:
         self.assertFalse(a.geri_al(mid), "gösterilen mesaj geri alınamaz")
         b.onay(mid)
         self.assertTrue(bekle(lambda: a.birakilan_sonucu(mid) is True), "gönderen öğrenemedi")
-
-    def test_kimligi_baskasi_almis(self):
-        """SU-43: kimliğimi sunucuda başkası sahiplenmişse (403) istemci bunu öğrenir."""
-        self.sirayla(self.kimlik_alinmis, ("yeni", "Android"))
 
     def test_buyuk_dosya_kaldigi_yerden(self):
         """E-11: yeni sunucuda 75 MB'lık bölümler; iki yönde de kopan aktarım kaldığı yerden sürer. Eski sunucu 95 MB'ı aşanı geri çevirir."""
@@ -630,6 +630,10 @@ class Ortak:
         b.onay(mid)
         self.assertTrue(bekle(lambda: a.sonuc(t)))
         self.assertTrue(a.sonuc(t)[0])
+
+    def test_kimligi_baskasi_almis(self):
+        """SU-43: kimliğimi sunucuda başkası sahiplenmişse (403) istemci bunu öğrenir."""
+        self.sirayla(self.kimlik_alinmis, ("yeni", "Android"))
 
     def kimlik_alinmis(self, surum):
         kim = uuid.uuid4().hex

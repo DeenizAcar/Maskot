@@ -767,10 +767,12 @@ class MainActivity : Activity(), AppState.CloudListener {
         for (e in cfg.msgLog.takeLast(15)) {
             val out = e.optString("dir") == "out"
             val okv = if (e.isNull("ok")) null else e.optBoolean("ok")
+            val held = e.has("held") && okv == null
+            val waits = held && !e.optBoolean("lost") && System.currentTimeMillis() / 1000 - e.optLong("t") < 26 * 3600
             val meta = (if (out) "Sen → ${e.optString("who")}" else e.optString("who")) + "  ·  " +
                 fmt.format(java.util.Date(e.optLong("t") * 1000)) +
                 (if (out) "  ·  " + if (e.optBoolean("seen")) "✓✓ görüldü" else if (e.optBoolean("back")) "geri alındı" else when (okv) {
-                    true -> "✓ iletildi"; false -> "✗ gitmedi"; else -> if (e.has("held")) "⏳ açılınca iletilecek" else "gidiyor…" } else "")
+                    true -> "✓ iletildi"; false -> "✗ gitmedi"; else -> if (waits) "⏳ açılınca iletilecek" else if (held) "sonucu bilinmiyor" else "gidiyor…" } else "")
             val g = if (out) Gravity.END else Gravity.START
             msgLogBox.addView(tv(meta, 11f).apply { gravity = g; setTextColor(0xFF8A8178.toInt()) },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -779,7 +781,7 @@ class MainActivity : Activity(), AppState.CloudListener {
                 movementMethod = LinkMovementMethod.getInstance()
                 gravity = g; setTextColor(if (out) 0xFFB85C3E.toInt() else 0xFF2B2B2B.toInt()); setPadding(0, 0, 0, (6 * dp).toInt())
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            if (out && okv == null && e.has("held")) msgLogBox.addView(tv("Geri al", 13f).apply {
+            if (out && waits) msgLogBox.addView(tv("Geri al", 13f).apply {
                 gravity = g; setTextColor(0xFFB85C3E.toInt()); paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
                 setPadding(0, (6 * dp).toInt(), 0, (12 * dp).toInt()); setOnClickListener { takeBack(e) }
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -792,8 +794,10 @@ class MainActivity : Activity(), AppState.CloudListener {
         confirm("${e.optString("who")} için bekleyen mesaj silinsin mi?\n\n“${text.take(120)}${if (text.length > 120) "…" else ""}”", "Sil", "Vazgeç") {
             val s = service() ?: run { Toast.makeText(this, "Önce maskotu başlat", Toast.LENGTH_SHORT).show(); return@confirm }
             s.cloud.takeBack(e.optString("held")) { why ->
-                if (why == null) { e.put("ok", false).put("back", true); cfg.save(); renderMessages() }
-                Toast.makeText(this, if (why == null) "Mesaj geri alındı" else "Geri alınamadı: $why", Toast.LENGTH_SHORT).show()
+                if (why == null) e.put("ok", false).put("back", true)
+                else if (why.isEmpty()) e.put("lost", true)          // sunucuda yok: alındı mı, süresi mi doldu, bilinmiyor
+                cfg.save(); renderMessages()
+                Toast.makeText(this, if (why == null) "Mesaj geri alındı" else "Geri alınamadı: ${why.ifEmpty { "mesaj artık beklemiyor" }}", Toast.LENGTH_SHORT).show()
             }
         }
     }

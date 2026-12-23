@@ -37,7 +37,7 @@ const PART = 40 * CHUNK;                   // büyük dosyanın tek istekte gele
 const SERVER = 3;                          // istemciye X-Server ile söylenir; 2: arkadaş listesi bağlantıdan gelir, 3: kaldığı yerden indirme
 const PROGRESS_MIN = 4 * 1024 * 1024;      // bundan küçük gönderimde "progress" yollanmaz
 const PROGRESS_GAP = 2000;                 // ... ve en sık bu aralıkla, her %10'da bir (olay başına bir nesne isteği)
-const MAX_FILE = 95 * 1024 * 1024;         // Worker istek gövdesi sınırı 100 MB
+const MAX_FILE = 95 * 1024 * 1024;         // bölmeyi bilmeyen (0.8.9 ve öncesi) istemcide bir dosya
 const MAX_FILES = 50;
 const MAX_MSG = 64 * 1024;                 // maskot bilgisi (mesaj, dosya adları...) en çok bu kadar harf
 const MAX_BODY = 1024 * 1024;              // JSON istekleri (dosyalar PUT ile gider)
@@ -47,9 +47,10 @@ const MAX_NET = 1800;                      // ... bunun bir genel IP'den gelen b
 const HOUR = 60 * 60 * 1000;
 const QUOTA_HOURS = 8;                     // geri verilmeyen yer bu kadar saat sonra kendiliğinden boşalır (hiçbir dosya bu kadar kalmaz)
 const MAX_FRIENDS = 100;                   // her bağlanma, arkadaş başına bir istek demek
+const IDLE_TTL = 10 * 60 * 1000;           // yarım kalan yükleme bu kadar hareketsizse silinir (yalnızca yer ayırtıp dolduran olmasın)
 const MSG_TTL = 60 * 60 * 1000;            // teslim edilmeyen mesaj/dosya 1 saat sonra silinir
-const HOLD_TTL = 24 * 60 * 60 * 1000;      // çevrimdışı arkadaşa bırakılan mesaj bu kadar bekler
 const LIFE = 6 * HOUR;                     // ... ama yüklenen ya da inen gönderim son hareketten sayılır, en çok bu kadar (QUOTA_HOURS'tan kısa)
+const HOLD_TTL = 24 * 60 * 60 * 1000;      // çevrimdışı arkadaşa bırakılan mesaj bu kadar bekler
 const HELD_MAX = 5;                        // bir kişiden bir kutuda bekleyen mesaj
 const HELD_BOX = 50;                       // bir kutuda bekleyen bütün mesajlar
 const NEWS_TTL = 7 * 24 * 60 * 60 * 1000;  // bırakılan mesajın sonucu, gönderen bağlanana dek saklanır
@@ -156,13 +157,14 @@ export default {
     if (req.method === "POST" && Number(req.headers.get("content-length")) > MAX_BODY) return err("istek çok büyük", 413);
     // Dosya: gönderenin kutusuna yalnızca "kime?" diye sorulur, baytlar doğrudan alıcının kutusuna akar
     // (yoksa yükleme boyunca iki nesne birden açık kalır)
-    const m = req.method === "PUT" && url.pathname.match(/^\/send\/file\/([0-9a-f]{32})\/(\d{1,4})$/);
+    const m = (req.method === "PUT" || req.method === "GET") && url.pathname.match(/^\/send\/file\/([0-9a-f]{32})\/(\d{1,4})$/);
     try {
       if (!m) return await userStub(env, id).fetch(new Request(req, { headers: h }));
       const r = await userStub(env, id).fetch(`https://do/send/to/${m[1]}`, { headers: { "X-Id": id, "X-Token": token } });
       if (r.status !== 200) return r;
-      return await userStub(env, (await r.json()).to).fetch(`https://do/_/file/${id}/${m[1]}/${m[2]}`,
-        { method: "PUT", body: req.body });
+      const at = /^\?at=\d{1,12}$/.test(url.search) ? url.search : "";
+      return await userStub(env, (await r.json()).to).fetch(`https://do/_/file/${id}/${m[1]}/${m[2]}${at}`,
+        { method: req.method, body: req.body });
     } catch (e) {                          // günlük sınır doldu ya da nesne aşırı yüklü
       logError(url.pathname, e);
       return err("sunucu şu an yanıt veremiyor, biraz sonra dene", 503);
@@ -283,9 +285,11 @@ export class User extends DurableObject {
   }
 
   async deleteMsg(msgId, rec) {
+    // süren yükleme dursun, yazdıklarını kendi siler
+    for (const i of rec.msg.files.keys()) { const job = this.uploading.get(`${msgId}:${i}`); if (job) job.stop = true; }
     // yarım dosyada kaç parça olduğu bilinmez: en küçük parça boyuna göre say (olmayanı silmek zararsız)
     for (const [i, f] of rec.msg.files.entries()) await this.dropChunks(msgId, i, rec.chunks[i] ?? Math.ceil(f.size / OLD_CHUNK));
-    await this.ctx.storage.delete(`in:${msgId}`);
+    const had = await this.ctx.storage.delete(`in:${msgId}`);        // aynı anda gelen ikinci onay yeri bir daha boşaltmasın
     this.fetching.delete(msgId);
     this.told.delete(msgId);
     this.busy.delete(msgId);
@@ -346,10 +350,10 @@ export class User extends DurableObject {
     for await (const [k, v] of this.records("out:")) {
       if (v.ok === undefined) continue;
       ws.send(JSON.stringify({ type: "sent", msgId: k.slice(4), ok: v.ok }));
-      done.push(k);
+      if (!v.held) done.push(k);           // bırakılan mesajın sonucu süresi dolana dek her bağlanışta gider: kaçmasın
     }
     for (let i = 0; i < done.length; i += 128) await this.ctx.storage.delete(done.slice(i, i + 128));
-    const fr = await this.friends();
+    const fr = await this.friends(), held = [];
     for await (const [k, v] of this.records("in:")) {
       const msgId = k.slice(3);
       if (v.held) {
@@ -360,6 +364,10 @@ export class User extends DurableObject {
           && (proto >= 2 || !this.fetching.has(msgId))) {     // yeni istemci aynısını tanır; eskisinde ikizi olurdu
         ws.send(this.mascotEvent(msgId, v, fr[v.from]));
       }
+    }
+    for (const [k, v] of held.sort((a, b) => a[1].at - b[1].at)) {                  // bırakıldıkları sırayla
+      if (!v.pushed) await this.ctx.storage.put(k, { ...v, pushed: Date.now() });   // artık geri alınamaz
+      ws.send(this.mascotEvent(k.slice(3), v, fr[v.from]));
     }
   }
 
@@ -459,7 +467,7 @@ export class User extends DurableObject {
       if (files.some((f) => !Number.isInteger(f.size) || f.size < 0)) return err("dosya boyutu bozuk", 400);
       msg.files = files;
       if (JSON.stringify(msg).length > MAX_MSG) return err("mesaj çok uzun", 413);
-      const msgId = crypto.randomUUID().replace(/-/g, "");
+      let msgId = crypto.randomUUID().replace(/-/g, "");
       const hold = body.hold === true && !files.length && !!(msg.say || msg.said);
       // bekletilecekse önce kendi kaydım: arkadaş o an bağlanıp hemen onaylarsa sonucu yazacak yer olsun
       if (hold) await this.ctx.storage.put(`out:${msgId}`, { to, at: Date.now() });
@@ -486,6 +494,7 @@ export class User extends DurableObject {
       if (!out) return err("gönderim yok", 404);
       if (out.ok !== undefined) return json({ ok: true });   // zaten teslim alınmış
       const r = await call(userStub(this.env, out.to), "/_/deliver", { from: me, msgId });
+      if (r.data.held) await this.ctx.storage.put(`out:${msgId}`, { ...out, held: true });
       if (r.status >= 400 && r.status < 500) await this.ctx.storage.delete(`out:${msgId}`);     // 5xx: istemci yeniden dener
       return json(r.data, r.status);
     }
@@ -520,6 +529,7 @@ export class User extends DurableObject {
       let k = Math.floor(from / cs), skip = from % cs;
       const stream = new ReadableStream({
         async pull(c) {
+          busy();
           if (last && k === Math.max(0, n - 1)) {        // istemciler sırayla indirir: son parçayı da veriyorsak artık geri alınamaz
             const now = await st.get(`in:${m[1]}`);
             if (now && !now.got) await st.put(`in:${m[1]}`, { ...now, got: true });
@@ -528,8 +538,7 @@ export class User extends DurableObject {
           progress(k);
           const v = await st.get(`c:${m[1]}:${i}:${k++}`);
           // indirirken silindiyse bağlantıyı kopar: istemci eksik dosyayı tam sanmasın
-          if (v) c.enqueue(v); else c.error(new Error("dosya silindi"));
-          busy();
+          if (v) { c.enqueue(skip ? new Uint8Array(v).subarray(skip) : v); skip = 0; } else c.error(new Error("dosya silindi"));
         },
         cancel: () => { this.fetching.delete(m[1]); },   // indirme koptu: yeniden bağlanınca maskot tekrar yollanabilir
       });
@@ -539,7 +548,7 @@ export class User extends DurableObject {
 
     if (post && p === "/ack") {
       const rec = await this.ctx.storage.get(`in:${msgId}`);
-      if (!rec) return json({ ok: true });
+      if (!rec || !rec.ready) return json({ ok: true });
       this.acking.add(msgId);
       try {
         // önce haber: gönderene ulaşılamadıysa kayıt dursun, istemci onayı yineler
@@ -581,10 +590,16 @@ export class User extends DurableObject {
     }
     if (p === "/_/begin") {
       if (!own(fr, b.from)) return err("seni arkadaşı olarak eklememiş", 403);
+      let all = 0, his = 0;                  // his: aynı kişiden (mesajlar ve "görüldü" bilgileri ayrı sayılır)
+      if (b.hold) for await (const [k, v] of this.records("in:")) {
+        if (!v.held) continue;
+        all++;
+        if (v.from === b.from && !v.msg.say === !b.msg.say) his++;
+        // istemci yanıtı alamayıp yinelemiş: ikinci kez bırakma
+        if (v.from === b.from && v.msg.sid && v.msg.sid === b.msg.sid) return json({ ok: true, held: true, msgId: k.slice(3) });
+      }
       if (this.offline()) {
         if (!b.hold) return err("çevrimdışı", 409);
-        let all = 0, his = 0;
-        for await (const [, v] of this.records("in:")) if (v.held) { all++; if (v.from === b.from) his++; }
         if (his >= HELD_MAX) return err(`çevrimdışı, bekleyen ${HELD_MAX} mesajın var`, 409);
         if (all >= HELD_BOX) return err("çevrimdışı, posta kutusu dolu", 409);
         const at = Date.now();
@@ -608,8 +623,9 @@ export class User extends DurableObject {
       }
       await this.ctx.storage.put(`in:${b.msgId}`, {
         from: b.from, msg: b.msg, chunks: b.msg.files.map(() => null), cs: CHUNK, at: Date.now(), ready: false, quota,
+        parts: b.parts || undefined, hold: b.hold || undefined,
       });
-      await this.ensureAlarm();
+      await this.ensureAlarm(total ? Date.now() + IDLE_TTL : undefined);
       return json({ ok: true });
     }
     if (p === "/_/deliver") {
@@ -618,12 +634,18 @@ export class User extends DurableObject {
       if (rec.ready) return json({ ok: true });              // tekrar: maskot ikinci kez gelmesin
       const why = rec.chunks.some((c) => c === null) ? "dosyalar eksik"
         : !own(fr, b.from) ? "seni arkadaşı olarak eklememiş" : this.offline() ? "çevrimdışı" : "";
-      if (why) { await this.deleteMsg(b.msgId, rec); return err(why, 409); }
+      if (why) {
+        if (why === "çevrimdışı" && rec.hold) {              // tam arada kapattı: mesajı beklet
+          await this.ctx.storage.put(`in:${b.msgId}`, { ...rec, msg: { ...rec.msg, held: Date.now() }, at: Date.now(), ready: true, held: true });
+          return json({ ok: true, held: true });
+        }
+        await this.deleteMsg(b.msgId, rec);
+        return err(why, 409);
+      }
       rec.ready = true;
       rec.sentAt = Date.now();
       await this.ctx.storage.put(`in:${b.msgId}`, rec);
       // birden çok bağlantı varsa yalnızca en taze olana: maskot iki kez gelmesin
-        parts: b.parts || undefined, hold: b.hold || undefined,
       try { this.sockets()[0].send(this.mascotEvent(b.msgId, rec, fr[b.from])); } catch { /* koptu: bağlanınca yeniden gider */ }
       return json({ ok: true });
     }
@@ -631,7 +653,9 @@ export class User extends DurableObject {
       const rec = await this.ctx.storage.get(`in:${b.msgId}`);
       if (rec && rec.from !== b.from) return err("gönderim yok", 404);
       // dosyasız maskot ulaştığı an görünür; dosyalı olan, son parçası da indiyse
-      if (rec && rec.ready && (rec.got || (rec.held ? rec.pushed : !rec.msg.files.length) || this.acking.has(b.msgId))) return err("çoktan ulaştı", 409);
+      if (rec && rec.ready && (rec.got || (rec.held ? rec.pushed : !rec.msg.files.length) || this.acking.has(b.msgId))) {
+        return json({ error: "çoktan ulaştı", got: rec.got }, 409);
+      }
       if (rec) await this.deleteMsg(b.msgId, rec);           // indiriyorsa bağlantısı kopar, yeniden deneyince 404 görür
       return json({ ok: true });
     }
@@ -660,35 +684,6 @@ export class User extends DurableObject {
     this.ctx.waitUntil(this.me().then((me) => call(userStub(this.env, from), "/_/progress", { from: me, msgId, done, total })).catch(() => {}));
   }
 
-  /** Gelen dosyayı parçalar hâlinde depoya yaz. Olmazsa yazdıklarını siler. */
-  async receiveFile(req, from, msgId, i) {
-    const key = `in:${msgId}`, up = `${msgId}:${i}`;
-    const rec = await this.ctx.storage.get(key);
-    if (!rec || rec.from !== from || i >= rec.chunks.length) return err("gönderim yok", 404);
-    if (rec.ready) return err("dosya zaten gönderildi", 409);
-    const at = new URL(req.url).searchParams.get("at");
-    if (rec.parts && (at !== null || req.method === "GET")) return await this.receivePart(req, msgId, i, rec, at === null ? null : Number(at));
-    if (req.method !== "PUT") return err("yok", 404);
-    if (this.uploading.has(up)) return err("dosya zaten gönderildi", 409);
-    const job = { k: 0 };
-    this.uploading.set(up, job);
-    const size = rec.msg.files[i].size, cs = rec.cs || OLD_CHUNK;
-    let k = 0, total = 0;
-    try {
-      if (rec.chunks[i] !== null) {        // aynı dosya yeniden: eskisi geçersiz
-        rec.chunks[i] = null;
-        await this.ctx.storage.put(key, rec);
-      }
-      if (req.body) {
-        const reader = req.body.getReader({ mode: "byob" });
-        for (let done = false; !done && total <= size;) {
-          const r = await reader.readAtLeast(cs, new Uint8Array(cs));
-          const n = r.value ? r.value.byteLength : 0;
-          done = r.done || n < cs;
-          total += n;
-          if (n && total <= size) await this.ctx.storage.put(`c:${msgId}:${i}:${k++}`, n < cs ? r.value.slice() : r.value);
-        }
-      }
   /** Büyük dosyanın "at" baytından başlayan bölümü. Koparsa yazılan parçalar durur, istemci {have}'den sürdürür. */
   async receivePart(req, msgId, i, rec, at) {
     const key = `in:${msgId}`, up = `${msgId}:${i}`, old = this.uploading.get(up);
@@ -726,6 +721,36 @@ export class User extends DurableObject {
     return bad ? err(bad, 400) : json({ ok: true, have: bytes(job.k) });
   }
 
+  /** Gelen dosyayı parçalar hâlinde depoya yaz. Olmazsa yazdıklarını siler. */
+  async receiveFile(req, from, msgId, i) {
+    const key = `in:${msgId}`, up = `${msgId}:${i}`;
+    const rec = await this.ctx.storage.get(key);
+    if (!rec || rec.from !== from || i >= rec.chunks.length) return err("gönderim yok", 404);
+    if (rec.ready) return err("dosya zaten gönderildi", 409);
+    const at = new URL(req.url).searchParams.get("at");
+    if (rec.parts && (at !== null || req.method === "GET")) return await this.receivePart(req, msgId, i, rec, at === null ? null : Number(at));
+    if (req.method !== "PUT") return err("yok", 404);
+    if (this.uploading.has(up)) return err("dosya zaten gönderildi", 409);
+    const job = { k: 0 };
+    this.uploading.set(up, job);
+    const size = rec.msg.files[i].size, cs = rec.cs || OLD_CHUNK;
+    let k = 0, total = 0;
+    try {
+      if (rec.chunks[i] !== null) {        // aynı dosya yeniden: eskisi geçersiz
+        rec.chunks[i] = null;
+        await this.ctx.storage.put(key, rec);
+      }
+      if (req.body) {
+        const reader = req.body.getReader({ mode: "byob" });
+        for (let done = false; !done && total <= size && !job.stop;) {
+          const r = await reader.readAtLeast(cs, new Uint8Array(cs));
+          const n = r.value ? r.value.byteLength : 0;
+          this.busy.set(msgId, Date.now());
+          done = r.done || n < cs;
+          total += n;
+          if (n && total <= size) await this.ctx.storage.put(`c:${msgId}:${i}:${k++}`, n < cs ? r.value.slice() : r.value);
+        }
+      }
       if (total !== size) return err(total > size ? "dosya boyutu tutmuyor" : "dosya eksik geldi", 400);
       // kayıt bu arada değişmiş olabilir (yandaki dosya bitti, gönderim silindi): tazesini güncelle
       const now = await this.ctx.storage.get(key);
@@ -745,7 +770,6 @@ export class User extends DurableObject {
 export class Pairs extends DurableObject {
   async fetch(req) {
     try { return await this.handle(req); } catch (e) {
-          this.busy.set(msgId, Date.now());
       logError(new URL(req.url).pathname, e);
       return err("sunucuda hata oldu, biraz sonra dene", 500);
     }

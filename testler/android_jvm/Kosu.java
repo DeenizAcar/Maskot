@@ -66,7 +66,7 @@ public class Kosu {
                 }
                 case "onay" -> c.ack(k.getString("msgId"), k.getBoolean("ok"));
                 case "cevrimici" -> yaz(new JSONObject(Map.of("tur", "cevrimici", "no", no, "var", Boolean.TRUE.equals(c.getOnline().get(k.getString("kime"))))));
-                case "dur" -> c.stop(GIDEN.get(k.get("hangi")), () -> { yaz(new JSONObject(Map.of("tur", "gec", "hangi", k.opt("hangi")))); return Unit.INSTANCE; });
+                case "dur" -> c.stop(GIDEN.get(k.get("hangi")), ulasti -> { yaz(new JSONObject(Map.of("tur", "gec", "hangi", k.opt("hangi")))); return Unit.INSTANCE; });
                 case "gerial" -> c.takeBack(k.getString("msgId"), n -> { yaz(new JSONObject(Map.of("tur", "gerial", "no", no, "neden", n == null ? "" : n))); return Unit.INSTANCE; });
                 case "ag" -> c.networkChanged(true);
                 default -> yaz(new JSONObject(Map.of("tur", "hata", "no", no)));

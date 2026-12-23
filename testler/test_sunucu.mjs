@@ -813,7 +813,7 @@ test("E-10 çevrimdışına bırakılan mesaj: bekler, bağlanınca gider, sonuc
   a.ws.kopar(); a.olaylar = [];
   await b.baglan(); await uyu(200);
   const g = b.olaylar.filter((e) => e.type === "mascot");
-  esit(g.map((e) => e.msg.say).sort(), ["not 0", "not 1", "not 2", "not 3"]);
+  esit(g.map((e) => e.msg.say), ["not 0", "not 1", "not 2", "not 3"]);
   dogru(g.every((e) => Math.abs(e.msg.held - t) < 10000 && e.name === "Ali"), "bırakılma zamanı");
   b.ws.kopar(); b.olaylar = []; await b.baglan();
   dogru(await b.bekle("mascot", (e) => e.msgId === r[0].j.msgId), "onaylanmadan koptuysa yeniden gelir");
@@ -821,6 +821,10 @@ test("E-10 çevrimdışına bırakılan mesaj: bekler, bağlanınca gider, sonuc
   await a.baglan();
   esit((await a.bekle("sent", (e) => e.msgId === r[0].j.msgId))?.ok, true, "gönderen kopukken alındı, bağlanınca öğrendi");
   esit((await a.post("/send/cancel", { msgId: r[1].j.msgId })).durum, 409, "gösterilmiş olabilir: geri alınamaz");
+  const gordu = async () => (await b.post("/send/begin", { to: a.id, hold: true, msg: { said: "k", seen: true, files: [] } })).durum;
+  a.ws.kapat(); await b.bekle("presence", (e) => !e.online);
+  const s = []; for (let i = 0; i < 5; i++) s.push(await gordu());
+  esit([s, (await b.post("/send/begin", { to: a.id, hold: true, msg: { say: "gerçek", files: [] } })).durum], [[200, 200, 200, 200, 200], 200], "görüldü bilgisi mesaj hakkını yemez");
   await b.post("/unpair", { id: a.id });
   esit((await birak("silinmiş")).durum, 403);
 });
@@ -836,22 +840,18 @@ test("E-10 alınmayan mesajın süresi doluyor, gönderen öğreniyor", async (s
   clearInterval(p);
   esit(e?.ok, false);
   esit((await bak(sv, b.id)).kayit["in:" + r.j.msgId], undefined);
+  // eski istemciye (X-Proto yok) onaylamasa da kısa süre yinelenir (RESEND_TTL 1 sn), süresi dolunca "ulaştı" sayılır
+  const q = setInterval(() => { try { a.ws.ping(); } catch { /* bitti */ } }, 400);
+  const r2 = await a.post("/send/begin", { to: b.id, hold: true, msg: { say: "y" } });
+  await b.baglan(); dogru(await b.bekle("mascot"), "gelmedi");
+  await uyu(1100); b.ws.kopar(); b.olaylar = []; await b.baglan(); await uyu(200);
+  esit(b.say("mascot"), 0, "her bağlanışta yinelenmez");
+  b.ws.kopar(); b.olaylar = []; await b.baglan({ "X-Proto": "2" });
+  dogru(await b.bekle("mascot"), "yeni istemciye yinelenir");
+  esit((await a.bekle("sent", (x) => x.msgId === r2.j.msgId, 12000))?.ok, true);
+  clearInterval(q);
 }, { kisa: true });
 
-// ------------------------------------------------------------------ çalıştır
-const t0 = performance.now();
-let gecti = 0, kaldi = 0, atlandi = 0;
-async function calistir(t, sv) {
-  try {
-    const ek = await t.fn(sv);
-    gecti++;
-    console.log(`GEÇTİ  ${t.ad}${ek ? `  [${ek}]` : ""}`);
-  } catch (e) {
-    kaldi++;
-    console.log(`KALDI  ${t.ad}\n         ${e.message}`);
-  }
-}
-for (const sinyal of ["SIGINT", "SIGTERM"]) process.on(sinyal, () => hepsiniKapat().then(() => process.exit(130)));
 test("E-11 büyük dosya: 95 MB'ı aşan yalnızca bölmeyi bilen istemciden, kutuya sığdığı kadar", async (sv) => {
   const [a, b] = await cift(sv), M = 1048576;
   const dene = (parts, ...boylar) => a.post("/send/begin", { to: b.id, parts, msg: { type: "mascot", files: boylar.map((n) => ({ name: "x", size: n * M })) } });
@@ -947,6 +947,20 @@ test("E-10 begin'de açık, commit'te kapalı: mesaj bekletiliyor; sonuç kopan 
   }
 });
 
+// ------------------------------------------------------------------ çalıştır
+const t0 = performance.now();
+let gecti = 0, kaldi = 0, atlandi = 0;
+async function calistir(t, sv) {
+  try {
+    const ek = await t.fn(sv);
+    gecti++;
+    console.log(`GEÇTİ  ${t.ad}${ek ? `  [${ek}]` : ""}`);
+  } catch (e) {
+    kaldi++;
+    console.log(`KALDI  ${t.ad}\n         ${e.message}`);
+  }
+}
+for (const sinyal of ["SIGINT", "SIGTERM"]) process.on(sinyal, () => hepsiniKapat().then(() => process.exit(130)));
 try {
   let ana, kisa = null;
   if (process.env.SUNUCU) {
@@ -959,6 +973,7 @@ try {
     console.log(`Kaynak: ${KAYNAK}  (sunucular ${((performance.now() - t0) / 1000).toFixed(1)} sn'de açıldı)\n`);
   }
   const olur = testler.filter((t) => {
+    if (process.argv[2] && !t.ad.includes(process.argv[2])) return false;
     if (t.buyuk && !process.env.BUYUK) return false;
     if (!kisa && (t.kisa || t.depo)) { atlandi++; return false; }
     return true;
@@ -973,7 +988,6 @@ try {
   console.error(e.message);
 } finally {
   await hepsiniKapat();
-    if (process.argv[2] && !t.ad.includes(process.argv[2])) return false;
 }
 console.log(`\n${gecti} geçti, ${kaldi} kaldı${atlandi ? `, ${atlandi} atlandı` : ""} (${((performance.now() - t0) / 1000).toFixed(1)} sn)`);
 process.exit(kaldi ? 1 : 0);

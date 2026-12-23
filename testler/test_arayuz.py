@@ -970,6 +970,20 @@ class PostaKutusu(Temel):
         self.assertTrue(self.kayit()["ok"])
         self.assertFalse(self.hatalar)
 
+    def test_kopya_suren_gonderimi_bozmaz(self):
+        """Bıraktığım mesajı söyleyen kopya dönerken yoldaki dosyam "ulaştı" sayılmasın, evde ikinci maskot belirmesin."""
+        self.hazirla()
+        kimlik = self.app.log_message("out", "Zeynep", "selam")
+        self.app.set_held(kimlik, held="m1", ok=True)
+        self.own.files = [self.dosya()]
+        self.app.send_away(self.own, "right")
+        self.app.receive({"type": "mascot", "owner": self.app.cfg["id"], "sid": "k1", "said": kimlik, "seen": True, "y": .2, "vx": 8, "vy": 0,
+                          "_sender": "Zeynep", "_home": "c1", "_paths": []})
+        self.assertTrue(self.own.away)
+        self.assertEqual((len(self.app.pending), len(self.own.files)), (1, 1))
+        self.assertTrue(self.kayit()["seen"])
+        self.assertFalse(self.hatalar)
+
     def test_geri_al(self):
         self.hazirla()
         kimlik = self.app.log_message("out", "Zeynep", "selam")
@@ -996,6 +1010,7 @@ class PostaKutusu(Temel):
         misafir = [m for m in self.app.mascots if not m.is_own]
         self.assertEqual([m.say_text for m in misafir], ["not 0"])
         self.assertAlmostEqual(self.kayit()["t"], self.simdi - 3600, delta=2)      # ne zaman yazıldıysa o
+        misafir[0].say_seen = True
         self.assertTrue(self.ilerle(120, dek=lambda: self.giden))                  # evine dönerken "görüldü" bilgisi bırakılabilir
         self.assertTrue(self.giden[0][3])
         self.app.inbox.put({"type": "_sent", "token": self.giden[0][2], "ok": False, "why": "ulaşılamadı"})

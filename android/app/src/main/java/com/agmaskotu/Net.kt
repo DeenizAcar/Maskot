@@ -241,7 +241,6 @@ class Net(
                 left -= n
                 progress?.invoke(n.toLong())       // vazgeçildiyse son parça gitmeden dursun
                 out.write(buf, 0, n)
-                progress?.invoke(n.toLong())
             }
         }
 

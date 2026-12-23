@@ -314,7 +314,7 @@ class Cloud(
         main.post { onMascot(ev, files) }
     }
 
-    /** Kopan iniş baştan denensin mi? Gönderenin beklediği süreyi aşacaksa hayır: vazgeçerdi, maskot ikiye çıkardı (PC ile aynı). */
+    /** Kopan iniş yeniden denensin mi? Gönderenin beklediği süreyi aşacaksa hayır: vazgeçerdi, maskot ikiye çıkardı (PC ile aynı). */
     private inner class Pace(msg: JSONObject?, private val total: Long) {
         private val start = android.os.SystemClock.elapsedRealtime()      // telefon uyusa da işler
         var got = 0L                               // inen bütün baytlar
@@ -348,7 +348,6 @@ class Cloud(
                     } }
                 } finally { c.disconnect() }
                 if (size >= 0 && dest.length() != size) throw IOException("yarım indi")
-                pace.done += maxOf(0L, size)
                 return
             } catch (e: IOException) {
                 pos = minOf(pos, dest.length())
@@ -382,6 +381,9 @@ class Cloud(
     /** Teslim alınmayan gönderim ne kadar beklenir (ms); büyük dosyada karşı tarafın indirmesine de zaman tanı (PC ile aynı). */
     private fun patience(bytes: Long) = 300_000 + maxOf(0L, bytes) / 100
 
+    /** Yüzdeyi düzeltir; tam o an vazgeçildiyse hata atmasın. */
+    private fun Track.fix(n: Long) { try { add(n) } catch (_: IOException) {} }
+
     private fun finish(mid: String, ok: Boolean, why: String = "") {
         val w = waiting.remove(mid) ?: run {           // daha önce bırakılmış mesajın sonucu olabilir
             main.post { onEvent(JSONObject().put("type", "held_done").put("msgId", mid).put("ok", ok)) }
@@ -391,21 +393,26 @@ class Cloud(
         main.post { w.done(ok) }
     }
 
-    /** Gönderimi sunucudan geri çeker ve sonucunu bildirir. Olmadıysa (karşı taraf almış, eski sunucu) false. */
-    private fun withdraw(mid: String, why: String): Boolean {
+    /** Gönderimi sunucudan geri çeker ve sonucunu bildirir. Olduysa null; "ulaştı": karşı taraf almış; "indi": bütün dosyaları da inmiş,
+     *  onayı bekleniyor; "olmadı": sunucuya ulaşılamadı ya da eski sunucu (PC ile aynı). */
+    private fun withdraw(mid: String, why: String): String? {
         val r = request("POST", "/send/cancel", JSONObject().put("msgId", mid))
         if (r.ok) finish(mid, false, why)
         else if (r.status == 409 && r.json.has("ok")) finish(mid, r.json.optBoolean("ok"))   // "sent" olayı bize ulaşmamış
-        else return false
-        return true
+        else return if (r.status != 409) "olmadı" else if (r.json.optBoolean("got")) "indi" else "ulaştı"
+        return null
     }
 
-    /** Kullanıcı vazgeçti: yükleniyorsa yarıda kesilir, yüklendiyse sunucudan silinir. late: karşı taraf çoktan almış. */
-    fun stop(track: Track, late: () -> Unit) {
+    /** Kullanıcı vazgeçti: yükleniyorsa yarıda kesilir, yüklendiyse sunucudan silinir.
+     *  failed(true): karşı taraf çoktan almış, failed(false): şu an durdurulamadı. */
+    fun stop(track: Track, failed: (Boolean) -> Unit) {
         track.stopped = true
         thread(isDaemon = true) {
             val mid = waiting.entries.firstOrNull { it.value.track === track }?.key ?: return@thread
-            if (!withdraw(mid, STOP_WHY)) { track.stopped = false; main.post(late) }
+            val r = withdraw(mid, STOP_WHY) ?: return@thread
+            if (!waiting.containsKey(mid)) return@thread      // sonucu bu arada belli oldu
+            track.stopped = false
+            main.post { failed(r != "olmadı") }
         }
     }
 
@@ -414,12 +421,12 @@ class Cloud(
         val w = waiting[mid] ?: return
         val left = w.until - now()
         if (left > 0) { main.postDelayed({ watch(mid) }, minOf(left, 30_000)); return }
-        thread(isDaemon = true) { if (!withdraw(mid, "teslim alınmadı")) finish(mid, false, "teslim alınmadı") }
+        thread(isDaemon = true) { withdraw(mid, "teslim alınmadı")?.let { finish(mid, it == "indi", "teslim alınmadı") } }
     }
 
-    /** Posta kutusunda bekleyen mesajı geri al; then(olmadıysa neden, olduysa null). */
+    /** Posta kutusunda bekleyen mesajı geri al; then(olduysa null, artık beklemiyorsa "", olmadıysa neden). */
     fun takeBack(mid: String, then: (String?) -> Unit) = async("POST", "/send/cancel", JSONObject().put("msgId", mid)) { r ->
-        then(if (r.ok) null else if (r.status == 409) "arkadaşın mesajı almış" else r.error)
+        then(if (r.ok) null else if (r.status == 404) "" else if (r.status == 409) "arkadaşın mesajı almış" else r.error)
     }
 
     /** onHeld verilirse: karşı taraf çevrimdışıysa (dosyasız) mesaj 24 saat sunucuda bekler; done yerine onHeld(msgId) çağrılır. */
@@ -435,7 +442,7 @@ class Cloud(
                 return@thread
             }
             if (track?.stopped != true) {
-                if (sent > 0) track?.add(-sent)    // doğrudan yol yarıda kaldıysa yüzde baştan saysın
+                if (sent > 0) track?.fix(-sent)    // doğrudan yol yarıda kaldıysa yüzde baştan saysın
                 if (sendCloud(to, msg, files, track, onHeld, done)) return@thread
             }
             if (track?.stopped == true) lastError = STOP_WHY
@@ -443,18 +450,6 @@ class Cloud(
         }
     }
 
-    private fun sendCloud(to: String, msg: JSONObject, files: List<Pair<File, String>>, track: Track?,
-                          onHeld: ((String) -> Unit)?, done: (Boolean) -> Unit): Boolean {
-        if (!connected) { lastError = "internet bağlantısı yok"; return false }
-        val arr = JSONArray()
-        files.forEach { (f, n) -> arr.put(JSONObject().put("name", n).put("size", f.length())) }
-        val m = JSONObject(msg.toString()).put("files", arr)
-        val begin = { request("POST", "/send/begin", JSONObject().put("to", to).put("msg", m).put("hold", onHeld != null).put("parts", true)) }
-        var b = begin()
-        if (onHeld != null) for (wait in longArrayOf(2000, 5000)) {     // bırakıldıysa mesaj gidecek: yanıtı kaybolursa yinele (aynı "sid" bir kez bekler)
-            if (b.status in 1..499) break
-            Thread.sleep(wait); b = begin()
-        }
     /** Dosyayı yükler. part: yeni sunucunun kabul ettiği bölüm boyu (0: eski sunucu); koparsa kaldığı yerden sürer (PC ile aynı). */
     private fun upload(url: String, f: File, part: Long, track: Track?): Reply {
         if (part <= 0) return request("PUT", url, file = f, progress = track?.let { it::add })
@@ -483,6 +478,18 @@ class Cloud(
         }
     }
 
+    private fun sendCloud(to: String, msg: JSONObject, files: List<Pair<File, String>>, track: Track?,
+                          onHeld: ((String) -> Unit)?, done: (Boolean) -> Unit): Boolean {
+        if (!connected) { lastError = "internet bağlantısı yok"; return false }
+        val arr = JSONArray()
+        files.forEach { (f, n) -> arr.put(JSONObject().put("name", n).put("size", f.length())) }
+        val m = JSONObject(msg.toString()).put("files", arr)
+        val begin = { request("POST", "/send/begin", JSONObject().put("to", to).put("msg", m).put("hold", onHeld != null).put("parts", true)) }
+        var b = begin()
+        if (onHeld != null) for (wait in longArrayOf(2000, 5000)) {     // bırakıldıysa mesaj gidecek: yanıtı kaybolursa yinele (aynı "sid" bir kez bekler)
+            if (b.status in 1..499) break
+            Thread.sleep(wait); b = begin()
+        }
         if (!b.ok) { lastError = b.error; return false }
         val mid = b.json.optString("msgId")
         if (onHeld != null && b.json.optBoolean("held")) { main.post { onHeld(mid) }; return true }
@@ -502,13 +509,19 @@ class Cloud(
             if (r.status in 1..499 || !waiting.containsKey(mid)) break
             Thread.sleep(wait); r = commit()
         }
+        if (onHeld != null && r.ok && r.json.optBoolean("held")) {      // tam arada çevrimdışı oldu, mesaj bırakıldı
+            waiting.remove(mid)
+            main.post { onHeld(mid) }
+            return true
+        }
         if (!r.ok) {
             if (waiting.remove(mid) == null) return true      // sonucu "sent" olayıyla zaten geldi
             lastError = r.error
             return false
         }
+        waiting[mid]?.until = now() + patience(files.sumOf { it.first.length() })       // commit geciktiyse karşı taraf daha yeni öğrendi
         main.post { watch(mid) }
-        if (track?.stopped == true) stop(track) {}      // tam gönderilirken vazgeçti
+        if (track?.stopped == true) stop(track) { track.stopped = true }      // tam gönderilirken vazgeçti; ulaşırsa sonucu gelince söylenir
         return true
     }
 
