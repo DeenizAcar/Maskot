@@ -67,10 +67,7 @@ Türkçe harfler sadeleştirilir, boşluklar `-` olur. Gerekenler: Chrome'da Git
 Claude masaüstü uygulaması ve `py -m pip install uiautomation`. Bunlardan biri yoksa baloncuk kendiliğinden çıkmaz.
 
 ## Otomatik güncelleme
-> **Şu an kapalı:** repo gizli (private) olduğu için sürüm sayfası dışarıdan görünmez, program yeni sürüm bulamaz.
-> Derlemenin yapıldığı bilgisayarda masaüstündeki **Maskot Güncelle** kısayolu `dist/` içindeki en yeni exe'yi kurar
-> (kurmak için: `powershell -ExecutionPolicy Bypass -File araclar\maskot-guncelle.ps1 -KisayolKur`).
-> Diğer cihazlarda yeni dosyayı elle değiştirmek gerekir. Repo yeniden herkese açılırsa aşağıdaki düzen kendiliğinden çalışır.
+Repo herkese açık olduğu sürece çalışır; gizli yapılırsa program yeni sürümü göremez.
 
 Program açılışta ve 6 saatte bir GitHub'daki [son sürüme](https://github.com/DeenizAcar/Maskot/releases/latest)
 bakar. Daha yeni bir sürüm varsa notlarını gösterip sorar; "Güncelle" denirse:

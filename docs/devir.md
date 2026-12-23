@@ -10,7 +10,7 @@
 - Denenmeyenler: gerçek telefon, telefonda internet üzerinden gidiş, "Yeni proje" sahnesi (`docs/raporlar/eksikler.md`).
 
 ### Önceki durum (22.12.2026)
-- **Repo private** (kullanıcı istedi). Bu yüzden otomatik güncelleme çalışmıyor; program bunu elle denetlemede söylüyor.
+- Repo o gün private idi; **23.12.2026'da kullanıcı isteğiyle yeniden public yapıldı** (geçmiş tarandı, gizli bilgi yok). Otomatik güncelleme çalışıyor.
 - GitHub'da yayında olan son sürüm: **v0.8.8** (0.8.7 ayrıca yayınlanmadı, yenilikleri bunun içinde).
 - Önceki iş: **0.8.7**, derlendi ve denendi (`dist/0.8.7/`): "görüldü" bilgisi (`say_id` → dönüşte `said`+`seen`),
   gönderim yüzdesi, gidememe nedeni, tam ekranda bekleyen mesaj, telefonda Kime listesinin tazelenmesi.

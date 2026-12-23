@@ -6,7 +6,7 @@ Emek: **küçük** = tek oturumda biter · **orta** = birkaç oturum · **büyü
 ## Önce bunları yapardım
 | No | Ne | Ne işe yarar | Emek |
 |---|---|---|---|
-| Y-01 🌐 | Güncellemeyi kendi sunucumuzdan dağıtmak | Repo gizliyken de herkes yeni sürümü kendiliğinden alır; elle dosya yollamak biter | orta |
+| Y-01 🌐 | Güncellemeyi kendi sunucumuzdan dağıtmak | Repo gizliyken de herkes yeni sürümü kendiliğinden alır; elle dosya yollamak biter | orta (repo public olduğu için artık acil değil) |
 | Y-02 🌐 | Mesajı bekletmek | Arkadaşın kapalıysa mesaj 24 saat bekler, açınca maskotun söyler | orta |
 | Y-03 | Hızlı mesaj | Maskota tıklayınca küçük kutu açılır; ayarlara girmeden yazarsın | küçük |
 | Y-04 🌐 | Üç kelimelik kod (`mavi-kedi-elma-42`) | Kodu tahmin etmek 30 kat zorlaşır; eski sürümlerle de çalışır | küçük |
@@ -45,4 +45,4 @@ Emek: **küçük** = tek oturumda biter · **orta** = birkaç oturum · **büyü
 | Y-25 | İngilizce | Türkçe bilmeyen arkadaşlar | orta |
 | Y-26 | Mac sürümü | Şimdilik atlanmıştı | büyük |
 
-**Önerim:** önce Y-01 (sonrakileri dağıtmayı kolaylaştırır), sonra Y-03, Y-05 ve Y-22: üçü de küçük ve her gün işe yarar.
+**Önerim:** önce Y-03, Y-05 ve Y-22: üçü de küçük ve her gün işe yarar.
