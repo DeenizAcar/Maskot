@@ -7821,9 +7821,9 @@ class ExtraPage:
         month, day = cfg["birthday"].split("-") if cfg["birthday"] else (0, 0)
         self.day_var = tk.StringVar(value=str(int(day)) if day else self.NONE)
         self.month_var = tk.StringVar(value=MONTHS[int(month) - 1] if month else self.NONE)
-        for var, values, width in ((self.day_var, [self.NONE, *map(str, range(1, 32))], 4),
-                                   (self.month_var, [self.NONE, *MONTHS], 9)):
-            box = ttk.Combobox(row, textvariable=var, values=values, state="readonly", width=width, font=UI_FONT)
+        for var, values, width, name in ((self.day_var, [self.NONE, *map(str, range(1, 32))], 4, "Doğum günün: gün"),
+                                         (self.month_var, [self.NONE, *MONTHS], 9, "Doğum günün: ay")):
+            box = named(ttk.Combobox(row, textvariable=var, values=values, state="readonly", width=width, font=UI_FONT), name)
             box.pack(side="left", padx=(0, 6))
             box.bind("<MouseWheel>", settings.scroll)      # tekerlek sayfayı kaydırsın, seçimi değiştirmesin
         self.birth_hint = tk.Label(row, bg=UI_BG, fg=UI_ACCENT_DARK, font=UI_SMALL)

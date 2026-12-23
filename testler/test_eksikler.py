@@ -385,7 +385,7 @@ class Erisilebilirlik(Temel):
         self.ac()
         s = self.ayarlar(tab="Mesaj")
         self.bas(s.msg_text, "<Control-Tab>")
-        self.assertEqual(s.current_tab, "Görünüm")
+        self.assertEqual(s.current_tab, "Gelenler")
         s.show("Mesaj")
         self.bas(s.log_text, "<Control-Shift-Tab>")
         self.assertEqual(s.current_tab, "Kişiler")
@@ -409,9 +409,9 @@ class Erisilebilirlik(Temel):
         self.assertEqual(s.current_tab, "Mesaj")
         self.assertIs(s.win.focus_lastfor(), s.nav_items["Mesaj"][2], "oklarla gezerken odak sekmelerde kalmalı")
         self.bas(s.nav_items["Mesaj"][2], "<Down>")
+        self.assertEqual(s.current_tab, "Gelenler")
+        self.bas(s.nav_items["Gelenler"][2], "<Control-Tab>")
         self.assertEqual(s.current_tab, "Görünüm")
-        self.bas(s.msg_text if s.current_tab == "Mesaj" else s.nav_items["Görünüm"][2], "<Control-Tab>")
-        self.assertEqual(s.current_tab, "Genel")
         self.assertTrue(s.win.focus_lastfor().winfo_viewable(), "odak gizli sayfada kaldı")
 
     def test_gorunum_klavyeyle(self):
