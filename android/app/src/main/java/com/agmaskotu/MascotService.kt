@@ -268,7 +268,9 @@ class MascotService : Service() {
     /** Kenar şeritleri: dokunulmaz (telefonda kenarlar geri hareketi için kullanılıyor). */
     private fun createEdges() {
         for (side in listOf("left", "right")) {
-            val v = View(this).apply { setBackgroundColor(0xFF333333.toInt()) }
+            val v = View(this).apply {
+                setBackgroundColor(0xFF333333.toInt()); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
             val lp = overlayParams(1, 1, touchable = false).apply { alpha = 0.75f }
             try { wm.addView(v, lp); edges[side] = v to lp } catch (_: Exception) {}
         }
@@ -291,7 +293,7 @@ class MascotService : Service() {
      * durum çubuğunu gizleyince bu katmana gelen boşluk bilgisi (insets) değişir.
      */
     private fun createFullscreenProbe() {
-        val v = View(this)
+        val v = View(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         val lp = WindowManager.LayoutParams(
             1, WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -530,8 +532,9 @@ class MascotService : Service() {
 
     fun previewLook(c: String, hat: String) { if (::own.isInitialized) { own.color = c; own.hat = hat; wake() } }
 
-    fun openSettings(replyTo: String? = null) {
+    fun openSettings(replyTo: String? = null, sendFiles: Boolean = false) {
         val i = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (sendFiles) i.putExtra("send_files", true)
         if (replyTo != null) i.putExtra("reply_to", replyTo)
         startActivity(i)
     }
@@ -558,7 +561,8 @@ class MascotService : Service() {
             m.vy = -6f * k
             val total = items.sumOf { it.first.length() }
             val name = if (items.size == 1) items[0].second else "${items.size} dosya"
-            toast("Yuttum: $name (${humanSize(total)})")
+            val others = cfg.contacts.any { it.name != cfg.right && it.name != cfg.left }
+            toast("Yuttum: $name (${humanSize(total)})" + if (others) "\nBaşka birine göndermek için basılı tut" else "")
         }
     }
 
@@ -610,7 +614,7 @@ class MascotService : Service() {
 
     /** addr: aynı ağdaki adres (eski yol); cloudId: internetten eşleşmiş kişi (öncelikli). */
     private fun launch(m: Mascot, addr: Pair<String, Int>?, cloudId: String?, side: String, yr: Float, vx: Float,
-                       vy: Float, returning: Boolean, say: SayTo? = null) {
+                       vy: Float, returning: Boolean, say: SayTo? = null, to: String? = null) {
         m.hide()
         // eski alanlar aynen (0.2 bunları bekliyor); yeniler isteğe bağlı. Hızlar PC ölçeğinde.
         val msg = JSONObject().put("type", "mascot").put("owner", m.owner).put("port", cfg.port)
@@ -622,9 +626,9 @@ class MascotService : Service() {
         msg.put("sid", sid)                        // 0.8.9: bu gidişin kimliği (iki kez gelirse karşısı anlasın)
         if (say != null) msg.put("say", say.text).put("say_id", say.mid)
         if (returning && m.sayId.isNotEmpty()) msg.put("said", m.sayId).put("seen", m.saySeen)   // 0.8.7: görüldü mü
-        val who = (if (cloudId != null) cfg.contactByCloud(cloudId)?.name else cfg.contactBySide(side)?.name) ?: "Arkadaşın"
+        val who = say?.name ?: to ?: (if (cloudId != null) cfg.contactByCloud(cloudId)?.name else cfg.contactBySide(side)?.name) ?: "Arkadaşın"
         m.flight = sid
-        m.trip = say?.name ?: who
+        m.trip = who
         if (m.isOwn) { awaySince = now(); seenOn = awaySince; main.removeCallbacks(awayWatch); main.postDelayed(awayWatch, AWAY_CHECK) }
         val progress = m.files.sumOf { it.first.length() }.takeIf { it > 0 }?.let { SendProgress(this, who, it) }
         val done: (Boolean) -> Unit = done@{ ok ->
@@ -695,6 +699,7 @@ class MascotService : Service() {
                 val c = msg.optString("color")
                 it.color = if (validColor(c)) c else DEFAULT_COLOR        // 0.2 renk göndermez
                 it.hat = msg.optString("hat").let { h -> if (h in HATS) h else DEFAULT_HAT }
+                it.ownHat = OwnHat.parse(msg.optJSONObject("own_hat"))    // arkadaşın kendi çizimi (isteğe bağlı)
                 it.mname = msg.optString("mname").trim().take(NAME_MAX)
                 val say = msg.optString("say").trim()
                 if (say.isNotEmpty()) {
@@ -800,7 +805,7 @@ class MascotService : Service() {
     }
 
     /** Aynı ağdaki ama hiçbir tarafa atanmamış kişide bilinmez (null: dener). */
-    private fun contactOnline(c: Contact): Boolean? {
+    fun contactOnline(c: Contact): Boolean? {
         c.cloud?.let { return cloud.online[it] == true }
         for (side in listOf("left", "right")) if ((if (side == "right") cfg.right else cfg.left) == c.name) return net.isOnline(side)
         return null
@@ -808,18 +813,59 @@ class MascotService : Service() {
 
     /** Ayarlardan: maskot zarfı alır, roketle arkadaşına uçar, orada söyler, döner. Olmazsa hata metni. */
     fun sendMessage(name: String, text: String): String? {
+        blocker(name)?.let { return it }
+        val to = target(name)
+        val mid = logMessage("out", name, text, null)
+        own.sayTo = SayTo(to.cloudId, to.addr, to.side, name, text, mid)
+        setOff(to.side)
+        return null
+    }
+
+    /** Maskotum bu kişiye yola çıkamıyorsa nedeni. */
+    private fun blocker(name: String): String? {
         val c = cfg.contactByName(name) ?: return "Bu kişi kayıtlı değil (önce Kaydet'e bas)"
         val m = own
-        if (m.away) return "Maskotun şu an başka yerde; dönünce tekrar dene"
-        if (m.busy || m.dragging || m.rocket != 0 || m.sayTo != null) return "Maskot şu an meşgul, birazdan tekrar dene"
-        val addr = if (c.cloud == null) parseAddr(c.addr) ?: return "Kişinin adresi geçersiz" else null
-        val side = cfg.sideOf(name)
-        val mid = logMessage("out", name, text, null)
-        m.sayTo = SayTo(c.cloud, addr, side, name, text, mid)
-        m.walkDir = 0; m.targetX = null
-        rocketOff(m, side)
+        return when {
+            m.away -> "Maskotun şu an başka yerde; dönünce tekrar dene"
+            m.busy || m.dragging || m.rocket != 0 || m.sayTo != null || m.sendTo != null -> "Maskot şu an meşgul, birazdan tekrar dene"
+            c.cloud == null && parseAddr(c.addr) == null -> "Kişinin adresi geçersiz"
+            else -> null
+        }
+    }
+
+    private fun target(name: String) = cfg.contactByName(name)!!.let {
+        SendTo(it.cloud, if (it.cloud == null) parseAddr(it.addr) else null, cfg.sideOf(name), name)
+    }
+
+    private fun setOff(side: String) {
+        own.walkDir = 0; own.targetX = null
+        rocketOff(own, side)
         wake()
+    }
+
+    /** Ağzındaki dosyaları listeden seçilen kişiye götürür (sağa/sola atanmamış olabilir). Olmazsa hata metni. */
+    fun sendFiles(name: String): String? {
+        if (own.files.isEmpty()) return "Maskotun ağzında dosya yok"
+        blocker(name)?.let { return it }
+        own.sendTo = target(name)
+        setOff(own.sendTo!!.side)
         return null
+    }
+
+    /** Dosya götüren maskot ekrandan çıktı. */
+    fun filesOut(m: Mascot) {
+        val to = m.sendTo ?: return
+        m.sendTo = null
+        val c = cfg.contactByName(to.name)
+        if (c == null || contactOnline(c) == false) {           // çevrimdışı: dosyalar ağzında, geri seker
+            m.hide()
+            main.postDelayed({
+                m.arrive(to.side, 0.3f, 10f * k, -4f * k)
+                toast("${to.name} çevrimdışı, gidemedim. Dosyalar ağzımda duruyor")
+            }, 900)
+            return
+        }
+        launch(m, to.addr, to.cloudId, to.side, 0.3f, 12f * k, 0f, returning = false, to = to.name)
     }
 
     private fun rocketOff(m: Mascot, side: String) {
@@ -1030,7 +1076,11 @@ class MascotService : Service() {
     private fun showFolder(x: Int, y: Int) {
         hideFolder()
         if (fsHidden) return                                  // tam ekran varken klasör de çıkmaz
-        val v = SpriteView(this, runsOf(FOLDER, FOLDER_COLORS), S).apply { setOnClickListener { openDownloads() } }
+        val v = SpriteView(this, runsOf(FOLDER, FOLDER_COLORS), S).apply {
+            setOnClickListener { openDownloads() }
+            contentDescription = "Gelen dosyalar: İndirilenler'i aç"
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
         val lp = overlayParams(FOLDER[0].length * S, FOLDER.size * S, touchable = true).apply {
             this.x = x; this.y = y
         }

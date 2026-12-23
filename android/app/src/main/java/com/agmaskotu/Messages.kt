@@ -11,6 +11,7 @@ import android.text.TextUtils
 import android.text.method.LinkMovementMethod
 import android.view.Gravity
 import android.view.View
+import android.view.accessibility.AccessibilityManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.concurrent.thread
@@ -23,6 +24,9 @@ import kotlin.math.sin
 /** Mesaj götüren maskotun yükü. */
 class SayTo(val cloudId: String?, val addr: Pair<String, Int>?, val side: String, val name: String,
             val text: String, val mid: String)
+
+/** Listeden seçilen kişiye (sağa/sola atanmamış da olabilir) dosya götüren maskotun hedefi. */
+class SendTo(val cloudId: String?, val addr: Pair<String, Int>?, val side: String, val name: String)
 
 /** Küçük 8-bit sesler (PC ile aynı), program içinde üretilir; kısık çalar. */
 object Sounds {
@@ -142,12 +146,15 @@ class SayBubble(private val s: MascotService, private val m: Mascot, sender: Str
             })
         })
         setOnClickListener { tapped() }
+        accessibilityPaneTitle = "$sender kişisinden mesaj"          // TalkBack baloncuk çıkınca söyler
     }
     private val lp = s.overlayParams(w, LinearLayout.LayoutParams.WRAP_CONTENT, touchable = true)
     private var shown = false
     private var closed = false
 
-    private var left = ms                 // görünür kalacağı süre (tam ekranda durur)
+    // görünür kalacağı süre (tam ekranda durur); erişilebilirlik ayarında "işlem süresi" uzatıldıysa daha uzun
+    private var left = s.getSystemService(AccessibilityManager::class.java).getRecommendedTimeoutMillis(
+        ms.toInt(), AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS).toLong()
     private var last = now()
 
     init { place() }

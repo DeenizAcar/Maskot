@@ -1,6 +1,7 @@
 package com.agmaskotu
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextPaint
@@ -264,6 +265,54 @@ fun runsOf(rows: List<String>, colors: Map<Char, Int>): IntArray {
 }
 
 const val DEFAULT_HAT = "yok"
+
+/** Arkadaşın kendi çizdiği aksesuar (PC'den "own_hat" alanıyla gelir; burada yalnızca gösterilir). Hücre başına k piksel. */
+class OwnHat(val k: Int, val width: Int, private val pixels: IntArray) {
+    val height get() = pixels.size / width
+    val above = pixels.asList().subList(0, OWN_ROWS_ABOVE * k * width).any { it != 0 }      // başın üstüne taşıyor mu
+
+    /** Maskotun rengi ve gözü yerine konmuş resim; göz kırparken eye yerine body verilir. */
+    fun bitmap(body: Int, eye: Int): Bitmap = Bitmap.createBitmap(
+        IntArray(pixels.size) { when (val v = pixels[it]) { BODY_MARK -> body; EYE_MARK -> eye; else -> v } },
+        width, height, Bitmap.Config.ARGB_8888)
+
+    companion object {
+        const val OWN_ROWS_ABOVE = 7
+        const val OWN_ROWS = 16
+        private const val BODY_MARK = 1                    // gerçek renkler hep opak (0xFF……), karışmaz
+        private const val EYE_MARK = 2
+        private const val CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+        /** Sıkı denetim (PC'deki unpack_hat ile aynı kurallar): tek bir şey bile bozuksa null, aksesuarsız görünür. */
+        fun parse(o: JSONObject?): OwnHat? {
+            val k = (o ?: return null).opt("k") as? Int ?: return null
+            val used = o.opt("c") as? JSONArray ?: return null
+            val lines = o.opt("r") as? JSONArray ?: return null
+            if (k !in 1..4 || used.length() !in 1..CHARS.length || lines.length() != k * OWN_ROWS) return null
+            val colors = IntArray(used.length()) {
+                val c = used.opt(it) as? String ?: return null
+                when {
+                    c == "body" -> BODY_MARK
+                    c == "eye" -> EYE_MARK
+                    HEX_COLOR.matches(c) -> (0xFF shl 24) or c.substring(1).toInt(16)
+                    else -> return null
+                }
+            }
+            val w = (lines.opt(0) as? String ?: return null).length
+            if (w != 12 * k && w != 16 * k) return null
+            val px = IntArray(w * lines.length())
+            for (r in 0 until lines.length()) {
+                val line = lines.opt(r) as? String ?: return null
+                if (line.length != w) return null
+                for (i in 0 until w) {
+                    if (line[i] == '.') continue
+                    px[r * w + i] = colors.getOrNull(CHARS.indexOf(line[i])) ?: return null
+                }
+            }
+            return OwnHat(k, w, px)
+        }
+    }
+}
 
 /** Maskotların bu ekrandaki boyutu (PC ile aynı adlar ve oranlar). */
 const val DEFAULT_SIZE = "normal"
