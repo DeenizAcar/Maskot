@@ -630,12 +630,16 @@ class MascotService : Service() {
         m.flight = sid
         m.trip = say?.name ?: who
         if (m.isOwn) { awaySince = now(); seenOn = awaySince; main.removeCallbacks(awayWatch); main.postDelayed(awayWatch, AWAY_CHECK) }
-        val progress = m.files.sumOf { it.first.length() }.takeIf { it > 0 }?.let { SendProgress(this, who, it) }
+        val what = m.files.singleOrNull()?.second ?: "${m.files.size} dosya"
+        val progress = m.files.sumOf { it.first.length() }.takeIf { it > 0 }?.let { SendProgress(this, who, what, it) }
+        sending = progress ?: sending
         val done: (Boolean) -> Unit = done@{ ok ->
             progress?.close()
+            if (sending === progress) sending = null
+            if (ok && progress?.stopped == true) toast("Geç kaldın, dosya karşıya ulaştı")
             if (m.flight != sid) return@done             // onay yolda kayboldu ama maskot çoktan geri döndü
             m.flight = ""
-            val why = if (cloudId != null) cloud.lastError else ""
+            val why = if (progress?.stopped == true) Cloud.STOP_WHY else if (cloudId != null) cloud.lastError else ""
             val st = m.sayTo
             if (st != null) {                           // mesaj götürüyordu
                 m.sayTo = null
@@ -653,15 +657,24 @@ class MascotService : Service() {
                 m.arrive(side, yr, vx, vy)           // ulaşılamadı: geri sek, dosyalar ağzında kalır
                 if (returning) m.lastTouch = now() + RETRY_HOME_AFTER_MS   // sonra tekrar dener
                 toast(if (returning) "Evime dönemedim, burada bekliyorum"
+                      else if (why == Cloud.STOP_WHY) "Göndermekten vazgeçtin, dosyalar bende"
                       else if (why.isNotEmpty()) "Gidemedim: $why"
                       else "Karşı taraf beni almadı (kişilerinde ekli mi?)")
             }
         }
         when {
-            cloudId != null -> cloud.send(cloudId, msg, m.files.toList(), progress?.let { it::add }, done)
+            cloudId != null -> cloud.send(cloudId, msg, m.files.toList(), progress, done)
             addr != null -> net.send(addr, msg, m.files.toList(), progress?.let { it::add }, done)
             else -> done(false)
         }
+    }
+
+    /** Bildirimdeki "Vazgeç": süren gönderimi durdurur (onay ayarlar ekranında alınır). */
+    var sending: SendProgress? = null
+        private set
+
+    fun stopSending(p: SendProgress) {
+        if (sending === p) cloud.stop(p) { toast("Geç kaldın, dosya karşıya ulaştı") }
     }
 
     private fun receive(msg: JSONObject, ip: String, sender: String, files: List<File>) {

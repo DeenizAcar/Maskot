@@ -13,6 +13,15 @@ import org.json.*;
  */
 public class Kosu {
     static final PrintStream CIK = new PrintStream(new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8);
+    static final Map<Object, Track> GIDEN = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Gönderimin gidişini sayar; "dur" komutuyla kesilir. */
+    static class Sayac implements Track {
+        volatile boolean dur; volatile long giden, inen;
+        public boolean getStopped() { return dur; }
+        public void setStopped(boolean v) { dur = v; }
+        public void add(long n) { if (dur) throw new RuntimeException("durdu"); giden += n; }
+        public void got(long d, long t) { inen = d; yaz(new JSONObject(Map.of("tur", "ilerleme", "inen", d, "toplam", t))); }
+    }
     static synchronized void yaz(JSONObject o) { CIK.println(o.toString()); }
 
     public static void main(String[] a) throws Exception {
@@ -47,14 +56,16 @@ public class Kosu {
                     List<Pair<File, String>> d = new ArrayList<>();
                     JSONArray y = k.optJSONArray("dosyalar");
                     for (int i = 0; y != null && i < y.length(); i++) { File f = new File(y.getString(i)); d.add(new Pair<>(f, f.getName())); }
-                    long[] giden = {0};
-                    c.send(k.getString("kime"), k.getJSONObject("msg"), d, n -> { giden[0] += n; return Unit.INSTANCE; }, ok -> {
-                        yaz(new JSONObject(Map.of("tur", "sonuc", "no", no, "ok", ok, "neden", c.getLastError(), "giden", giden[0])));
+                    Sayac sy = new Sayac();
+                    GIDEN.put(no, sy);
+                    c.send(k.getString("kime"), k.getJSONObject("msg"), d, sy, ok -> {
+                        yaz(new JSONObject(Map.of("tur", "sonuc", "no", no, "ok", ok, "neden", c.getLastError(), "giden", sy.giden)));
                         return Unit.INSTANCE;
                     });
                 }
                 case "onay" -> c.ack(k.getString("msgId"), k.getBoolean("ok"));
                 case "cevrimici" -> yaz(new JSONObject(Map.of("tur", "cevrimici", "no", no, "var", Boolean.TRUE.equals(c.getOnline().get(k.getString("kime"))))));
+                case "dur" -> c.stop(GIDEN.get(k.get("hangi")), () -> { yaz(new JSONObject(Map.of("tur", "gec", "hangi", k.opt("hangi")))); return Unit.INSTANCE; });
                 case "ag" -> c.networkChanged(true);
                 default -> yaz(new JSONObject(Map.of("tur", "hata", "no", no)));
             }

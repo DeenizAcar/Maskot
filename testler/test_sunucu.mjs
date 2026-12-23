@@ -718,6 +718,57 @@ test("SU-42 ortak depo sayacı: ağ başına ve toplam sınır, onayda ve silini
   esit(Object.keys(await bakQ()), [String(h - 1), String(h)], "eski saat atıldı");
 }, { depo: true, tek: true });
 
+test("SU-48 vazgeçme: yüklenirken, beklerken ve indirilirken dosyalar siliniyor", async (sv) => {
+  const [a, b] = await cift(sv), iz = async () => [...Object.keys((await bak(sv, b.id)).kayit), ...Object.keys((await bak(sv, a.id)).kayit)].filter((k) => /^(c|in|out):/.test(k));
+  const r = await basla(a, b, [{ name: "x", size: 5e6 }, { name: "y", size: 5 }]);
+  await a.istek("PUT", `/send/file/${r.j.msgId}/0`, Buffer.alloc(5e6));
+  esit((await a.post("/send/cancel", { msgId: r.j.msgId })).durum, 200, "yüklenirken");
+  esit(await iz(), []);
+  esit((await a.istek("PUT", `/send/file/${r.j.msgId}/1`, Buffer.alloc(5))).durum, 404, "sonradan yükleme");
+  const id = await gonder(a, b, [Buffer.alloc(30e6)]);
+  esit((await new Istemci(sv).post("/send/cancel", { msgId: id })).durum, 404, "yabancı");
+  esit((await b.post("/send/cancel", { msgId: id })).durum, 404, "alıcı");
+  let iptal;
+  const son = await new Promise((coz) => http.get(`${sv.url}/file/${id}/0`, { headers: b.basliklar() }, (res) => {
+    let n = 0, ilk = true;
+    res.on("data", (d) => { n += d.length; if (ilk) { ilk = false; res.pause(); iptal = a.post("/send/cancel", { msgId: id }); iptal.then(() => res.resume()); } });
+    const bitti = async (x) => coz([(await iptal).durum, x]);
+    res.on("end", () => bitti(n)); res.on("error", () => bitti("koptu"));
+  }));
+  esit(son, [200, "koptu"], "indirilirken");
+  esit((await b.istek("GET", `/file/${id}/0`)).durum, 404);
+  esit((await b.post("/ack", { msgId: id, ok: false })).durum, 200, "eski istemcinin olumsuz onayı");
+  await uyu(100); esit([await iz(), a.say("sent")], [[], 0]);
+  esit((await a.post("/send/cancel", { msgId: id })).durum, 404, "ikinci kez");
+}, { depo: true });
+test("SU-48 vazgeçme: ulaşmış maskot geri alınamaz", async (sv) => {
+  const [a, b] = await cift(sv);
+  const id = await gonder(a, b), id2 = await gonder(a, b, [Buffer.from("abc"), Buffer.alloc(0)]);
+  esit((await a.post("/send/cancel", { msgId: id })).durum, 409, "dosyasız");
+  await b.istek("GET", `/file/${id2}/0`); await b.istek("GET", `/file/${id2}/1`);
+  esit((await a.post("/send/cancel", { msgId: id2 })).durum, 409, "hepsi indi");
+  await b.post("/ack", { msgId: id2, ok: true });
+  esit((await a.post("/send/cancel", { msgId: id2 })).j, { error: "zaten ulaşmış", ok: true }, "onaylanmış");
+  // onay ile vazgeçme aynı anda: ikisinden yalnızca biri olur
+  for (let i = 0; i < 10; i++) {
+    const m = await gonder(a, b, [Buffer.from("abc")]);
+    const [v] = await Promise.all([a.post("/send/cancel", { msgId: m }), b.istek("GET", `/file/${m}/0`).then((g) => b.post("/ack", { msgId: m, ok: g.durum === 200 }))]);
+    await uyu(30);
+    esit(a.say("sent", (e) => e.msgId === m && e.ok), v.durum === 200 ? 0 : 1, `${i}. tur, vazgeçme ${v.durum}`);
+  }
+}, { depo: true });
+test("SU-48 ilerleme: gönderen kaçının indiğini görüyor", async (sv) => {
+  const [a, b] = await cift(sv), t = setInterval(() => { try { b.ws.ping(); } catch { /* bitti */ } }, 400);
+  setTimeout(() => clearInterval(t), 20000).unref();
+  const id = await gonder(a, b, [Buffer.alloc(10e6), Buffer.alloc(20e6)]);
+  await b.istek("GET", `/file/${id}/0`); await b.istek("GET", `/file/${id}/1`); await uyu(100);
+  const p = a.olaylar.filter((e) => e.type === "progress" && e.msgId === id);
+  dogru(p.length >= 5 && p.length <= 10 && p.every((e, i) => e.total === 30e6 && e.done < 30e6 && (!i || e.done > p[i - 1].done)), JSON.stringify(p));
+  const id2 = await gonder(a, b, [Buffer.alloc(3e6)]);
+  await b.istek("GET", `/file/${id2}/0`); await uyu(100);
+  esit(a.say("progress", (e) => e.msgId === id2), 0, "küçük dosyada gerek yok");
+}, { kisa: true });
+
 // ------------------------------------------------------------------ çalıştır
 const t0 = performance.now();
 let gecti = 0, kaldi = 0, atlandi = 0;
@@ -740,7 +791,7 @@ try {
     ana = { url: u.origin };
   } else {
     [ana, kisa] = await Promise.all([baslat(KAPI, {}),
-      baslat(KAPI + 2, { MSG_TTL: 3000, RESEND_TTL: 1000, CODE_TTL: 1000, PING_DEAD: 1500, PHONE_DEAD: 60000 })]);
+      baslat(KAPI + 2, { MSG_TTL: 3000, RESEND_TTL: 1000, CODE_TTL: 1000, PING_DEAD: 1500, PHONE_DEAD: 60000, PROGRESS_GAP: 0 })]);
     console.log(`Kaynak: ${KAYNAK}  (sunucular ${((performance.now() - t0) / 1000).toFixed(1)} sn'de açıldı)\n`);
   }
   const olur = testler.filter((t) => {

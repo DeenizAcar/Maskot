@@ -129,8 +129,18 @@ class MainActivity : Activity(), AppState.CloudListener {
         val i = intent ?: return
         val exit = i.getBooleanExtra("ask_exit", false)
         val update = i.getBooleanExtra("check_update", false)
-        i.removeExtra("ask_exit"); i.removeExtra("check_update")
-        if (exit) exitFlow() else if (update) checkUpdate(manual = true)
+        val stop = i.getBooleanExtra("ask_stop", false)
+        i.removeExtra("ask_exit"); i.removeExtra("check_update"); i.removeExtra("ask_stop")
+        if (exit) exitFlow() else if (stop) askStop() else if (update) checkUpdate(manual = true)
+    }
+
+    /** Süren gönderimden vazgeçme onayı. */
+    private fun askStop() {
+        val p = service()?.sending ?: run { Toast.makeText(this, "Süren gönderim yok", Toast.LENGTH_SHORT).show(); return }
+        AlertDialog.Builder(this).setTitle("Göndermeyi durdur")
+            .setMessage("${p.who} kişisine giden ${p.what} gönderilmesin mi?\nMaskotun dosyalarla geri gelir.")
+            .setPositiveButton("Göndermeyi durdur") { _, _ -> service()?.stopSending(p) }
+            .setNegativeButton("Devam et", null).show()
     }
 
     override fun onDestroy() {

@@ -494,7 +494,9 @@ def left_behind():
     return found
 
 
-PROGRESS = {}              # süren gönderimler: token → [giden bayt, toplam, başlangıç, kime]
+PROGRESS = {}              # süren gönderimler: token → [giden bayt, toplam, başlangıç, kime, karşının indirdiği]
+STOPPED = set()            # kullanıcının vazgeçtiği gönderimler (token)
+STOP_WHY = "vazgeçtin"
 
 
 class CountingFile:
@@ -509,6 +511,8 @@ class CountingFile:
 
 
 def add_progress(token, n):
+    if token in STOPPED:
+        raise OSError(STOP_WHY)              # yüklemeyi yarıda keser
     p = PROGRESS.get(token)
     if p:
         p[0] += n
@@ -1531,7 +1535,8 @@ class Network:
     def send_mascot(self, addr, msg, paths, token):
         def run():
             ok = self.send_direct(addr, msg, paths, token=token)
-            self.inbox.put({"type": "_sent", "token": token, "ok": ok, "why": None if ok else unreadable(paths)})
+            why = None if ok else STOP_WHY if token in STOPPED else unreadable(paths)
+            self.inbox.put({"type": "_sent", "token": token, "ok": ok, "why": why})
         threading.Thread(target=run, daemon=True).start()
 
     def _ping_loop(self):
@@ -1603,7 +1608,7 @@ class Cloud:
         self.connected = False
         self.online = {}              # arkadaş kimliği → çevrimiçi mi
         self.lan = {}                 # aynı ağdaysak arkadaşın yerel adresi → (ip, port)
-        self.waiting = {}             # msgId → token: karşı taraf teslim alınca "_sent" olur
+        self.waiting = {}             # msgId → [token, en geç ne zaman, toplam bayt]: karşı taraf teslim alınca "_sent" olur
         self.taken = {}               # gelen maskotlar: msgId → sonuç (None: iniyor)
         self.owed = {}                # sunucuya ulaştırılamayan onaylar: bağlanınca yeniden yollanır
         self.lock = threading.Lock()
@@ -1679,12 +1684,12 @@ class Cloud:
                             raise OSError("ağ değişti")      # yeni adresimizle yeniden bağlan
                         ws.send("ping")
                         last_ping = now
+                        self._settle()
                     if now - last_rx > 75:
                         raise OSError("sunucu yanıt vermiyor")
                     try:
                         text = ws.recv()
                     except websocket.WebSocketTimeoutException:
-                        self._settle()
                         continue
                     last_rx = time.time()
                     if text and text != "pong":
@@ -1730,10 +1735,13 @@ class Cloud:
                 self.lan[fid] = None
             self.inbox.put({"type": "_cloud", "ev": ev})
         elif t == "sent":
-            with self.lock:
-                token = self.waiting.pop(ev.get("msgId"), None)
-            if token:
-                self.inbox.put({"type": "_sent", "token": token, "ok": bool(ev.get("ok"))})
+            self._finish(ev.get("msgId"), bool(ev.get("ok")))
+        elif t == "progress":                    # karşı taraf indiriyor: yüzdesi görünsün, bekleme süresi uzasın
+            w, done, total = self.waiting.get(ev.get("msgId")), int(ev["done"]), int(ev["total"])
+            if w:
+                w[1] = max(w[1], time.time() + CLOUD_SEND_TIMEOUT + max(0, total - done) / SLOW_NET)
+                if w[0] in PROGRESS and total > 0:
+                    PROGRESS[w[0]][4] = done / total
         elif t == "mascot":
             mid = ev.get("msgId")
             if mid in self.taken:                    # onayımız kaybolmuş, sunucu yeniden yolladı: ikizi olmasın
@@ -1751,7 +1759,7 @@ class Cloud:
 
     # --- alma
     def _download(self, ev):
-        tmp, paths, folders, started = None, [], [], time.time()
+        tmp, paths, folders = None, [], []
         try:
             ev["msg"] = without_private(ev["msg"])
             files = ev["msg"].get("files") or []
@@ -1759,6 +1767,7 @@ class Cloud:
                 tmp = tempfile.mkdtemp(prefix="maskot_")
             if files and sum(int(i.get("size") or 0) for i in files) > shutil.disk_usage(tmp).free:
                 raise OSError("diskte yer yok")
+            pace = Pace(ev["msg"], sum(int(i.get("size") or 0) for i in files))
             for i, info in enumerate(files):
                 path = unique_path(tmp, safe_name(info.get("name", "")))
                 self._fetch(f"/file/{ev['msgId']}/{i}", path, info.get("size"), pace)
@@ -1767,7 +1776,6 @@ class Cloud:
                     folders.append(path)
         except Exception as e:
             print("dosya indirilemedi:", repr(e), file=sys.stderr)
-            pace = Pace(ev["msg"], sum(int(i.get("size") or 0) for i in files))
             if tmp:
                 shutil.rmtree(tmp, ignore_errors=True)
             self.ack(ev.get("msgId"), False)
@@ -1789,6 +1797,7 @@ class Cloud:
                         pace.got += len(data)
                 if size is not None and os.path.getsize(dest) != size:
                     raise OSError("dosya eksik indi")
+                pace.done += int(size or 0)
                 return
             except (OSError, http.client.HTTPException) as e:
                 if wait is None or getattr(e, "code", 500) < 500 or not pace.can_retry(wait):      # 404: sunucuda artık yok
@@ -1796,7 +1805,6 @@ class Cloud:
                 time.sleep(wait)
 
     def ack(self, msg_id, ok):
-                pace.done += int(size or 0)
         """Teslim aldığımızı bildirir; ulaşmazsa gönderenin maskotu boşuna geri döner, o yüzden yeniden dener."""
         self.taken[msg_id] = ok
         def run():
@@ -1808,19 +1816,54 @@ class Cloud:
             self.owed[msg_id] = ok
         threading.Thread(target=run, daemon=True).start()
 
+    def _settle(self):
+        """Ulaştırılamamış onayları yeniden yolla (bağlanınca ve her pingde)."""
+        for mid in list(self.owed):
+            self.ack(mid, self.owed.pop(mid))
+
     # --- gönderme
+    def _finish(self, mid, ok, why=None):
+        with self.lock:
+            w = self.waiting.pop(mid, None)
+        if w:
+            self.inbox.put({"type": "_sent", "token": w[0], "ok": ok, "why": why})
+
+    def _withdraw(self, mid, why):
+        """Gönderimi sunucudan geri çeker ve sonucunu bildirir. Olmadıysa (karşı taraf almış, eski sunucu) False."""
+        status, r = self.request("POST", "/send/cancel", {"msgId": mid})
+        if status == 409 and "ok" in r:          # sonucu belliymiş, "sent" olayı bize ulaşmamış
+            self._finish(mid, bool(r["ok"]))
+        elif status == 200:
+            self._finish(mid, False, why)
+        return status == 200 or "ok" in r
+
+    def stop(self, token):
+        """Kullanıcı vazgeçti: yükleniyorsa yarıda kesilir, yüklendiyse sunucudan silinir."""
+        STOPPED.add(token)
+
+        def run():
+            mid = next((k for k, w in list(self.waiting.items()) if w[0] == token), None)
+            if mid and not self._withdraw(mid, STOP_WHY):
+                self.inbox.put({"type": "_cloud", "ev": {"type": "too_late", "token": token}})
+        threading.Thread(target=run, daemon=True).start()
+
+    def _watch(self, mid):
+        """Karşı taraf hiç teslim almadıysa maskot geri gelsin (indirdikçe süre uzar)."""
+        while (w := self.waiting.get(mid)) and (left := w[1] - time.time()) > 0:
+            time.sleep(min(left, 30))
+        if w and not self._withdraw(mid, "teslim alınmadı"):
+            self._finish(mid, False, "teslim alınmadı")
+
     def send(self, to, msg, paths, token):
         def run():
             lan = self.lan.get(to)       # aynı ağdaysak önce doğrudan dene (hızlı, sunucusuz)
             if lan and Network.send_direct(lan, msg, paths, connect_timeout=1.5, token=token):
                 self.inbox.put({"type": "_sent", "token": token, "ok": True})
                 return
+            if token in STOPPED:
+                self.inbox.put({"type": "_sent", "token": token, "ok": False, "why": STOP_WHY})
+                return
             if token in PROGRESS:            # doğrudan yol yarıda kaldıysa yüzde baştan saysın
-    def _settle(self):
-        """Ulaştırılamamış onayları yeniden yolla (bağlanınca ve her pingde)."""
-        for mid in list(self.owed):
-            self.ack(mid, self.owed.pop(mid))
-
                 PROGRESS[token][0] = 0
             try:
                 why = self._send_cloud(to, msg, paths, token)
@@ -1849,10 +1892,12 @@ class Cloud:
                                              length=files[i]["size"], timeout=300)
             except OSError:
                 status, r = 0, {"error": "dosya okunamadı"}
-            if status != 200:
-                return r.get("error") or "dosya gönderilemedi"
+            if status != 200 or token in STOPPED:
+                self.post_async("/send/cancel", {"msgId": mid})       # yüklenenler sunucuda beklemesin
+                return STOP_WHY if token in STOPPED else r.get("error") or "dosya gönderilemedi"
+        total = sum(f["size"] for f in files)
         with self.lock:
-            self.waiting[mid] = token
+            self.waiting[mid] = [token, time.time() + CLOUD_SEND_TIMEOUT + total / SLOW_NET, total]
         for wait in (*RETRY_WAITS, None):     # yanıt yolda kaybolduysa maskot gitmiştir: yeniden sor (iki kez commit zararsız)
             status, r = self.request("POST", "/send/commit", {"msgId": mid})
             if 0 < status < 500 or wait is None:
@@ -1863,14 +1908,9 @@ class Cloud:
                 if self.waiting.pop(mid, None) is None:
                     return None               # sonucu "sent" olayıyla zaten geldi
             return r.get("error") or "ulaşılamadı"
-
-        def give_up():                    # karşı taraf hiç teslim almadıysa maskot geri gelsin
-            with self.lock:
-                if self.waiting.pop(mid, None):
-                    self.inbox.put({"type": "_sent", "token": token, "ok": False, "why": "teslim alınmadı"})
-        timer = threading.Timer(CLOUD_SEND_TIMEOUT + sum(f["size"] for f in files) / SLOW_NET, give_up)
-        timer.daemon = True               # program kapanırken bu sayaç beklenmesin
-        timer.start()
+        threading.Thread(target=self._watch, args=(mid,), daemon=True).start()
+        if token in STOPPED:              # tam gönderilirken vazgeçti
+            self.stop(token)
         return None
 
 
@@ -3804,6 +3844,9 @@ class App:
             name = self.remove_cloud_contact(ev["id"])
             if name:
                 self.toast(self.own, f"{name} eşleşmeyi kaldırdı", 4000)
+        elif t == "too_late":                    # vazgeçti ama karşı taraf çoktan almış
+            STOPPED.discard(ev["token"])
+            self.toast(self.own, "Geç kaldın, dosya karşıya ulaştı", 4000)
         elif t == "denied":                      # kimliğimi sunucuda başkası almış: hiç eşleşmem yoksa yenisiyle bağlan
             if self.cloud.id == self.cfg["id"] and not any(c.get("cloud") for c in self.cfg["contacts"]):
                 self.cfg["cloud_id"] = self.cloud.id = uuid.uuid4().hex
@@ -3967,24 +4010,40 @@ class App:
                 self.progress_win[0].destroy()
                 self.progress_win = None
             return
-        token, (sent, total, _, who) = found
+        token, (sent, total, _, who, got) = found
         side = self.pending[token][1]
         pct = min(100, int(sent * 100 / total))
-        text = f"{who}: gönderiliyor %{pct}  ({human_size(total)})" if pct < 100 else f"{who}: teslim alınıyor…"
+        text = f"{who}: gönderiliyor %{pct}  ({human_size(total)})" if pct < 100 else \
+            f"{who}: indiriyor %{int(got * 100)}  ({human_size(total)})" if got else f"{who}: teslim alınıyor…"
+        if token in STOPPED:
+            text = f"{who}: gönderim durduruluyor…"
         if not self.progress_win:
             w = tk.Toplevel(self.root)
             w.overrideredirect(True)
             w.attributes("-topmost", True)
             lbl = tk.Label(w, bg="#2b2b2b", fg="#f0f0f0", padx=8, pady=4, font=UI_SMALL)
-            lbl.pack()
-            self.progress_win = (w, lbl)
-        w, lbl = self.progress_win
+            lbl.pack(side="left")
+            stop = tk.Label(w, text="✕ Vazgeç", bg="#2b2b2b", fg="#ffb4a0", padx=8, pady=4, font=UI_SMALL, cursor="hand2")
+            stop.pack(side="left")
+            self.progress_win = (w, lbl, stop)
+        w, lbl, stop = self.progress_win
+        stop.bind("<Button-1>", lambda e: self.stop_send(token))
         if lbl.cget("text") != text:
             lbl.config(text=text)
             w.update_idletasks()
             l, _, r, b = self.edge_area(side)
             x = r - w.winfo_reqwidth() - 12 if side == "right" else l + 12
             w.geometry(f"+{x}+{b - w.winfo_reqheight() - 12}")
+
+    def stop_send(self, token):
+        """Süren gönderimden vazgeç (onayla). Dosyalar maskotla geri gelir."""
+        if token in STOPPED or token not in self.pending:
+            return
+        files, who = self.pending[token][0].files, PROGRESS[token][3] if token in PROGRESS else "Arkadaşın"
+        what = os.path.basename(files[0]) if len(files) == 1 else f"{len(files)} dosya"
+        if ask(self.root, "Göndermeyi durdur", f"{who} kişisine giden {what} gönderilmesin mi?\nMaskotun dosyalarla geri gelir.",
+               "Göndermeyi durdur", "Devam et") and token in self.pending:
+            self.cloud.stop(token)
 
     # ---------------------------------------------------- yeni proje: baloncuk ve sahne
     # ---------------------------------------------------- "Claude" yazısına zıplama
@@ -4212,7 +4271,7 @@ class App:
         m.trip = m.say_to["name"] if m.say_to else c["name"] if c else self.cfg.get(side)
         total = sum(os.path.getsize(p) for p in m.files if os.path.exists(p))
         if total:                                # tick, uzun sürerse yüzdesini gösterir
-            PROGRESS[token] = [0, total, time.time(), m.trip or "Arkadaşın"]
+            PROGRESS[token] = [0, total, time.time(), m.trip or "Arkadaşın", 0]
         if isinstance(addr, str):                # internetten eşleşmiş kişi (kimliği)
             self.cloud.send(addr, msg, list(m.files), token)
         else:
@@ -4237,6 +4296,10 @@ class App:
 
     def on_sent(self, token, ok, why=None):
         PROGRESS.pop(token, None)
+        if token in STOPPED:
+            STOPPED.discard(token)
+            if ok:
+                self.toast(self.own, "Geç kaldın, dosya karşıya ulaştı", 4000)
         if token not in self.pending:
             return
         m, side, y, vx, vy, returning = self.pending.pop(token)
@@ -4259,6 +4322,7 @@ class App:
         if returning:                        # bir sonraki deneme için biraz daha bekle
             m.last_touch = time.time() + RETRY_HOME_AFTER
         self.toast(m, "Evime dönemedim, burada bekliyorum" if returning
+                   else "Göndermekten vazgeçtin, dosyalar bende" if why == STOP_WHY
                    else f"Gidemedim: {why}" if why
                    else "Karşı taraf beni almadı (kişilerinde ekli mi?)", 4000)
 

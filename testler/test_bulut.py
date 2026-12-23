@@ -89,7 +89,7 @@ class Kesici:
         self.kes, self.gecen, self.kesilen = kes, [], []
         self.s = socket.create_server(("127.0.0.1", 0))
         self.url = f"http://127.0.0.1:{self.s.getsockname()[1]}"
-        self.acik = []
+        self.acik, self.bekle = [], lambda y, p: 0
         threading.Thread(target=self._dinle, daemon=True).start()
 
     def hepsini_kopar(self):
@@ -135,6 +135,7 @@ class Kesici:
             try:
                 while True:
                     if p:
+                        time.sleep(self.bekle(yontem, yol))
                         n += len(p)
                         if sinir is not None and n > sinir:
                             self.kesilen.append(istek)
@@ -210,6 +211,8 @@ class PC:
 
     def gonder(self, kime, msg, dosyalar=()):
         t = uuid.uuid4().hex
+        if hasattr(self.mk, "PROGRESS"):         # uygulamada _launch yapar
+            self.mk.PROGRESS[t] = [0, sum(map(os.path.getsize, dosyalar)), time.time(), "", 0]
         self.c.send(kime, msg, list(dosyalar), t)
         return t
 
@@ -222,8 +225,14 @@ class PC:
     def onay(self, mid, ok=True):
         self.c.ack(mid, ok)
 
-    def dosya_klasoru(self):
-        return ANA
+    def dur(self, t):
+        self.c.stop(t)
+
+    def gec(self, t):
+        return any(e.get("type") == "_cloud" and e["ev"] == {"type": "too_late", "token": t} for e in list(self.gelen))
+
+    def ilerleme(self, t):
+        return self.mk.PROGRESS.get(t, [0] * 5)[4]
 
 
 class Android:
@@ -314,6 +323,15 @@ class Android:
 
     def maskotlar(self):
         return [(e["ev"]["msgId"], e["ev"]["msg"], e["yollar"]) for e in list(self.gelen) if e["tur"] == "maskot"]
+
+    def dur(self, t):
+        self.komut(**{"is": "dur", "hangi": t})
+
+    def gec(self, t):
+        return self._bul("gec", hangi=t) is not None
+
+    def ilerleme(self, t):
+        return max([e["inen"] / e["toplam"] for e in list(self.gelen) if e["tur"] == "ilerleme"], default=0)
 
     def onay(self, mid, ok=True):
         self.komut(**{"is": "onay", "msgId": mid, "ok": ok})
@@ -464,6 +482,49 @@ class Ortak:
         self.assertTrue(bekle(lambda: len(listeler()) > 1, 20))
         self.assertEqual(listeler()[-1], {b.id: "Ayşe"})
         self.assertEqual(any(y == "/friends" for _, y, _ in k.gecen), self.KAYNAK != "yeni")
+
+    def test_vazgecme(self):
+        """SU-48: yüklenirken vazgeçince maskot hemen döner; indirilirken yalnızca yeni sunucuda; ulaştıysa "geç kaldın"."""
+        self.sirayla(self.vazgec, ("yeni", "Android"))
+
+    def vazgec(self, surum):
+        yeni, yavas = self.KAYNAK == "yeni", []
+        k = Kesici(self.url)
+        k.bekle = lambda y, p: 0.1 if yavas and p.startswith(yavas[0]) else 0       # 64 KB'ta bir beklet
+        a, b = istemci(k.url, surum, "Ali"), PC(k.url, "yeni", "Ayşe")
+        esles(a, b)
+        # 1. yüklenirken
+        yavas[:] = ["/send/file/"]
+        t = a.gonder(b.id, maskot(a), [dosya(8 * 1048576)])
+        self.assertTrue(bekle(lambda: any(p.startswith("/send/file/") for _, p, _ in k.gecen)))
+        time.sleep(0.5)
+        a.dur(t)
+        self.assertTrue(bekle(lambda: a.sonuc(t), 5), "vazgeçince hemen bitmedi")
+        self.assertEqual(a.sonuc(t), (False, "vazgeçtin"))
+        # 2. karşı taraf indirirken
+        yavas[:] = ["/file/"]
+        t = a.gonder(b.id, maskot(a), [dosya(40 * 1048576)])
+        self.assertTrue(bekle(lambda: any(p.startswith("/file/") for _, p, _ in k.gecen), 20))
+        if yeni:
+            self.assertTrue(bekle(lambda: a.ilerleme(t) > 0.05, 15), "indirme yüzdesi gelmedi")
+        a.dur(t)
+        self.assertTrue(bekle(lambda: a.sonuc(t) or a.gec(t), 5))
+        yavas.clear()
+        self.assertEqual((a.sonuc(t), a.gec(t)), ((False, "vazgeçtin"), False) if yeni else (None, True))
+        if yeni:
+            time.sleep(4)                            # alıcı bir kez daha dener, 404 görür
+            self.assertEqual(b.maskotlar(), [])
+        else:
+            self.assertTrue(bekle(b.maskotlar, 30))  # eski sunucu geri alamaz: maskot ulaşır
+        # 3. ulaştıktan sonra
+        once = len(b.maskotlar())
+        t = a.gonder(b.id, maskot(a), [dosya(1000)])
+        self.assertTrue(bekle(lambda: len(b.maskotlar()) > once))
+        a.dur(t)
+        self.assertTrue(bekle(lambda: a.gec(t), 5))
+        b.onay(b.maskotlar()[-1][0])
+        self.assertTrue(bekle(lambda: a.sonuc(t)))
+        self.assertTrue(a.sonuc(t)[0])
 
     def test_kimligi_baskasi_almis(self):
         """SU-43: kimliğimi sunucuda başkası sahiplenmişse (403) istemci bunu öğrenir."""

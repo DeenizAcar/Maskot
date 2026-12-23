@@ -14,6 +14,8 @@
  *   POST /send/commit {msgId}         Ayşe'ye "mascot" olayı gider
  *   (Ayşe) GET /file/<msgId>/<i>      dosyaları indirir
  *   (Ayşe) POST /ack {msgId, ok}      parçalar silinir, Ali'ye "sent" olayı gider
+ *   POST /send/cancel {msgId}         Ali vazgeçti: dosyalar silinir. Ayşe hepsini aldıysa olmaz (409)
+ * Ayşe büyük dosyayı indirirken Ali'ye "progress" {msgId, done, total} olayı gider.
  *
  * İstemci /ws'e "X-Proto: 2" ile bağlanırsa arkadaş listesi ilk olay ("friends") olarak gelir, GET /friends gerekmez.
  *
@@ -27,6 +29,8 @@ import { DurableObject } from "cloudflare:workers";
 const CHUNK = 1920 * 1024;                 // DO deposunda tek değer: belgelerin bir sayfası 8, biri 2 MB diyor; ikisinin de altında
 const OLD_CHUNK = 1024 * 1024;             // parça boyu ("cs") yazılmamış eski kayıtlar
 const SERVER = 2;                          // istemciye X-Server ile söylenir; 2: arkadaş listesi bağlantıdan gelir
+const PROGRESS_MIN = 4 * 1024 * 1024;      // bundan küçük gönderimde "progress" yollanmaz
+const PROGRESS_GAP = 2000;                 // ... ve en sık bu aralıkla, her %10'da bir (olay başına bir nesne isteği)
 const MAX_FILE = 95 * 1024 * 1024;         // Worker istek gövdesi sınırı 100 MB
 const MAX_FILES = 50;
 const MAX_MSG = 64 * 1024;                 // maskot bilgisi (mesaj, dosya adları...) en çok bu kadar harf
@@ -103,7 +107,7 @@ function normalCode(s) {
   return (s.match(/[a-z]+|\d+/g) || []).join("-");
 }
 
-/** Hatayı günlüğe yaz. Günlükte kişisel veri kalmaz: yoldaki kimlikler ve hata metnindeki alıntılar silinir. */
+/** Hatayı günlüğe yaz. Hata metni kullanıcının verisini alıntılayabilir: yalnızca türü, SQLite kodu ve koddaki yeri yazılır. */
 function logError(path, e) {
   const o = Object(e), code = String(o.message).match(/SQLITE_[A-Z]+/);
   const at = String(o.stack).replace(String(o.message), "").split("\n").filter((l) => /^ +at [^"'`]*:\d+:\d+\)?$/.test(l)).slice(0, 8);
@@ -161,6 +165,8 @@ export class User extends DurableObject {
     this.joining = 0;                      // sonucu beklenen kod denemeleri
     this.uploading = new Set();            // şu an yüklenen dosyalar (msgId:sıra)
     this.fetching = new Set();             // indirilmeye başlanan gelen maskotlar
+    this.acking = new Set();               // onayı işlenen gelen maskotlar
+    this.told = new Map();                 // msgId → son "progress": {at, done}
   }
 
   async fetch(req) {
@@ -265,6 +271,7 @@ export class User extends DurableObject {
     for (const [i, f] of rec.msg.files.entries()) await this.dropChunks(msgId, i, rec.chunks[i] ?? Math.ceil(f.size / (rec.cs || OLD_CHUNK)));
     await this.ctx.storage.delete(`in:${msgId}`);
     this.fetching.delete(msgId);
+    this.told.delete(msgId);
     if (rec.quota) this.ctx.waitUntil(call(quotaStub(this.env), "/_/release", rec.quota).catch(() => {}));   // olmazsa saati gelince boşalır
   }
 
@@ -284,6 +291,10 @@ export class User extends DurableObject {
 
   /** Süresi geçmiş (teslim edilmemiş) gelen ve giden kayıtları temizle; sıradaki süre dolunca yine uyan. */
   async alarm() {
+    try { await this.cleanup(); } catch (e) { logError("alarm", e); throw new Error("alarm"); }     // Cloudflare yeniden dener
+  }
+
+  async cleanup() {
     const old = Date.now() - MSG_TTL;
     let next = Infinity;
     for await (const [k, v] of this.records("in:")) {
@@ -291,10 +302,6 @@ export class User extends DurableObject {
     }
     for await (const [k, v] of this.records("out:")) {
       if (v.at <= old) await this.ctx.storage.delete(k); else next = Math.min(next, v.at);
-    try { await this.cleanup(); } catch (e) { logError("alarm", e); throw new Error("alarm"); }     // Cloudflare yeniden dener
-  }
-
-  async cleanup() {
     }
     if (next < Infinity) await this.ctx.storage.setAlarm(next + MSG_TTL);
   }
@@ -304,7 +311,7 @@ export class User extends DurableObject {
   }
 
   /** Yeni bağlanana, bağlantısı yokken (ya da ölüyken) kaçan olayları yolla. İstemciler tanımadığı "sent"i yok sayar. */
-  async resend(ws) {
+  async resend(ws, proto) {
     const done = [];
     for await (const [k, v] of this.records("out:")) {
       if (v.ok === undefined) continue;
@@ -462,11 +469,18 @@ export class User extends DurableObject {
       if (!rec || !rec.ready || i >= rec.chunks.length) return err("dosya yok", 404);
       this.fetching.add(m[1]);
       const n = rec.chunks[i] || 0;
-      const st = this.ctx.storage;
+      const st = this.ctx.storage, sizes = rec.msg.files.map((f) => f.size), sum = (a) => a.reduce((x, y) => x + y, 0);
+      const total = sum(sizes), before = sum(sizes.slice(0, i)), last = i === sizes.length - 1;
+      const progress = (k) => this.progress(m[1], rec.from, before + Math.min(sizes[i], k * (rec.cs || OLD_CHUNK)), total);
       let k = 0;
       const stream = new ReadableStream({
         async pull(c) {
+          if (last && k === Math.max(0, n - 1)) {        // istemciler sırayla indirir: son parçayı da veriyorsak artık geri alınamaz
+            const now = await st.get(`in:${m[1]}`);
+            if (now && !now.got) await st.put(`in:${m[1]}`, { ...now, got: true });
+          }
           if (k >= n) { c.close(); return; }
+          progress(k);
           const v = await st.get(`c:${m[1]}:${i}:${k++}`);
           // indirirken silindiyse bağlantıyı kopar: istemci eksik dosyayı tam sanmasın
           if (v) c.enqueue(v); else c.error(new Error("dosya silindi"));
@@ -479,10 +493,13 @@ export class User extends DurableObject {
     if (post && p === "/ack") {
       const rec = await this.ctx.storage.get(`in:${msgId}`);
       if (!rec) return json({ ok: true });
-      // önce haber: gönderene ulaşılamadıysa kayıt dursun, istemci onayı yineler
-      const r = await call(userStub(this.env, rec.from), "/_/sent", { msgId, ok: !!body.ok });
-      if (r.status !== 200) return err("gönderene ulaşılamadı", 503);
-      await this.deleteMsg(msgId, rec);
+      this.acking.add(msgId);
+      try {
+        // önce haber: gönderene ulaşılamadıysa kayıt dursun, istemci onayı yineler
+        const r = await call(userStub(this.env, rec.from), "/_/sent", { msgId, ok: !!body.ok });
+        if (r.status !== 200) return err("gönderene ulaşılamadı", 503);
+        await this.deleteMsg(msgId, rec);
+      } finally { this.acking.delete(msgId); }
       return json({ ok: true });
     }
 
@@ -548,6 +565,19 @@ export class User extends DurableObject {
       try { this.sockets()[0].send(this.mascotEvent(b.msgId, rec, fr[b.from])); } catch { /* koptu: bağlanınca yeniden gider */ }
       return json({ ok: true });
     }
+    if (p === "/_/cancel") {
+      const rec = await this.ctx.storage.get(`in:${b.msgId}`);
+      if (rec && rec.from !== b.from) return err("gönderim yok", 404);
+      // dosyasız maskot ulaştığı an görünür; dosyalı olan, son parçası da indiyse
+      if (rec && rec.ready && (rec.got || !rec.msg.files.length || this.acking.has(b.msgId))) return err("çoktan ulaştı", 409);
+      if (rec) await this.deleteMsg(b.msgId, rec);           // indiriyorsa bağlantısı kopar, yeniden deneyince 404 görür
+      return json({ ok: true });
+    }
+    if (p === "/_/progress") {
+      const out = await this.ctx.storage.get(`out:${b.msgId}`);
+      if (out && out.to === b.from) this.push({ type: "progress", msgId: b.msgId, done: b.done, total: b.total });
+      return json({ ok: true });
+    }
     if (p === "/_/sent") {
       // silinmez, işaretlenir: gönderenin bağlantısı o an kopuksa olay bağlanınca yeniden gider
       const out = await this.ctx.storage.get(`out:${b.msgId}`);
@@ -557,6 +587,15 @@ export class User extends DurableObject {
       return json({ ok: true });
     }
     return err("yok", 404);
+  }
+
+  /** Büyük dosya inerken gönderene ne kadarının indiğini söyle (kaybolursa önemli değil). */
+  progress(msgId, from, done, total) {
+    if (total < PROGRESS_MIN) return;
+    const t = this.told.get(msgId) || { at: 0, done: 0 };
+    if (Date.now() - t.at < PROGRESS_GAP || done - t.done < total / 10) return;
+    this.told.set(msgId, { at: Date.now(), done });
+    this.ctx.waitUntil(this.me().then((me) => call(userStub(this.env, from), "/_/progress", { from: me, msgId, done, total })).catch(() => {}));
   }
 
   /** Gelen dosyayı parçalar hâlinde depoya yaz. Olmazsa yazdıklarını siler. */
@@ -601,6 +640,13 @@ export class User extends DurableObject {
 // ------------------------------------------------------------------ eşleşme kodları ("pairs") ve ortak depo sayacı ("quota")
 export class Pairs extends DurableObject {
   async fetch(req) {
+    try { return await this.handle(req); } catch (e) {
+      logError(new URL(req.url).pathname, e);
+      return err("sunucuda hata oldu, biraz sonra dene", 500);
+    }
+  }
+
+  async handle(req) {
     const p = new URL(req.url).pathname;
     const b = await req.json().catch(() => ({}));
     const now = Date.now(), st = this.ctx.storage;
@@ -640,13 +686,6 @@ export class Pairs extends DurableObject {
       await this.ensureAlarm();
       return json({ code, minutes: CODE_TTL / 60000 });
     }
-    try { return await this.handle(req); } catch (e) {
-      logError(new URL(req.url).pathname, e);
-      return err("sunucuda hata oldu, biraz sonra dene", 500);
-    }
-  }
-
-  async handle(req) {
     if (p === "/_/take") {
       // kurulum kimliği bedava olduğundan sınır genel IP'ye de konur
       const fk = `fail:${b.net}`, f = b.net ? await st.get(fk) : null;
@@ -674,6 +713,10 @@ export class Pairs extends DurableObject {
 
   /** Süresi geçen kodları ve sayaçları sil. */
   async alarm() {
+    try { await this.cleanup(); } catch (e) { logError("alarm", e); throw new Error("alarm"); }
+  }
+
+  async cleanup() {
     const now = Date.now();
     let left = false;
     for (const [k, v] of await this.ctx.storage.list()) {
@@ -682,7 +725,3 @@ export class Pairs extends DurableObject {
     if (left) await this.ctx.storage.setAlarm(now + CODE_TTL);
   }
 }
-    try { await this.cleanup(); } catch (e) { logError("alarm", e); throw new Error("alarm"); }
-  }
-
-  async cleanup() {
