@@ -1,6 +1,7 @@
 """Çizim, döngü, fizik, ekran okuma ve iki maskotun buluşması.   py testler/test_cekirdek.py"""
 import ctypes
 import os
+import random
 import sys
 import tempfile
 import time
@@ -9,6 +10,10 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ortak import bos_port, kur, surdur, yukle      # noqa: E402
+try:
+    from PIL import Image, ImageChops
+except ImportError:                                 # yazı tanıma testleri zaten atlanır
+    pass
 
 mk = yukle()
 root = (mk.TkinterDnD.Tk if mk.TkinterDnD else tk.Tk)()
@@ -165,24 +170,22 @@ class EkranOkuma(unittest.TestCase):
     """Gerçek ekran yerine elle doldurulan görüntülerle."""
     def okuyucu(self):
         r = mk.ScreenReader.__new__(mk.ScreenReader)
-        r.max_side, r.pages, r.masks = 10000, [], []
+        r.max_side, r.page = 10000, None
         r.reset()
-        r.first, r.screen, r.stride = False, (0, 0, 1024, 256), 2048
-        r.pages = [mk.new_bitmap(1024, 256, 16) for _ in range(2)]
+        r.screen, r.stride = (0, 0, 1024, 256), 2048
         r._open = lambda: None
         self.okunan = []
         r._read = lambda b: (self.okunan.append(b), [])[1]
+        self.bak(r)                       # ilk bakış: boş ekran
         return r
 
     def bak(self, r, *kutular):
         """Sıradaki "ekran görüntüsü": verilen dikdörtgenler beyaz."""
-        def al(masks):
-            r.pages.reverse()
-            dc = r.pages[1][0]
+        def al():
+            dc = r.page[0]
             mk.G32.PatBlt(dc, 0, 0, 1024, 256, mk.BLACKNESS)
             for x, y, w, h in kutular:
                 mk.G32.PatBlt(dc, x, y, w, h, 0x00FF0062)
-            mk.G32.GdiFlush()
         r._grab = al
         self.okunan.clear()
         return r.scan()
@@ -206,6 +209,55 @@ class EkranOkuma(unittest.TestCase):
             self.bak(r, (300, 40, 20 + i, 10))
             self.assertEqual(self.okunan, [])
         r.close()
+
+    def test_goruntu_bakistan_sonra_tutulmaz(self):
+        """İki bakış arasında tam görüntü bellekte durmaz; hata olsa da bırakılır."""
+        r = self.okuyucu()
+        self.bak(r, (300, 40, 20, 10))
+        self.assertIsNone(r.page)
+        self.assertLess(sum(len(z) for _, z in r.tiles.values()), 1024 * 256 * 2 / 20)
+        self.bak(r, (600, 40, 20, 10))
+        r._read = lambda b: 1 / 0
+        with self.assertRaises(ZeroDivisionError):
+            self.bak(r, (600, 40, 20, 10))
+        self.assertIsNone(r.page)
+        r.close()
+
+    def test_bulunan_kareler_piksel_piksel_dogru(self):
+        """Rastgele ekranlar ve gezen kendi pencerelerimiz: sonuç, ham karşılaştırmayla aynı olmalı."""
+        rnd, W, H = random.Random(5), 1000, 230                    # kareye tam bölünmeyen ekran
+        kutu = lambda: (rnd.randint(-40, W), rnd.randint(-40, H), rnd.randint(1, 300), rnd.randint(1, 90))
+        r = mk.ScreenReader.__new__(mk.ScreenReader)
+        r.reset()
+        r.screen, r.stride = (-300, 50, W, H), 2000
+        x0, y0 = r.screen[:2]
+        ham, once, onceki = bytearray(r.stride * H), None, []         # 16 bit pikseller
+        for tur in range(60):
+            for _ in range(rnd.randint(0, 3)):
+                x, y, w, h = kutu()
+                renk = rnd.randrange(0x8000).to_bytes(2, "little")
+                for s in range(max(0, y), min(H, y + h)):
+                    a, b = s * r.stride + max(0, x) * 2, s * r.stride + min(W, x + w) * 2
+                    if a < b:
+                        ham[a:b] = renk * ((b - a) // 2)
+            ekran = Image.frombytes("RGB", (W, H), bytes(ham), "raw", "BGR;15", r.stride, 1)
+            maske = [(x + x0, y + y0, x + w + x0, y + h + y0) for x, y, w, h in
+                     (kutu() for _ in range(rnd.randint(0, 3)))] if tur % 3 else onceki
+            r.page = mk.new_bitmap(W, H + 1, 16)
+            ctypes.memmove(r.page[2], bytes(ham), len(ham))
+            bulunan = r._changed(maske)
+            mk.free_bitmap(r.page)
+            beklenen = set()
+            if once:
+                a, b = once.copy(), ekran.copy()
+                for l, t, s, d in onceki + maske:
+                    for i in (a, b):
+                        i.paste((0, 0, 0), (l - x0, t - y0, s - x0, d - y0))
+                fark = ImageChops.difference(a, b)
+                beklenen = {(s, k) for s in range(8) for k in range(4)
+                            if fark.crop((k * 256, s * 32, min(W, k * 256 + 256), min(H, s * 32 + 32))).getbbox()}
+            self.assertEqual(bulunan, beklenen, f"{tur}. tur")
+            once, onceki = ekran, maske
 
     def test_uzak_degisiklikler_ayri_bolge(self):
         r = self.okuyucu()

@@ -41,6 +41,7 @@ import urllib.error
 import urllib.parse
 import uuid
 import zipfile
+import zlib
 from tkinter import messagebox, ttk
 
 
@@ -474,6 +475,8 @@ def left_behind():
     """Önceki oturumdan teslim edilmeden kalan dosyalar. Eski, boş ve bizim yaptığımız artıkları da temizler."""
     found, root, old = [], tempfile.gettempdir(), time.time() - 2 * 86400
     for name in os.listdir(root):
+        if not name.startswith("maskot_"):                           # geçici klasörde binlerce dosya olabilir
+            continue
         path = os.path.join(root, name)
         try:
             if re.fullmatch(r"maskot_[a-z0-9_]{8}\.json", name):
@@ -564,7 +567,10 @@ class ScreenReader:
 
     Yazı tanıma pahalıdır (bütün ekran ~400 ms işlemci). Bu yüzden ilk bakıştan sonra yalnızca
     değişen ve durulmuş kareler okunur: önceki görüntüyle karşılaştırılır, oynayıp duran yerler
-    (video, imleç) atlanır. Kendi iş parçacığında kullanılır."""
+    (video, imleç) atlanır. Kendi iş parçacığında kullanılır.
+
+    Ekran görüntüsü (4480x1445'te 13 MB) yalnızca bakarken durur. Önceki görüntü, karşılaştırma için
+    kare kare sıkıştırılıp saklanır (birkaç MB)."""
     TILE_W, TILE_H = 256, 32
     MARGIN_X, MARGIN_Y = 128, 24          # kelime kare sınırında bölünmesin
     NOISY = 3                             # üst üste bu kadar kez değişen kare "oynuyor" sayılır
@@ -576,17 +582,15 @@ class ScreenReader:
             raise OSError("Windows'ta yazı tanıma dili kurulu değil")
         self.max_side = OcrEngine.max_image_dimension
         self.screen = None                # (x, y, genişlik, yükseklik): sanal masaüstü
-        self.pages = []                   # iki görüntü: [(dc, bitmap, adres), ...]; sonuncusu en yeni
+        self.page = None                  # bakarken: o anki görüntü (dc, bitmap, adres)
         self.reset()
 
     def reset(self):
         self.boxes, self.streak, self.pending, self.masks, self.first = [], {}, set(), [], True
+        self.sums, self.tiles = {}, {}    # önceki görüntü: satır → özet, kare → (özet, sıkıştırılmış pikseller)
 
     def close(self):
-        for dc, bmp, _ in self.pages:
-            G32.DeleteDC(dc)
-            G32.DeleteObject(bmp)
-        self.pages, self.screen = [], None
+        self.screen = None
         self.reset()
 
     def _open(self):
@@ -596,44 +600,53 @@ class ScreenReader:
         self.close()                      # ilk kez ya da monitör düzeni değişti
         self.screen = screen
         self.stride = (screen[2] * 2 + 3) // 4 * 4
-        for _ in range(2):
-            self.pages.append(new_bitmap(screen[2], screen[3], 16))
 
-    def _grab(self, masks):
-        """Yeni görüntüyü alır. masks: kendi pencerelerimiz; onların altı değişmemiş sayılır."""
-        self.pages.reverse()
-        (old, _, _), (new, _, _) = self.pages
+    def _grab(self):
         x, y, w, h = self.screen
         sdc = U32.GetDC(None)
-        ok = G32.BitBlt(new, 0, 0, w, h, sdc, x, y, SRCCOPY)
+        ok = G32.BitBlt(self.page[0], 0, 0, w, h, sdc, x, y, SRCCOPY)
         U32.ReleaseDC(None, sdc)
         if not ok:
             raise OSError("ekran görüntüsü alınamadı")
-        for l, t, r, b in self.masks:     # az önce kendi penceremizin durduğu yer
-            G32.BitBlt(old, l - x, t - y, r - l, b - t, new, l - x, t - y, SRCCOPY)
-        for l, t, r, b in masks:
-            for dc in (old, new):
-                G32.PatBlt(dc, l - x, t - y, r - l, b - t, BLACKNESS)
-        self.masks = masks
-        G32.GdiFlush()
 
-    def _changed(self):
-        """İki görüntü arasında farklı kareler: {(satır, sütun), ...}."""
+    def _changed(self, masks):
+        """Önceki görüntüden farklı kareler: {(satır, sütun), ...}; yeni görüntüyü saklar.
+        masks: kendi pencerelerimiz; onların altı ve az önce durdukları yer değişmemiş sayılır."""
         from PIL import Image, ImageChops
-        (_, _, old), (_, _, new) = self.pages
-        out, w, h, st = set(), self.screen[2], self.screen[3], self.stride
-        for row in range((h + self.TILE_H - 1) // self.TILE_H):
-            off, lines = row * self.TILE_H * st, min(self.TILE_H, h - row * self.TILE_H)
-            n = lines * st
-            if not CRT.memcmp(old + off, new + off, n):
+        x, y, w, h = self.screen
+        st, tw, out = self.stride, self.TILE_W * 2, set()             # piksel başına 2 bayt
+        for l, t, r, b in masks:
+            G32.PatBlt(self.page[0], l - x, t - y, r - l, b - t, BLACKNESS)
+        G32.GdiFlush()
+        own = [((l - x) * 2, t - y, (r - x) * 2, b - y) for l, t, r, b in self.masks + masks]
+        for row, top in enumerate(range(0, h, self.TILE_H)):
+            lines = min(self.TILE_H, h - top)
+            strip = (ctypes.c_char * (lines * st)).from_address(self.page[2] + top * st)
+            crc = zlib.crc32(strip)
+            if self.sums.get(row) == crc:
                 continue                  # şerit baştan sona aynı
-            a, b = (Image.frombuffer("L", (st, lines), (ctypes.c_char * n).from_address(p + off), "raw", "L", 0, 1)
-                    for p in (old, new))
-            diff = ImageChops.difference(a, b)
-            tw = self.TILE_W * 2
-            for col in range((w + self.TILE_W - 1) // self.TILE_W):
-                if diff.crop((col * tw, 0, min(st, (col + 1) * tw), lines)).getbbox():
-                    out.add((row, col))
+            self.sums[row] = crc
+            strip = Image.frombuffer("L", (st, lines), strip, "raw", "L", 0, 1)
+            for col, left in enumerate(range(0, w * 2, tw)):
+                size = min(tw, st - left), lines
+                new = strip.crop((left, 0, left + size[0], lines)).tobytes()
+                crc, old = zlib.crc32(new), self.tiles.get((row, col))
+                if old and old[0] == crc:
+                    continue
+                self.tiles[row, col] = crc, zlib.compress(new, 1)
+                if not old:
+                    continue              # ilk bakış
+                over = [(l - left, t - top, r - left, b - top) for l, t, r, b in own
+                        if l < left + size[0] and r > left and t < top + lines and b > top]
+                if over:                  # kendi penceremiz buradaydı ya da burada: onun dışında fark var mı
+                    pair = [Image.frombytes("L", size, p) for p in (zlib.decompress(old[1]), new)]
+                    for box in over:
+                        for img in pair:
+                            img.paste(0, box)
+                    if not ImageChops.difference(*pair).getbbox():
+                        continue
+                out.add((row, col))
+        self.masks = masks
         return out
 
     def _regions(self, tiles):
@@ -663,10 +676,8 @@ class ScreenReader:
         from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
         from winrt.windows.storage.streams import DataWriter
         l, t, r, b = region
-        n = (b - t - 1) * self.stride + (r - l) * 2
-        mem = (ctypes.c_char * n).from_address(self.pages[1][2] + t * self.stride + l * 2)
-        img = Image.frombytes("RGB", (r - l, b - t), bytes(mem) + bytes(self.stride), "raw", "BGR;15",
-                              self.stride, 1).convert("L")
+        mem = (ctypes.c_char * ((b - t) * self.stride)).from_address(self.page[2] + t * self.stride + l * 2)
+        img = Image.frombytes("RGB", (r - l, b - t), mem, "raw", "BGR;15", self.stride, 1).convert("L")
         scale = min(1, self.max_side / max(img.size))
         if scale < 1:
             img = img.resize((int(img.width * scale), int(img.height * scale)))
@@ -686,12 +697,20 @@ class ScreenReader:
     def scan(self, masks=()):
         """Bir kez bakar. (kutular, yeni bir şey değişti mi) döner."""
         self._open()
-        self._grab(list(masks))
+        self.page = new_bitmap(self.screen[2], self.screen[3] + 1, 16)     # +1 satır: _read son satırdan taşmasın
+        try:
+            self._grab()
+            return self._look(list(masks))
+        finally:
+            free_bitmap(self.page)
+            self.page = None
+
+    def _look(self, masks):
+        changed = self._changed(masks)
         if self.first:
             self.first = False
             self.boxes = self._read((0, 0, self.screen[2], self.screen[3]))
             return self.boxes, False
-        changed = self._changed()
         ready, self.pending = self.pending - changed, changed        # durulanlar okunur
         self.streak = {t: self.streak.get(t, 0) + 1 for t in changed}
         x, y = self.screen[:2]
@@ -1005,7 +1024,7 @@ class MONITORINFO(ctypes.Structure):
 
 
 # Kendi DLL nesnelerimiz: ctypes.windll'inkiler bütün kütüphanelerle ortaktır, imza ayarları karışabilir
-U32, G32, K32, WINMM, CRT = (ctypes.WinDLL(n) for n in ("user32", "gdi32", "kernel32", "winmm", "msvcrt"))
+U32, G32, K32, WINMM = (ctypes.WinDLL(n) for n in ("user32", "gdi32", "kernel32", "winmm"))
 _P, _I, _U = ctypes.c_void_p, ctypes.c_int, ctypes.c_uint
 SRCCOPY, BLACKNESS = 0x00CC0020, 0x00000042
 
@@ -1038,8 +1057,7 @@ for _dll, _name, _res, _args in (
         (G32, "SelectObject", _P, [_P, _P]), (G32, "CreateDIBSection", _P, [_P, _P, _U, _P, _P, ctypes.c_uint32]),
         (G32, "BitBlt", _I, [_P, _I, _I, _I, _I, _P, _I, _I, ctypes.c_uint32]),
         (G32, "PatBlt", _I, [_P, _I, _I, _I, _I, ctypes.c_uint32]),
-        (K32, "GetTickCount", ctypes.c_uint32, []),
-        (CRT, "memcmp", _I, [_P, _P, ctypes.c_size_t])):
+        (K32, "GetTickCount", ctypes.c_uint32, [])):
     _fn = getattr(_dll, _name)
     _fn.restype, _fn.argtypes = _res, _args
 
@@ -1054,6 +1072,11 @@ def new_bitmap(w, h, bits):
         raise OSError("resim belleği açılamadı")
     G32.SelectObject(dc, bmp)
     return dc, bmp, addr.value
+
+
+def free_bitmap(bitmap):
+    G32.DeleteDC(bitmap[0])
+    G32.DeleteObject(bitmap[1])
 
 
 def own_window_rects(skip=()):
@@ -1139,9 +1162,8 @@ class Layer:
         self.hwnd = None
 
     def free(self):
-        for dc, bmp, _ in {self.small, self.wide} - {None}:
-            G32.DeleteDC(dc)
-            G32.DeleteObject(bmp)
+        for bitmap in {self.small, self.wide} - {None}:
+            free_bitmap(bitmap)
         self.small = self.wide = None
 
     def show(self, x, y, image=None):

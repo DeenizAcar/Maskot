@@ -4,14 +4,20 @@ Maskot performans ölçümü (önce/sonra karşılaştırması için).
     py testler/olcum.py                 # geliştirme hâli (maskot.py)
     py testler/olcum.py --exe yol.exe   # derlenmiş exe
     py testler/olcum.py --kaynak eski_maskot.py --etiket once
+    py testler/olcum.py --tur 5 --surum eski=eski_maskot.py --surum yeni=maskot.py    # .exe de olur
+
+Son biçim sürümleri dönüşümlü ölçer (her turda sıra ters döner), ortancaları ve o sıradaki makine
+yükünü yazar. Bilgisayar meşgulken tek ölçüme güvenme.
 
 Gerçek ayarlara (%APPDATA%\\AgMaskotu) ve canlı sunucuya DOKUNMAZ: geçici klasörde ayrı bir ayar
 dosyası, ayrı bir port ve kapalı bir sunucu adresi kullanır.
 """
 import argparse
+import collections
 import ctypes
 import json
 import os
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -99,6 +105,7 @@ def olc(komut, sure, isinma=8, bayrak=0):
                 "uyanma_sn": round((cs1 - cs0) / (t1 - t0)),
                 "bellek_mb": round(sum(q.memory_info().rss for q in ps) / 1e6, 1),
                 "ozel_bellek_mb": round(sum(q.memory_info().private for q in ps) / 1e6, 1),
+                "tepe_bellek_mb": round(sum(q.memory_info().peak_wset for q in ps) / 1e6, 1),
                 "is_parcacigi": sum(q.num_threads() for q in ps), "tutamac": sum(q.num_handles() for q in ps)}
     finally:
         for q in reversed(agac(p)):
@@ -108,6 +115,42 @@ def olc(komut, sure, isinma=8, bayrak=0):
                 pass
 
 
+def calistir(komut, sure, port, etiket=""):
+    """Sakin ve "Claude" taraması açık hâli aynı anda ölçer (ayrı süreçler: birbirini etkilemez)."""
+    out = []
+
+    def durum(ad, ek, port):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            r = olc(komut + ["--config", ayar(d, port, **ek)], sure)
+        out.append({"etiket": etiket, "durum": ad, **r})
+        print(json.dumps(out[-1], ensure_ascii=False), flush=True)
+    isler = [threading.Thread(target=durum, args=x) for x in (
+        ("sakin", {}, port), ("claude taraması açık", {"claude_jump": True}, port + 1))]
+    for t in isler:
+        t.start()
+    for t in isler:
+        t.join()
+    return out
+
+
+def karsilastir(surumler, tur, sure, port):
+    top, yuk = collections.defaultdict(list), []
+    for i in range(tur):
+        for ad, yol in surumler[::-1] if i % 2 else surumler:
+            yol = os.path.abspath(yol)
+            psutil.cpu_percent()
+            for r in calistir([yol] if yol.lower().endswith(".exe") else [sys.executable, yol], sure, port, ad):
+                for k, v in r.items():
+                    if k not in ("etiket", "durum"):
+                        top[r["durum"], k, ad].append(v)
+            yuk.append(round(psutil.cpu_percent()))
+    print("\nOrtanca (en az – en çok)")
+    for d, k in dict.fromkeys(x[:2] for x in top):
+        print(f"{d:22}{k:24}" + "   ".join(
+            f"{ad}: {statistics.median(top[d, k, ad])} ({min(top[d, k, ad])} – {max(top[d, k, ad])})" for ad, _ in surumler))
+    print("makine yükü (bütün çekirdekler, %):", yuk)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe")
@@ -115,18 +158,13 @@ def main():
     ap.add_argument("--sure", type=int, default=30)
     ap.add_argument("--etiket", default="")
     ap.add_argument("--port", type=int, default=5980)
+    ap.add_argument("--tur", type=int, default=3)
+    ap.add_argument("--surum", action="append", metavar="ad=yol")
     a = ap.parse_args()
+    if a.surum:
+        return karsilastir([s.split("=", 1) for s in a.surum], a.tur, a.sure, a.port)
     komut = [os.path.abspath(a.exe)] if a.exe else [sys.executable, a.kaynak]
-    def durum(ad, ek, port):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
-            r = olc(komut + ["--config", ayar(d, port, **ek)], a.sure)
-        print(json.dumps({"etiket": a.etiket, "durum": ad, **r}, ensure_ascii=False), flush=True)
-    isler = [threading.Thread(target=durum, args=x) for x in (          # ayrı süreçler: birbirini etkilemez
-        ("sakin", {}, a.port), ("claude taraması açık", {"claude_jump": True}, a.port + 1))]
-    for t in isler:
-        t.start()
-    for t in isler:
-        t.join()
+    calistir(komut, a.sure, a.port, a.etiket)
 
 
 if __name__ == "__main__":
