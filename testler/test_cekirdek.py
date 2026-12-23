@@ -8,6 +8,7 @@ import tempfile
 import time
 import tkinter as tk
 import unittest
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ortak import bos_port, kur, surdur, yukle      # noqa: E402
@@ -277,13 +278,23 @@ class EkranOkuma(unittest.TestCase):
 
     def test_oynayan_kare_ham_durulan_sikisik(self):
         """Video her bakışta sıkıştırılmaz (işlemci), durunca sıkıştırılır (bellek)."""
-        r, kare = self.okuyucu(), (1, 1)
+        r, rnd = self.okuyucu(), random.Random(3)
+
+        def bak(gurultu, genislik):        # (1, 1) karesinde gürültü, (3, 0) karesinde büyüyen düz kutu
+            def al():
+                ctypes.memset(r.page[2], 0, r.stride * 256)
+                for s in range(32):
+                    ctypes.memmove(r.page[2] + (32 + s) * r.stride + 512, gurultu[s * 512:s * 512 + 512], 512)
+                mk.G32.PatBlt(r.page[0], 10, 100, genislik, 10, 0x00FF0062)
+            r._grab = al
+            r.scan()
         for i in range(5):
-            self.bak(r, (300, 40, 20 + i, 10))
-        self.assertFalse(r.tiles[kare][2])
-        self.bak(r, (300, 40, 24, 10))
-        self.assertTrue(r.tiles[kare][2])
-        self.bak(r, (300, 40, 24, 10))
+            bak(gurultu := rnd.randbytes(32 * 512), 20 + i)
+        self.assertEqual((r.tiles[1, 1][2], r.tiles[3, 0][2]), (False, True))
+        bak(gurultu, 24)
+        self.assertTrue(r.tiles[1, 1][2])
+        self.okunan.clear()
+        bak(gurultu, 24)
         self.assertEqual(self.okunan, [])
         r.close()
         self.assertFalse(r.tiles or r.sums, "kapanınca eski görüntü kaldı")
@@ -310,7 +321,10 @@ class EkranOkuma(unittest.TestCase):
                      (kutu() for _ in range(rnd.randint(0, 3)))] if tur % 3 else onceki
             r.page = mk.new_bitmap(W, H + 1, 16)
             ctypes.memmove(r.page[2], bytes(ham), len(ham))
-            r.streak = {(s, k): 5 * rnd.randint(0, 1) for s in range(8) for k in range(4)}    # sıkışık ve ham karışık
+            r.streak = {(s, k): 5 for s in range(8) for k in range(4)}
+            for t in rnd.sample(sorted(r.tiles), len(r.tiles) // 2):       # sıkışık ve ham karışık
+                if r.tiles[t][2]:
+                    r.tiles[t] = r.tiles[t][0], zlib.decompress(r.tiles[t][1]), False
             bulunan = r._changed(maske)
             mk.free_bitmap(r.page)
             beklenen = set()

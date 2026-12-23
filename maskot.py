@@ -570,7 +570,7 @@ class ScreenReader:
     (video, imleç) atlanır. Kendi iş parçacığında kullanılır.
 
     Ekran görüntüsü (4480x1445'te 13 MB) yalnızca bakarken durur. Önceki görüntü, karşılaştırma için
-    kare kare sıkıştırılıp saklanır (genelde birkaç MB; oynayan kareler ham durur)."""
+    kare kare sıkıştırılıp saklanır (genelde birkaç MB; videodaki kareler ham durur)."""
     TILE_W, TILE_H = 256, 32
     MARGIN_X, MARGIN_Y = 128, 24          # kelime kare sınırında bölünmesin
     NOISY = 3                             # üst üste bu kadar kez değişen kare "oynuyor" sayılır
@@ -633,8 +633,9 @@ class ScreenReader:
                 crc, old = zlib.crc32(new), self.tiles.get((row, col))
                 if old and old[0] == crc:
                     continue
-                still = self.streak.get((row, col), 0) < 2       # oynayan kareyi (video) her seferinde sıkıştırma
-                self.tiles[row, col] = crc, zlib.compress(new, 1) if still else new, still
+                # oynayan ve zaten iyi sıkışmayan kare (video) durulana dek ham kalır: boşuna uğraşma
+                raw = old and self.streak.get((row, col), 0) >= 2 and len(old[1]) > len(new) // 2
+                self.tiles[row, col] = crc, new if raw else zlib.compress(new, 1), not raw
                 if not old:
                     continue              # ilk bakış
                 over = [(l - left, t - top, r - left, b - top) for l, t, r, b in own
