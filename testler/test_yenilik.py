@@ -155,6 +155,45 @@ class Y03HizliMesaj(Temel):
         self.assertIs(self.app.cfg["quick_msg"], True)
 
 
+class Y03GeriSeken(Temel):
+    """Geri seken mesaj: başka kişiye gitmesin, çıkışta sorulsun."""
+    def test_kisi_silindiyse_alici_secilir(self):
+        self.ac(contacts=[{"name": "Veli", "addr": "127.0.0.1:5698"}], right="Veli")
+        self.app.unsent = ("Ali", "gizli")
+        self.app.extras.open_quick()
+        k = self.app.extras.quick
+        self.assertEqual((k.to_var.get(), k.draft()), ("", "gizli"))
+        k.send()
+        self.assertIsNone(self.own.say_to)
+        k.to_var.set("Veli")
+        k.send()
+        self.assertEqual(self.own.say_to["name"], "Veli")
+
+    def test_ayarlar_kutusunda_da(self):
+        self.ac(contacts=[{"name": "Veli", "addr": "127.0.0.1:5698"}], right="Veli")
+        self.app.unsent = ("Ali", "gizli")
+        s = self.ayarlar(tab="Mesaj")
+        s.refresh()
+        s.send_msg()
+        self.assertIsNone(self.own.say_to)
+        self.assertEqual(s.draft(), "gizli")
+
+    def test_cikista_sorulur(self):
+        self.ac()
+        self.app.unsent = ("Ali", "gitmeyen yazı")
+        self.kok.destroy = lambda: self.fail("çıkmamalıydı")
+        self.cevap = lambda yazi: "gitmeyen yazı" not in yazi
+        self.app.quit()
+        self.assertEqual(self.app.extras.quick.draft(), "gitmeyen yazı")
+
+    def test_tiklayip_firlatinca_kutu_acilmaz(self):
+        self.ac()
+        self.app.extras.clicked(self.own)
+        self.own.on_press(ta.olay(self.own.x, self.own.y))
+        self.ilerle(2)
+        self.assertIsNone(self.app.extras.quick)
+
+
 class Y05RahatsizEtme(Temel):
     def sessiz(self, dk=60):
         self.app.extras.quiet_for(dk)
@@ -202,6 +241,40 @@ class Y05RahatsizEtme(Temel):
         self.assertIsNone(self.own.say_bubble)
         self.ilerle(60, dek=lambda: self.own.say_bubble)
         self.assertEqual(self.own.say_text, "bekleyen")
+
+    def test_cok_mesaj_parca_parca_ve_gorulene_kadar_sakli(self):
+        """Uzun birikim tek baloncuğa sığdırılmaz; gösterilmeden diskten silinmez; kullanıcı yokken kapanmaz."""
+        self.ac(quiet_held=[{"who": "Ali", "text": f"mesaj {i}"} for i in range(10)])
+        self.ilerle(60, dek=lambda: self.own.say_bubble)
+        self.assertEqual(self.own.say_text, "mesaj 0\nmesaj 1\nmesaj 2\nmesaj 3")
+        self.assertEqual(len(self.app.cfg["quiet_held"]), 10)
+        self.M.input_idle = lambda: 500
+        self.ilerle(300)
+        self.assertTrue(self.own.say_bubble)
+        self.M.input_idle = lambda: 0
+        gorulen = []
+        for _ in range(3):
+            self.ilerle(60, dek=lambda: self.own.say_bubble)
+            gorulen += self.own.say_text.split("\n")
+            self.own.say_bubble.tapped()
+            self.ilerle(1)
+        self.ilerle(5)
+        self.assertEqual(gorulen, [f"mesaj {i}" for i in range(10)])
+        self.assertEqual(self.app.cfg["quiet_held"], [])
+
+    def test_saat_geri_alinirsa_takilmaz(self):
+        self.ac()
+        self.sessiz()
+        self.simdi -= 5 * 86400
+        self.assertFalse(self.app.extras.quiet())
+
+    def test_ayarlar_acikken_sure_biterse_yazi_degisir(self):
+        self.ac()
+        self.sessiz()
+        s = self.ayarlar(tab="Ekstra")
+        self.assertEqual(len(s.extra.quiet_row.winfo_children()), 2)
+        self.ilerle(3601)
+        self.assertEqual(len(s.extra.quiet_row.winfo_children()), 3)
 
     def gelecek(self, sn):
         return 1_790_000_000.0 + sn
@@ -278,6 +351,8 @@ class Y22ClaudeHabercisi(Temel):
         r = super().ac(**k)
         self.M.claude_settings_path = lambda: self.ayar
         self.haber = self.app.extras.news.path
+        os.makedirs(self.haber, exist_ok=True)
+        self.app.extras.news.on = True
         self.yazilar = []
         self.app.toast = lambda m, yazi, ms=0: self.yazilar.append(yazi)
         self.ilerle(2)
@@ -288,7 +363,7 @@ class Y22ClaudeHabercisi(Temel):
             return json.load(f)
 
     def gelsin_haber(self, **veri):
-        with open(self.haber, "w", encoding="utf-8") as f:
+        with open(os.path.join(self.haber, f"{next(self.sira)}.json"), "w", encoding="utf-8") as f:
             json.dump(veri, f)
 
     VAR = {"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "benim.exe"}]}],
@@ -357,7 +432,7 @@ class Y22ClaudeHabercisi(Temel):
         self.ilerle(3, dek=lambda: self.yazilar)
         self.assertLess(self.own.vy, 0)
         self.assertEqual(self.yazilar, ["Claude işini bitirdi  ·  Maskot"])
-        self.assertFalse(os.path.exists(self.haber))
+        self.assertEqual(os.listdir(self.haber), [])
 
     def test_yalniz_kullaniciyi_bekleyen_bildirim(self):
         self.ac()
@@ -380,11 +455,11 @@ class Y22ClaudeHabercisi(Temel):
 
     def test_bozuk_haber(self):
         self.ac()
-        for veri in ("", "{", "[1]", '{"cwd": 5, "hook_event_name": "Stop"}'):
-            with open(self.haber, "w") as f:
+        for veri in ("", "{", "[1]", "[" * 200000, '{"cwd": 5, "hook_event_name": "Stop"}'):
+            with open(os.path.join(self.haber, "x.json"), "w") as f:
                 f.write(veri)
-            self.ilerle(12)
-            self.assertFalse(os.path.exists(self.haber), veri)
+            self.ilerle(3)
+            self.assertEqual(os.listdir(self.haber), [], veri)
         self.assertEqual(self.hatalar, [])
         self.assertTrue(self.canli())
 
@@ -392,7 +467,58 @@ class Y22ClaudeHabercisi(Temel):
         self.ac()
         self.gelsin_haber(hook_event_name="Stop", cwd="C:/a/b")
         self.M.ClaudeNews(self.app)
-        self.assertFalse(os.path.exists(self.haber))
+        self.assertFalse(os.path.exists(self.haber))             # kurulu değilken klasör de açılmaz
+
+    def test_bos_hooks_kurulu_sayilmaz(self):
+        self.ac({"hooks": {}, "a": 1})
+        n = self.app.extras.news
+        self.assertFalse(n.installed())
+        n.uninstall(self.kok)
+        self.assertEqual(self.oku(), {"hooks": {}, "a": 1})
+
+    def test_ilk_yedek_korunur(self):
+        self.ac(self.VAR)
+        n = self.app.extras.news
+        for _ in range(2):
+            n.install(self.kok)
+            n.uninstall(self.kok)
+        with open(self.ayar + ".maskot-yedek", encoding="utf-8") as f:
+            self.assertEqual(json.load(f), self.VAR)
+
+    def test_cevap_bekleyen_haber_ezilmez(self):
+        self.ac()
+        self.app.extras.quiet_for(30)
+        self.gelsin_haber(hook_event_name="Notification", notification_type="permission_prompt", cwd="C:/a/bir")
+        self.gelsin_haber(hook_event_name="Stop", cwd="C:/a/iki")
+        self.ilerle(1900)
+        self.assertEqual([y for y in self.yazilar if "Claude" in y], ["Claude senden cevap bekliyor  ·  bir  (2 haber)"])
+
+    def test_ayni_anda_gelen_haberler_bozulmaz(self):
+        import subprocess
+        self.ac()
+        kabuk = self.M.git_bash()
+        if not kabuk:
+            self.skipTest("Git Bash yok")
+        isler = [subprocess.Popen([kabuk, "-c", self.app.extras.news.command()], stdin=subprocess.PIPE) for _ in range(8)]
+        for i, p in enumerate(isler):
+            p.stdin.write(json.dumps({"hook_event_name": "Stop", "cwd": f"C:/x/{i}", "uzun": "ğ" * 50000}).encode())
+        for p in isler:
+            p.stdin.close()
+        for p in isler:
+            p.wait()
+        self.ilerle(3)
+        self.assertRegex(self.yazilar[0], r"\(8 haber\)$")
+
+    def test_powershell_komutu_turkce_klasor(self):
+        import subprocess
+        self.ac()
+        self.M.git_bash = lambda: None
+        komut = self.app.extras.news.command()
+        veri = json.dumps({"hook_event_name": "Stop", "cwd": "C:/x/İş ğş"}, ensure_ascii=False).encode()
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", komut], input=veri, capture_output=True)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"", b""))
+        self.ilerle(3)
+        self.assertEqual(self.yazilar, ["Claude işini bitirdi  ·  İş ğş"])
 
 
 class Y07PanodanYedirme(Temel):

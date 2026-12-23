@@ -158,7 +158,7 @@ class SayBubble(private val s: MascotService, private val m: Mascot, sender: Str
     fun place() {
         if (closed) return
         val t = now()
-        val dt = t - last
+        val dt = minOf(t - last, 1000L)               // ekran kapalıyken geçen süre sayılmaz
         last = t
         if (m.away || s.fsHidden) {
             if (shown) { try { s.wm.removeView(view) } catch (_: Exception) {}; shown = false }

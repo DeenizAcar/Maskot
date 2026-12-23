@@ -18,6 +18,7 @@ Protokol (TCP, her gönderim yeni bağlantı):
     alıcı her şeyi aldıysa "ok\\n" döner; dönmezse gönderen maskotu geri sektirir.
 """
 
+import atexit
 import collections
 import copy
 import ctypes
@@ -2157,6 +2158,7 @@ class Mascot:
         if self.busy:
             return
         self.last_touch = time.time()
+        self.app.extras.unclick()                     # tıklayıp hemen fırlatınca mesaj kutusu açılmasın
         self.dragging = True
         self.app.wake()
         self.walk_dir = 0
@@ -2539,6 +2541,7 @@ def paint_sprite(c, s, left, bottom, color, hat):
 
 class Settings:
     NOBODY = "(kimse)"
+    PICK = "(kişi seç)"
     TABS = ("Kişiler", "Mesaj", "Gelenler", "Görünüm", "Genel", "Ekstra")
     STATE_KEYS = ("right", "left", "color", "colors", "size", "hat", "name", "bubble", "claude_jump", "open_links", "sounds",
                   "autostart")
@@ -2996,8 +2999,7 @@ class Settings:
             return
         self.msg_text.insert("1.0", text)        # mesaj kaybolmasın: kutuya geri koy
         self.update_count()
-        if name in self.to_combo["values"]:
-            self.to_var.set(name)
+        self.to_var.set(name if name in self.to_combo["values"] else self.PICK)       # başkasına gitmesin
         self.set_status(f"Mesaj {name} kişisine gitmedi; yazdığın kutuda duruyor.", "bad")
 
     def refresh_messages(self):
@@ -3094,7 +3096,7 @@ class Settings:
                 var.set(self.NOBODY)
         saved = [c["name"] for c in self.app.cfg["contacts"]]   # mesaj sadece kayıtlı kişilere
         self.to_combo["values"] = saved
-        if self.to_var.get() not in saved:
+        if self.to_var.get() not in saved + [self.PICK]:
             cfg = self.app.cfg
             pick = next((n for n in (self.initial_to, cfg["right"], cfg["left"]) if n in saved),
                         saved[0] if saved else "")
@@ -4783,7 +4785,8 @@ class SayBubble:
                 self.at = None
                 self.win.withdraw()
             return
-        self.left -= dt
+        if not m.is_own or input_idle() < 60:               # sen yokken biriken mesaj sen gelmeden kapanmasın
+            self.left -= dt
         if self.left <= 0:
             self.close()
             return
@@ -5255,6 +5258,7 @@ EXTRA_KEYS = tuple(EXTRA_DEFAULTS)
 QUIET_CHOICES = ((30, "30 dakika"), (60, "1 saat"), (180, "3 saat"))      # rahatsız etme süreleri (dk) (Y-05)
 QUIET_MAX = 24 * 3600         # saat değişse bile sessizlik bundan uzun sürmez
 INBOX_LOG_MAX = 30            # "Gelenler" listesinde tutulan dosya sayısı (Y-09)
+HELD_CHARS, HELD_LINES = 300, 4           # sessizken gelenler gösterilirken bir baloncuğa sığanlar
 QUICK_IDLE = 30               # dokunulmayan, boş mesaj kutusu bu kadar sn sonra kapanır
 
 
@@ -5433,9 +5437,9 @@ class QuickBox:
         if app.unsent:                             # geri seken mesaj kaybolmasın: kutuya geri konur
             (name, text), app.unsent = app.unsent, None
             self.text.insert("1.0", text)
-            if name in names:
-                self.to_var.set(name)
-            self.say("Bu mesaj gitmemişti, yeniden gönderebilirsin", "bad")
+            self.to_var.set(name if name in names else "")
+            self.say("Bu mesaj gitmemişti, yeniden gönderebilirsin" if name in names
+                     else f"{name} artık kişilerinde yok; kime gideceğini seç", "bad")
         w.update_idletasks()
         self.w, self.h = w.winfo_reqwidth(), w.winfo_reqheight()
         self.place()
@@ -5496,6 +5500,9 @@ class QuickBox:
         if not text:
             self.say("Önce bir şey yaz", "bad")
             return
+        if not self.app.contact_by_name(name):
+            self.say("Kime gideceğini seç", "bad")
+            return
         if len(text) > MSG_MAX:
             self.say(f"Mesaj çok uzun ({len(text)}/{MSG_MAX})", "bad")
             return
@@ -5539,30 +5546,36 @@ def git_bash():
 
 
 class ClaudeNews:
-    """Claude Code işini bitirince (ya da izin bekleyince) maskot haber verir (Y-22). Claude Code'un "hook"u
-    haberi küçük bir dosyaya yazar; maskot saniyede bir o dosyaya bakar, okur ve siler. Program kapalıysa
-    hook sessizce geçer. Hook yalnızca kullanıcı onaylayınca kurulur, var olan hook'lara dokunulmaz."""
+    """Claude Code işini bitirince (ya da izin bekleyince) maskot haber verir (Y-22). Claude Code'un "hook"u her
+    haberi "claude-haber" klasörüne ayrı bir dosya olarak bırakır; maskot saniyede bir bakar, okur ve siler. Klasör
+    yalnızca program açıkken vardır: kapalıyken hook sessizce geçer, geride bir şey kalmaz. Hook yalnızca kullanıcı
+    onaylayınca kurulur, var olan hook'lara dokunulmaz."""
     EVENTS = ("Stop", "Notification")
     WAITING = ("permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input")
 
     def __init__(self, app):
-        self.app, self.next, self.tries = app, 0, 0
-        self.path = os.path.join(os.path.dirname(os.path.abspath(app.cfg_path)), "claude-haber.json")
-        self.pending, self.count = None, 0             # söylenecek haber (en sonuncusu) ve kaç haber biriktiği
-        self.drop()                                    # program kapalıyken gelmiş eski haber
+        self.app, self.next = app, 0
+        self.path = os.path.join(os.path.dirname(os.path.abspath(app.cfg_path)), "claude-haber")
+        self.pending, self.waiting, self.count = None, False, 0      # söylenecek haber ve kaç haber biriktiği
+        self.drop()                                    # program çökmüşse kalan eski haberler
+        atexit.register(self.drop)
+        self.on = self.installed()
+        if self.on:
+            os.makedirs(self.path, exist_ok=True)
 
     def drop(self):
-        try:
-            os.remove(self.path)
-        except OSError:
-            pass
+        shutil.rmtree(self.path, ignore_errors=True)
 
     # ---- hook'u kurma ve kaldırma
     def command(self):
+        """Haberi önce .tmp'ye yazar, bitince adını değiştirir: yarım dosya okunmaz, aynı anda gelenler karışmaz."""
         path = self.path.replace(os.sep, "/")
         if git_bash():
-            return "{ cat > '" + path.replace("'", "'\\''") + "'; } 2>/dev/null || true"
-        return "try { $input | Set-Content -Encoding utf8 -LiteralPath '" + path.replace("'", "''") + "' } catch {}; exit 0"
+            f = "'" + path.replace("'", "'\\''") + "'/$$"
+            return f"{{ cat > {f}.tmp && mv {f}.tmp {f}.json; }} 2>/dev/null || true"
+        f = "'" + path.replace("'", "''") + "/' + $PID"
+        return (f"try {{ $f = {f}; $o = [IO.File]::Create($f + '.tmp'); [Console]::OpenStandardInput().CopyTo($o); "
+                "$o.Close(); Move-Item -LiteralPath ($f + '.tmp') ($f + '.json') } catch {}; exit 0")
 
     def handler(self):
         h = {"type": "command", "command": self.command(), "async": True, "timeout": 10}
@@ -5584,14 +5597,19 @@ class ClaudeNews:
     @staticmethod
     def write(data):
         path = os.path.realpath(claude_settings_path())
-        if os.path.exists(path):
+        if os.path.exists(path) and not os.path.exists(path + ".maskot-yedek"):     # ilk, dokunulmamış hâli saklanır
             shutil.copy2(path, path + ".maskot-yedek")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".maskot-tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-            f.write("\n")
-        os.replace(tmp, path)
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+                f.write("\n")
+            os.replace(tmp, path)
+        except (OSError, ValueError):
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise
 
     def ours(self, h):
         name = self.path.replace(os.sep, "/").replace("'", "")
@@ -5599,6 +5617,8 @@ class ClaudeNews:
 
     def without(self, data):
         """Bizim eklediklerimiz çıkarılmış hâli; başkasının hiçbir satırı değişmez."""
+        if not self.has_ours(data):
+            return data
         data = copy.deepcopy(data)
         hooks = data.get("hooks", {})
         for e in self.EVENTS:
@@ -5617,10 +5637,13 @@ class ClaudeNews:
             del data["hooks"]
         return data
 
+    def has_ours(self, data):
+        return any(self.ours(h) for e in self.EVENTS for g in data.get("hooks", {}).get(e, [])
+                   if isinstance(g, dict) and isinstance(g.get("hooks"), list) for h in g["hooks"])
+
     def installed(self):
         try:
-            data = self.read()
-            return data != self.without(data)
+            return self.has_ours(self.read())
         except (OSError, ValueError):
             return False
 
@@ -5633,13 +5656,15 @@ class ClaudeNews:
             if not ask(parent, "Claude habercisi", "Claude Code işini bitirince ya da senden izin bekleyince maskot "
                        f"zıplayıp haber verir. Bunun için şu dosyaya:\n{path}\n\n\"hooks\" bölümüne şunlar eklenecek:\n\n"
                        f"{shown}\n\nVar olan hook'ların ve ayarların değişmez; dosyanın önceki hâli "
-                       "settings.json.maskot-yedek olarak saklanır. Buradan istediğin an kaldırabilirsin.", "Ekle", "Vazgeç"):
+                       "settings.json.maskot-yedek olarak saklanır. Haber okununca silinir. Buradan istediğin an kaldırabilirsin.", "Ekle", "Vazgeç"):
                 return
             data = self.without(self.read())           # soru açıkken dosya değişmiş olabilir: yeniden oku
             hooks = data.setdefault("hooks", {})
             for e, groups in new.items():
                 hooks.setdefault(e, []).extend(groups)
             self.write(data)
+            self.on = True
+            os.makedirs(self.path, exist_ok=True)
         except (OSError, ValueError) as e:
             self.failed(parent, e)
 
@@ -5648,6 +5673,8 @@ class ClaudeNews:
             if ask(parent, "Claude habercisi", "Maskotun Claude Code ayarlarına eklediği iki hook silinsin mi?\n"
                    "Öbür hook'ların ve ayarların kalır.", "Sil", "Vazgeç"):
                 self.write(self.without(self.read()))
+                self.on = False
+                self.drop()
         except (OSError, ValueError) as e:
             self.failed(parent, e)
 
@@ -5659,42 +5686,49 @@ class ClaudeNews:
     # ---- haberler
     def step(self):
         now = time.time()
-        if now >= self.next:
+        if self.on and now >= self.next:
             self.next = now + 1
-            if os.path.exists(self.path):
-                self.fetch()
+            self.fetch()
         if self.pending:
             self.tell()
 
     def fetch(self):
         try:
-            with open(self.path, encoding="utf-8-sig", errors="replace") as f:
-                data = json.load(f)
-        except (OSError, ValueError):                  # daha yazılıyor olabilir: birkaç saniye bekle
-            self.tries += 1
-            if self.tries > 5:
-                self.tries = 0
-                self.drop()
+            names = [f for f in os.listdir(self.path) if f.endswith(".json")]
+        except OSError:                                # klasör silinmiş: yeniden aç
+            os.makedirs(self.path, exist_ok=True)
             return
-        self.tries = 0
-        self.drop()
+        for name in names:
+            path = os.path.join(self.path, name)
+            try:
+                with open(path, encoding="utf-8-sig", errors="replace") as f:
+                    self.heard(json.load(f))
+            except (OSError, ValueError, RecursionError) as e:
+                print("haber okunamadı:", repr(e), file=sys.stderr)
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def heard(self, data):
         if not isinstance(data, dict):
             return
-        if data.get("hook_event_name") == "Stop":
-            text = "Claude işini bitirdi"
-        elif data.get("notification_type") in self.WAITING:
-            text = "Claude senden cevap bekliyor"
-        else:
+        waiting = data.get("notification_type") in self.WAITING
+        if not waiting and data.get("hook_event_name") != "Stop":
             return
         folder = os.path.basename(str(data.get("cwd") or "").replace("\\", "/").rstrip("/"))
-        self.pending, self.count = text + (f"  ·  {folder[:40]}" if folder else ""), self.count + 1
+        self.count += 1
+        if waiting or not self.waiting:                # cevap bekleyen haber, bitenlerin altında kaybolmasın
+            self.waiting = waiting
+            self.pending = ("Claude senden cevap bekliyor" if waiting else "Claude işini bitirdi") \
+                + (f"  ·  {folder[:40]}" if folder else "")
 
     def tell(self):
         a, o = self.app, self.app.own
         if a.extras.quiet() or a.fs_hidden or (not o.away and (o.dragging or o.scripted or o.rocket or o.say_to)):
             return
         text = self.pending + (f"  ({self.count} haber)" if self.count > 1 else "")
-        self.pending, self.count = None, 0
+        self.pending, self.waiting, self.count = None, False, 0
         a.sound("mesaj")
         if o.away:                                     # maskot gezmede: yazı ana ekranın sağ altında çıkar
             _, _, r, b = a.primary
@@ -5714,6 +5748,7 @@ class Extras:
         self.app = app
         self.quick = None             # açık hızlı mesaj kutusu
         self.click_timer = None
+        self.showing = 0              # baloncukta gösterilmekte olan saklı mesaj sayısı (held'in başından)
         self.held = [dict(h, paths=[]) for h in app.cfg["quiet_held"]]     # sessizken gelenler, geliş sırasıyla
         self.news = ClaudeNews(app)
 
@@ -5733,9 +5768,14 @@ class Extras:
 
     def idle(self):
         """Program yeniden başlayabilir mi (yarım kalan bir şey yok)?"""
-        return not (self.quick and self.quick.draft())
+        return not (self.quick and self.quick.draft()) and not any(getattr(m, "sent_back", False) for m in self.app.mascots)
 
     def may_quit(self):
+        a = self.app
+        if a.unsent and not ask(a.root, "Mesaj", f"{a.unsent[0]} kişisine gitmeyen bir mesajın var:\n\n{a.unsent[1][:200]}\n\n"
+                                "Yine de çıkılsın mı?", "Çık", "Vazgeç"):
+            self.open_quick()
+            return False
         return not self.quick or self.quick.close()
 
     def look(self, m):
@@ -5877,18 +5917,24 @@ class Extras:
 
     # ---- rahatsız etme: gelen misafir kapıda durdurulur, getirdiği saklanır, kendisi hemen evine yollanır
     def quiet(self):
-        return time.time() < self.app.cfg["quiet_until"]
+        return time.time() < self.app.cfg["quiet_until"] < time.time() + QUIET_MAX      # saat geri alınırsa takılmasın
 
     def quiet_for(self, minutes):
         self.app.cfg["quiet_until"] = time.time() + minutes * 60
         save_config(self.app.cfg_path, self.app.cfg)
         until = time.strftime("%H:%M", time.localtime(self.app.cfg["quiet_until"]))
+        self.quiet_changed()
         self.app.toast(self.app.own, f"Saat {until} olana kadar sessizim; gelenleri sonra gösteririm", 4000)
         self.app.wake()
+
+    def quiet_changed(self):
+        if self.app.settings:
+            self.app.settings.extra.draw_quiet()
 
     def quiet_end(self):
         self.app.cfg["quiet_until"] = 0
         save_config(self.app.cfg_path, self.app.cfg)
+        self.quiet_changed()
         if self.held:
             who = list(dict.fromkeys(h["who"] for h in self.held if h["who"] != "?"))
             self.app.toast(self.app.own, "Sessizken gelenler var" + (f": {', '.join(who)}" if who else ""), 4000)
@@ -5949,6 +5995,10 @@ class Extras:
         if (self.quiet() or a.fs_hidden or a.project or o.away or o.busy or o.dragging or o.scripted or o.say_to
                 or o.say_text or o.deliver_pending or not o.on_ground()):
             return
+        if self.showing:                           # baloncuk kapandı: gösterilenler artık saklanmaz
+            self.held, self.showing = self.held[self.showing:], 0
+            self.save_held()
+            return
         paths = [p for h in self.held for p in h["paths"]]
         if paths:
             for h in self.held:
@@ -5958,11 +6008,14 @@ class Extras:
             o.deliver_pending = True
             return
         first = self.held[0]
-        same = list(itertools.takewhile(lambda h: h["who"] == first["who"], self.held))
-        self.held = self.held[len(same):]
+        same = [first["text"]]                     # aynı kişinin arka arkaya kısa mesajları tek baloncukta
+        for h in self.held[1:]:
+            if h["who"] != first["who"] or len("\n".join(same)) + len(h["text"]) > HELD_CHARS or len(same) == HELD_LINES:
+                break
+            same.append(h["text"])
+        self.showing = len(same)
         o.say_from, o.say_mname = first["who"], str(first.get("mname") or "")
-        o.say_text = "\n".join(h["text"] for h in same)
-        self.save_held()
+        o.say_text = "\n".join(same)
 
 
 class InboxPage:
@@ -6089,17 +6142,14 @@ class ExtraPage:
             w.destroy()
         x = self.app.extras
 
-        def do(fn, *args):
-            fn(*args)
-            self.draw_quiet()
         if x.quiet():
             until = time.strftime("%H:%M", time.localtime(self.app.cfg["quiet_until"]))
             tk.Label(self.quiet_row, text=f"Saat {until} olana kadar sessiz", bg=UI_BG, fg=UI_ACCENT_DARK,
                      font=UI_BOLD).pack(side="left", padx=(0, 10))
-            ui_button(self.quiet_row, "Şimdi bitir", lambda: do(x.quiet_end)).pack(side="left")
+            ui_button(self.quiet_row, "Şimdi bitir", x.quiet_end).pack(side="left")
             return
         for minutes, label in QUIET_CHOICES:
-            ui_button(self.quiet_row, label, lambda n=minutes: do(x.quiet_for, n)).pack(side="left", padx=(0, 8))
+            ui_button(self.quiet_row, label, lambda n=minutes: x.quiet_for(n)).pack(side="left", padx=(0, 8))
 
     def values(self):
         return {k: self.vars[k].get() if k in self.vars else self.app.cfg[k] for k in EXTRA_KEYS}

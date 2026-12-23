@@ -31,8 +31,10 @@ class QuickActivity : Activity() {
     private val dp get() = resources.displayMetrics.density
 
     companion object {
+        private const val NOBODY = "(kişi seç)"
+
         /** Kutu açıkken başka uygulamaya geçildi: yazılan (kime, yazı) kaybolmasın, sonraki açılışta geri gelsin. */
-        private var left: Pair<String, String>? = null
+        var left: Pair<String, String>? = null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,27 +49,29 @@ class QuickActivity : Activity() {
         if (savedInstanceState != null) {
             edit.setText(savedInstanceState.getString("yazi"))
             pick(savedInstanceState.getString("kime"))
-        } else (AppState.bouncedDraft ?: left)?.let { (who, text) ->
-            if (AppState.bouncedDraft != null) say("Bu mesaj gitmemişti, yeniden gönderebilirsin", true)
-            AppState.bouncedDraft = null
-            left = null
-            edit.setText(text)
-            pick(who)
+        } else {
+            val bounced = AppState.bouncedDraft
+            (bounced ?: left)?.let { (who, text) ->
+                if (bounced != null) { AppState.bouncedDraft = null; say("Bu mesaj gitmemişti, yeniden gönderebilirsin", true) }
+                else left = null                                 // ikisi de varsa yarım yazı bir sonraki açılışa kalır
+                edit.setText(text)
+                pick(who)
+            }
         }
         edit.setSelection(edit.text.length)
         edit.requestFocus()
     }
 
     private fun buildUi(): View {
-        val names = cfg.contacts.map { it.name }
+        val names = listOf(NOBODY) + cfg.contacts.map { it.name }
+        status = TextView(this).apply { textSize = 12f; setTextColor(0xFF8A8178.toInt()) }
         to = Spinner(this).apply { adapter = ArrayAdapter(this@QuickActivity, android.R.layout.simple_spinner_dropdown_item, names) }
-        pick(listOf(cfg.extra.quickTo, cfg.right, cfg.left).firstOrNull { it in names })
+        pick(listOf(cfg.extra.quickTo, cfg.right, cfg.left).firstOrNull { it in names } ?: cfg.contacts[0].name)
         edit = EditText(this).apply {
             hint = "Mesajın…"; maxLines = 5
             filters = arrayOf(InputFilter.LengthFilter(MSG_MAX))
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         }
-        status = TextView(this).apply { textSize = 12f; setTextColor(0xFF8A8178.toInt()) }
         val send = Button(this).apply {
             text = "Gönder ➤"; isAllCaps = false; setTextColor(0xFFFFFFFF.toInt())
             background = GradientDrawable().apply { setColor(0xFFD97757.toInt()); cornerRadius = 10 * dp }
@@ -115,7 +119,8 @@ class QuickActivity : Activity() {
 
     private fun pick(name: String?) {
         val i = cfg.contacts.indexOfFirst { it.name == name }
-        if (i >= 0) to.setSelection(i, false)
+        to.setSelection(i + 1, false)                            // kişi artık yoksa seçtir: başkasına gitmesin
+        if (i < 0 && !name.isNullOrEmpty() && name != NOBODY) say("$name artık kişilerinde yok; kime gideceğini seç", true)
     }
 
     private fun say(t: String, bad: Boolean) {
@@ -129,7 +134,7 @@ class QuickActivity : Activity() {
         val svc = AppState.service?.takeIf { it.isNetReady() }
         when {
             svc == null -> say("Maskot çalışmıyor", true)
-            name == null || cfg.contactByName(name) == null -> say("Önce bir kişi ekle", true)
+            name == null || cfg.contactByName(name) == null -> say("Kime gideceğini seç", true)
             text.isEmpty() -> say("Önce bir şey yaz", true)
             svc.own.files.isNotEmpty() && !svc.own.away -> ask("Maskotunun ağzında ${svc.own.files.size} dosya var; mesajla " +
                 "birlikte onlar da $name kişisine gidecek. Gönderilsin mi?", "Birlikte gönder") { doSend(svc, name, text) }
@@ -187,7 +192,7 @@ class QuickActivity : Activity() {
     override fun onStop() {
         super.onStop()
         if (isChangingConfigurations || isFinishing || !::edit.isInitialized) return
-        if (edit.text.isNotBlank()) left = (to.selectedItem as? String ?: "") to edit.text.toString()
+        if (edit.text.isNotBlank()) left = left?.let { it.first to it.second + "\n" + edit.text } ?: ((to.selectedItem as? String ?: "") to edit.text.toString())
         finish()                                                 // arkada açık kalmasın
     }
 }

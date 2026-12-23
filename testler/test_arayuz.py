@@ -92,6 +92,7 @@ class Temel(unittest.TestCase):
         M.monitors = lambda: sorted(self.monitorler)
         M.work_area = lambda: self.monitorler[-1]
         M.fullscreen_active = lambda: self.tam_ekran
+        M.input_idle = lambda: 0
         M.set_autostart = lambda on: None
         M.play_sound = lambda ad: None
         M.fetch_latest_release = lambda: (_ for _ in ()).throw(OSError("kapalı"))

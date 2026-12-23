@@ -222,6 +222,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
             MotionEvent.ACTION_DOWN -> {
                 if (busy) return true
                 lastTouch = now()
+                s.extras.untap()                          // dokunup hemen fırlatınca mesaj kutusu açılmasın
                 dragging = true; walkDir = 0; chute = false
                 offX = e.rawX - x; offY = e.rawY - y
                 downX = e.rawX; downY = e.rawY

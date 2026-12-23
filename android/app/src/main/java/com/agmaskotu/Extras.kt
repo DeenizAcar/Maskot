@@ -46,6 +46,8 @@ class ExtraCfg {
 }
 
 val QUIET_CHOICES = listOf(30 to "30 dakika", 60 to "1 saat", 180 to "3 saat")     // PC ile aynı
+const val HELD_CHARS = 300              // sessizken gelenler gösterilirken bir baloncuğa sığanlar
+const val HELD_LINES = 4
 const val QUIET_MAX = 24 * 3600         // saat değişse bile sessizlik bundan uzun sürmez
 
 /** Maskotun üstüne eklenen rozetler: Extras.look() bitleri. */
@@ -103,15 +105,22 @@ class Extras(private val s: MascotService) {
     // ---- rahatsız etme (Y-05): gelen misafir kapıda durdurulur, getirdiği saklanır, kendisi hemen evine yollanır
     private class Held(val who: String, val mname: String, val text: String, val files: List<Pair<File, String>>, val t: Long)
 
+    private var showing = 0                                    // baloncukta gösterilmekte olan saklı mesaj sayısı (baştan)
     private val held = cfg.quietHeld.map {
         Held(it.optString("who"), it.optString("mname"), it.optString("text"), emptyList(), it.optLong("t"))
     }.toMutableList()
 
-    fun quiet() = cfg.quietUntil != 0.0 && System.currentTimeMillis() / 1000.0 < cfg.quietUntil
+    /** Üst sınır: saat geri alınırsa sessizlik günlerce sürmesin. */
+    fun quiet(): Boolean {
+        if (cfg.quietUntil == 0.0) return false
+        val left = cfg.quietUntil - System.currentTimeMillis() / 1000.0
+        return left > 0 && left < QUIET_MAX
+    }
 
     fun quietFor(minutes: Int) {
         cfg.quietUntil = System.currentTimeMillis() / 1000.0 + minutes * 60
         s.cfg.save()
+        AppState.ui?.extrasChanged()
         s.toast("Saat ${quietText()} olana kadar sessizim; gelenleri sonra gösteririm")
         s.wake()
     }
@@ -122,6 +131,7 @@ class Extras(private val s: MascotService) {
     fun quietEnd() {
         cfg.quietUntil = 0.0
         s.cfg.save()
+        AppState.ui?.extrasChanged()
         if (held.isNotEmpty()) s.toast("Sessizken gelenler var: " + held.map { it.who }.distinct().joinToString(", "))
         s.wake()
     }
@@ -169,6 +179,12 @@ class Extras(private val s: MascotService) {
         val o = s.own
         if (quiet() || s.hidden || o.away || o.busy || o.dragging || o.rocket != 0 || o.sayTo != null || o.sayText != null ||
             o.deliverPending || o.held.isNotEmpty() || !o.onGround()) return
+        if (showing > 0) {                                     // baloncuk kapandı: gösterilenler artık saklanmaz
+            held.subList(0, minOf(showing, held.size)).clear()
+            showing = 0
+            saveHeld()
+            return
+        }
         val files = held.flatMap { it.files }
         if (files.isNotEmpty()) {
             held.removeAll { it.files.isNotEmpty() }
@@ -179,12 +195,13 @@ class Extras(private val s: MascotService) {
             return
         }
         val first = held[0]
-        val same = held.takeWhile { it.who == first.who }
-        held.subList(0, same.size).clear()
+        var text = first.text                                  // aynı kişinin arka arkaya kısa mesajları tek baloncukta
+        showing = 1
+        while (showing < minOf(HELD_LINES, held.size) && held[showing].who == first.who &&
+            text.length + held[showing].text.length <= HELD_CHARS) text += "\n" + held[showing++].text
         o.sayFrom = first.who
         o.sayMname = first.mname
-        o.sayText = same.joinToString("\n") { it.text }
-        saveHeld()
+        o.sayText = text
     }
 }
 

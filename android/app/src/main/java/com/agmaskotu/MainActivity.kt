@@ -794,6 +794,7 @@ class MainActivity : Activity(), AppState.CloudListener {
 
     override fun messagesChanged() = renderMessages()
     override fun inboxChanged() = inboxCard.refresh()
+    override fun extrasChanged() = extraCard.refresh()
 
     override fun messageBounced(name: String, text: String) {
         AppState.bouncedDraft = null
@@ -1024,7 +1025,10 @@ class MainActivity : Activity(), AppState.CloudListener {
     private fun exitFlow() = draftGuard { exitFlow0() }
 
     private fun exitFlow0() {
-        if (dirty()) confirm("Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç") { discard(); askExit() }
+        val left = QuickActivity.left
+        if (left != null) confirm("Hızlı mesaj kutusunda gönderilmemiş yazın var:\n\n${left.second.take(200)}\n\nYine de çıkılsın mı?",
+            "Çık", "Vazgeç") { QuickActivity.left = null; exitFlow0() }
+        else if (dirty()) confirm("Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç") { discard(); askExit() }
         else askExit()
     }
 

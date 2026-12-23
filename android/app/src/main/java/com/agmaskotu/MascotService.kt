@@ -118,6 +118,7 @@ class MascotService : Service() {
         registerReceiver(screenWatch, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) })
         try { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(netWatch) } catch (_: Exception) {}
         wake()
+        AppState.ui?.extrasChanged()                          // ayarlar açıkken başladı: "çalışmıyor" yazısı kalmasın
         main.postDelayed(updateCheck, 5000)
     }
 
