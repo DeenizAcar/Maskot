@@ -68,7 +68,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     var walkDir = 0
     private var frame = 0
     var blinkUntil = 0L
-    private var nextIdle = now() + 2000
+    var nextIdle = now() + 2000
     var chute = false
     private var chuteT = 0
 
@@ -413,7 +413,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     }
 
     /** Hazır parçalar gövde ızgarasında; renk 0 olanlar `color` ile (o da 0 ise çizilmez). */
-    private fun pxRuns(c: Canvas, p: Paint, runs: IntArray, row: Int, col: Int, color: Int) {
+    fun pxRuns(c: Canvas, p: Paint, runs: IntArray, row: Int, col: Int, color: Int) {
         var i = 0
         while (i < runs.size) {
             val v = if (runs[i + 3] != 0) runs[i + 3] else color

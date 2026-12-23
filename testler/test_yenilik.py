@@ -888,6 +888,75 @@ class Y15Tepkiler(Temel):
         self.assertIsNone(self.app.extras.bar)
 
 
+class Y18Uyku(Temel):
+    GUNDUZ, GECE = (2026, 9, 21, 14), (2026, 9, 22, 1)
+
+    def ac(self, saat=GUNDUZ, **k):
+        super().ac(**k)
+        self.ilerle(3)
+        self.simdi = max(self.simdi, time.mktime((*saat, 0, 0, 0, 0, -1)))
+        self.own.last_touch = self.simdi
+        self.ilerle(1)
+        self.x = self.app.extras
+
+    def test_gunduz_on_dakikada_uyur_dokununca_uyanir(self):
+        self.ac()
+        self.ilerle(500)
+        self.assertFalse(self.x.asleep)
+        self.ilerle(150)
+        self.assertTrue(self.x.asleep)
+        yer = self.own.x
+        self.ilerle(120)
+        self.assertEqual((self.own.x, self.own.walk_dir), (yer, 0), "uyurken gezmemeli")
+        self.assertTrue(self.own.pose()[5], "gözleri kapalı olmalı")
+        self.assertNotIn("bag", self.x.look(self.own))
+        self.assertTrue(self.own.resting(), "uyurken döngü yavaş kalmalı")
+        self.own.on_press(olay(self.own.x + 5, self.own.y + 5))
+        self.own.on_release(olay(self.own.x + 5, self.own.y + 5))
+        self.ilerle(.5)
+        self.assertFalse(self.x.asleep)
+        self.assertIsNone(self.x.look(self.own))
+        self.assertEqual(self.hatalar, [])
+
+    def test_gece_tulumla_erken_uyur(self):
+        self.ac(self.GECE)
+        self.ilerle(140)
+        self.assertTrue(self.x.asleep)
+        self.assertIn("bag", self.x.look(self.own))
+        self.own.pose_rects(self.own.pose())
+
+    def test_misafir_uyandirir_sonra_yeniden_dalar(self):
+        self.ac()
+        self.ilerle(700)
+        self.app.net.online["right"] = True
+        self.gelsin()
+        self.ilerle(3)
+        self.assertFalse(self.x.asleep)
+        self.ilerle(60, dek=lambda: self.app.net.giden)
+        self.app.on_sent(self.cagri()[3], True)
+        self.assertEqual(self.misafirler(), [])
+        self.ilerle(100)
+        self.assertTrue(self.x.asleep)
+
+    def test_uyurken_gelen_mesaj_gosterilir(self):
+        self.ac()
+        self.ilerle(700)
+        self.gelsin(say="kalk")
+        self.ilerle(20, dek=lambda: any(m.say_bubble for m in self.app.mascots))
+        self.assertTrue(any(m.say_bubble for m in self.app.mascots))
+
+    def test_kapaliysa_uyumaz(self):
+        self.ac(sleep=False)
+        self.ilerle(1500)
+        self.assertFalse(self.x.asleep)
+
+    def test_dosya_tutarken_uyumaz(self):
+        self.ac()
+        self.birak(self.own, self.dosya())
+        self.ilerle(1000)
+        self.assertFalse(self.x.asleep)
+
+
 class Uyum(unittest.TestCase):
     """Android'deki karşılıklar (Extras.kt) PC ile aynı mı? Kotlin yazı olarak okunur."""
     with open(os.path.join(ta.KOK, "android", "app", "src", "main", "java", "com", "agmaskotu", "Extras.kt"), encoding="utf-8") as _f:
@@ -908,6 +977,11 @@ class Uyum(unittest.TestCase):
 
     def test_rozetler(self):
         self.assertEqual(self.cizim("MOON"), tu.m.MOON)
+
+    def test_uyku(self):
+        self.assertEqual((self.cizim("SLEEP_Z1"), self.cizim("SLEEP_Z2"), self.cizim("SLEEP_BAG")), (*tu.m.SLEEP_Z, tu.m.SLEEP_BAG))
+        for ad in ("SLEEP_AFTER", "SLEEP_NIGHT", "SLEEP_AGAIN", "SLEEP_BAG_ROW"):
+            self.assertEqual(int(re.search(rf"val {ad} = (\d+)", self.KT)[1]), getattr(tu.m, ad), ad)
 
     def test_tepkiler(self):
         kt = {ad: (yazi, re.findall(r'"([^"]*)"', satirlar)) for ad, yazi, satirlar in

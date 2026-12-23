@@ -19,6 +19,7 @@ class ExtraCfg {
     /** Ayarlar ekranındaki açık/kapalı seçenekler. */
     val flags = linkedMapOf(
         "quick_msg" to true,            // maskota dokununca mesaj kutusu açılsın (Y-03)
+        "sleep" to true,                // uzun süre dokunulmayınca uyusun (Y-18)
     )
     val inbox = InboxLog()              // son gelen dosyalar (Y-09)
     var quickTo = ""                    // hızlı mesajda son seçilen kişi
@@ -52,6 +53,9 @@ const val QUIET_MAX = 24 * 3600         // saat değişse bile sessizlik bundan 
 
 /** Maskotun üstüne eklenen rozetler: Extras.look() bitleri. */
 const val LOOK_MOON = 1
+const val LOOK_Z1 = 16                   // uyuyor: z'lerin iki karesi, gece tulum
+const val LOOK_Z2 = 32
+const val LOOK_BAG = 64
 const val LOOK_REACT = 2                 // sonraki iki bit: hangi tepki (REACTIONS sırası)
 private const val ACT_HIDE = "gizle"
 private const val ACT_QUIET = "sessiz"
@@ -107,6 +111,19 @@ fun reactRow(ctx: android.content.Context, scale: Int, gapDp: Int, pick: (String
     }, LinearLayout.LayoutParams(9 * scale, 8 * scale).apply { setMargins(gap / 2, 0, gap / 2, 0) })
 }
 
+// Uyku (Y-18), PC ile aynı: süreler saniye
+private const val SLEEP_AFTER = 600
+private const val SLEEP_NIGHT = 120
+private const val SLEEP_AGAIN = 60
+private const val SLEEP_BAG_ROW = 5
+private val SLEEP_Z1 = listOf(".........", ".........", ".........", ".........", ".........", "..ZZZ....", "...Z.....", "..ZZZ....")
+private val SLEEP_Z2 = listOf("ZZZZ.....", "..Z......", ".Z.......", "ZZZZ.....", ".........", "..ZZZ....", "...Z.....", "..ZZZ....")
+private val SLEEP_BAG = listOf("LLLLLLLLLLLLLL", "BBBBBBBBBBBBBB", "BYBBBBYBBBBYBB", ".BBBBBBBBBBBB.")
+private val SLEEP_COLORS = mapOf('Z' to 0xFF6D93D6.toInt())
+private val SLEEP_Z1_RUNS = runsOf(SLEEP_Z1, SLEEP_COLORS)
+private val SLEEP_Z2_RUNS = runsOf(SLEEP_Z2, SLEEP_COLORS)
+private val SLEEP_BAG_RUNS = runsOf(SLEEP_BAG, mapOf('L' to 0xFFDFE8F7.toInt(), 'B' to 0xFF4A6FA5.toInt(), 'Y' to 0xFFF2C230.toInt()))
+
 private val REACT_KEYS = REACTIONS.keys.toList()
 private val REACT_RUNS = REACTIONS.values.map { it.runs }
 
@@ -120,24 +137,54 @@ class Extras(private val s: MascotService) {
         if (cfg.quietUntil != 0.0 && !quiet()) quietEnd()
         if (held.isNotEmpty()) showHeld()
         bar?.let { if (!it.place()) bar = null }
+        nap()
     }
 
     /** Maskotun ek görünümü (LOOK_... bitleri). */
     fun look(m: Mascot): Int {
         var v = if (m.isOwn && timed()) LOOK_MOON else 0
+        if (m.isOwn && asleep) v = v or (if (now() / 1000 % 2 == 1L) LOOK_Z1 else LOOK_Z2) or (if (night) LOOK_BAG else 0)
         if (m.react.isNotEmpty() && (!m.isOwn || now() < m.reactUntil)) v = v or LOOK_REACT or (REACT_KEYS.indexOf(m.react) shl 2)
         return v
     }
 
     /** Rozet pencerenin yukarı uzamasını gerektiriyor mu? */
-    fun tall(m: Mascot) = look(m) and (LOOK_MOON or LOOK_REACT) != 0
+    fun tall(m: Mascot) = look(m) and (LOOK_MOON or LOOK_REACT or LOOK_Z1 or LOOK_Z2) != 0
 
     fun draw(m: Mascot, c: android.graphics.Canvas, p: android.graphics.Paint, top: Int) {
         val look = look(m)
+        if (look and LOOK_BAG != 0) m.pxRuns(c, p, SLEEP_BAG_RUNS, SLEEP_BAG_ROW, -1, 0)
         if (look == 0 || top == 0) return
         val ds = s.S * 0.6f
         if (look and LOOK_REACT != 0) drawRuns(c, p, REACT_RUNS[look shr 2 and 3], 0f, top - 8 * ds - s.S * 0.4f, ds)
         else if (look and LOOK_MOON != 0) drawRuns(c, p, MOON_RUNS, 0f, top - MOON.size * ds - s.S * 0.4f, ds)   // başın sol üstü
+        else if (look and (LOOK_Z1 or LOOK_Z2) != 0)
+            drawRuns(c, p, if (look and LOOK_Z2 != 0) SLEEP_Z2_RUNS else SLEEP_Z1_RUNS, 0f, top - 8 * ds - s.S * 0.4f, ds)
+    }
+
+    // ---- uyku (Y-18)
+    private var asleep = false
+    private var night = false
+    private var nightAt = 0L                                   // saat dakikada bir okunur
+    private var awakeUntil = 0L                                // dokunma dışında bir şey uyandırdı
+
+    /** Uzun süre dokunulmayan maskot olduğu yerde uyur. Dokunmak, misafir ya da mesaj uyandırır. */
+    private fun nap() {
+        val o = s.own
+        val t = now()
+        if (o.away || o.busy || o.dragging || o.chute || o.rocket != 0 || o.files.isNotEmpty() || o.held.isNotEmpty() ||
+            o.sayTo != null || o.sayBubble != null || o.targetX != null || QuickActivity.open || s.mascots.size > 1)
+            awakeUntil = t + SLEEP_AGAIN * 1000L
+        if (t >= nightAt) { nightAt = t + 60_000; night = java.time.LocalTime.now().hour !in 7..22 }
+        if (!asleep && !o.onGround()) return                   // keyfinden zıpladı: inince
+        if (cfg.flags["sleep"] != true || t < awakeUntil || t - o.lastTouch < (if (night) SLEEP_NIGHT else SLEEP_AFTER) * 1000L) {
+            if (asleep) { asleep = false; o.blinkUntil = 0 }
+            return
+        }
+        asleep = true
+        o.walkDir = 0
+        o.nextIdle = t + 2000
+        o.blinkUntil = t + 1500
     }
 
     // ---- tepkiler (Y-15)
@@ -367,6 +414,7 @@ class ExtraCard(private val a: MainActivity, private val cfg: Config) {
     fun build(): View {
         val c = a.card("Ekstra")
         check(c, "quick_msg", "Maskota dokununca mesaj kutusu açılsın", "Çift dokunma yine ayarları açar.")
+        check(c, "sleep", "Uzun süre dokunmayınca uyusun", "Gece uyku tulumuna girer; dokununca ya da biri gelince uyanır.")
         c.addView(a.tv("Rahatsız etme", 14f, true))
         c.addView(hint("Gelen dosya ve mesajlar sessizce bekler, süre bitince gösterilir. Hemen başlar, Kaydet gerekmez."))
         quietRow = LinearLayout(a)

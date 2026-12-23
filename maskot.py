@@ -5267,12 +5267,16 @@ class ProjectRun:
 # kalanı buraya yalnızca kısa çağrılarla bağlanır (App.extras). Ayarlar: ad → varsayılan.
 EXTRA_DEFAULTS = {
     "quick_msg": True,        # maskota tıklayınca mesaj kutusu açılsın (Y-03)
+    "sleep": True,            # uzun süre dokunulmayınca uyusun (Y-18)
 }
 EXTRA_KEYS = tuple(EXTRA_DEFAULTS)
 QUIET_CHOICES = ((30, "30 dakika"), (60, "1 saat"), (180, "3 saat"))      # rahatsız etme süreleri (dk) (Y-05)
 QUIET_MAX = 24 * 3600         # saat değişse bile sessizlik bundan uzun sürmez
 INBOX_LOG_MAX = 30            # "Gelenler" listesinde tutulan dosya sayısı (Y-09)
 HELD_CHARS, HELD_LINES = 300, 4           # sessizken gelenler gösterilirken bir baloncuğa sığanlar
+SLEEP_AFTER, SLEEP_NIGHT = 600, 120       # dokunulmayınca bu kadar sn sonra uyur (gündüz, gece) (Y-18)
+SLEEP_AGAIN = 60              # bir şey uyandırdıysa (misafir, baloncuk...) bu kadar sn sonra yeniden dalar
+NIGHT = (23, 7)               # gece: uyku tulumuyla uyur
 QUICK_IDLE = 30               # dokunulmayan, boş mesaj kutusu bu kadar sn sonra kapanır
 
 
@@ -5302,6 +5306,36 @@ MOON = [
     "..MMM..",
 ]
 MOON_COLORS = {"M": "#f2c230"}
+
+
+SLEEP_Z = [[                  # uyurken yükselen z'ler: iki kare
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    "..ZZZ....",
+    "...Z.....",
+    "..ZZZ....",
+], [
+    "ZZZZ.....",
+    "..Z......",
+    ".Z.......",
+    "ZZZZ.....",
+    ".........",
+    "..ZZZ....",
+    "...Z.....",
+    "..ZZZ....",
+]]
+SLEEP_COLORS = {"Z": "#6d93d6"}
+SLEEP_BAG_ROW = 5             # tulum gövdenin bu satırından başlar, bacakları da örter; bir sütun soldan
+SLEEP_BAG = [
+    "LLLLLLLLLLLLLL",
+    "BBBBBBBBBBBBBB",
+    "BYBBBBYBBBBYBB",
+    ".BBBBBBBBBBBB.",
+]
+SLEEP_BAG_COLORS = {"L": "#dfe8f7", "B": "#4a6fa5", "Y": "#f2c230"}
 
 
 # Tepkiler (Y-15): dönüş iletisindeki ad → çizim. Bilinmeyen ad yok sayılır.
@@ -5348,11 +5382,17 @@ def double_click_ms():
 def extra_art(extra, px, art, mid):
     """Maskotun üstüne eklenen küçük çizimler. extra: Extras.look'un döndürdüğü özet (tek harfli parçalar).
     px: gövde ızgarasına, art: piksel ölçüsüyle serbest yere çizer. Rozetler başın sol üstünde durur."""
+    if "bag" in extra:
+        for r, line in enumerate(SLEEP_BAG):
+            for col, n, ch in runs(line, SLEEP_BAG_COLORS):
+                px(SLEEP_BAG_ROW + r, col - 1, SLEEP_BAG_COLORS[ch], n)
     react = next((REACTIONS[p[1]] for p in extra if p[0] == "react"), None)
     if react:
         art(react, REACTION_COLORS, AIR_X + 1, CANOPY_H - len(react) * 3 - 2, 3)
     elif "moon" in extra:
         art(MOON, MOON_COLORS, AIR_X + 1, CANOPY_H - len(MOON) * 3 - 2, 3)
+    elif "z1" in extra or "z2" in extra:
+        art(SLEEP_Z["z2" in extra], SLEEP_COLORS, AIR_X + 1, CANOPY_H - len(SLEEP_Z[0]) * 3 - 2, 3)
 
 
 # ---- pano (Y-07)
@@ -5980,6 +6020,8 @@ class Extras:
         self.bar = None               # misafirin üstündeki tepki düğmeleri
         self.hidden = False           # görev çubuğundaki simgeden gizlendi (yeniden açılışta görünür)
         self.click_timer = None
+        self.asleep = self.night = False
+        self.awake_until = 0          # dokunma dışında bir şey uyandırdı: o ana kadar uyanık
         self.showing = 0              # baloncukta gösterilmekte olan saklı mesaj sayısı (held'in başından)
         self.held = [dict(h, paths=[]) for h in app.cfg["quiet_held"]]     # sessizken gelenler, geliş sırasıyla
         self.news = ClaudeNews(app)
@@ -5998,6 +6040,7 @@ class Extras:
             self.quiet_end()
         if self.held:
             self.show_held()
+        self.nap()
         self.news.step()
 
     def idle(self):
@@ -6017,9 +6060,36 @@ class Extras:
         parts = []
         if m.is_own and self.timed():
             parts.append("moon")
+        if m.is_own and self.asleep:
+            parts.append("z1" if int(time.time()) % 2 else "z2")
+            if self.night:
+                parts.append("bag")
         if m.react and (not m.is_own or time.time() < m.react_until):
             parts.append(("react", m.react))
         return tuple(parts) or None
+
+    # ---- uyku (Y-18)
+    def nap(self):
+        """Uzun süre dokunulmayan maskot olduğu yerde uyur. Dokunmak, misafir, haber ya da baloncuk uyandırır."""
+        a, o, now = self.app, self.app.own, time.time()
+        if not a.cfg["sleep"]:
+            self.wake_up()
+            return
+        if (o.away or o.busy or o.dragging or o.scripted or o.chute or o.rocket or o.files or o.held or o.say_to or o.say_bubble
+                or o.target_x is not None or a.settings or a.bubble or a.project or self.quick or len(a.mascots) > 1):
+            self.awake_until = now + SLEEP_AGAIN
+        self.night = not NIGHT[1] <= time.localtime(now).tm_hour < NIGHT[0]
+        if not self.asleep and not o.on_ground():      # keyfinden zıpladı: inince
+            return
+        if now < self.awake_until or now - o.last_touch < (SLEEP_NIGHT if self.night else SLEEP_AFTER):
+            self.wake_up()
+            return
+        self.asleep = True
+        o.walk_dir, o.next_idle, o.blink_until = 0, now + 2, now + 1
+
+    def wake_up(self):
+        if self.asleep:
+            self.asleep, self.app.own.blink_until = False, 0
 
     # ---- tıklama
     def clicked(self, m):
@@ -6419,6 +6489,8 @@ class ExtraPage:
             self.vars[key] = tk.BooleanVar(value=cfg[key])
             settings.check(p, self.vars[key], text, hint, state)
         check("quick_msg", "Maskota tıklayınca mesaj kutusu açılsın", "Yazıp Enter'a bas; çift tık yine ayarları açar.")
+
+        check("sleep", "Uzun süre dokunmayınca uyusun", "Gece uyku tulumuna girer; dokununca ya da biri gelince uyanır.")
 
         settings.section(p, "Rahatsız etme", "Gelen dosya ve mesajlar sessizce bekler, süre bitince gösterilir. "
                                              "Hemen başlar, Kaydet gerekmez.")
