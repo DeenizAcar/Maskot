@@ -1,5 +1,6 @@
 """Çizim, döngü, fizik, ekran okuma ve iki maskotun buluşması.   py testler/test_cekirdek.py"""
 import ctypes
+import json
 import os
 import random
 import sys
@@ -123,6 +124,33 @@ class Dongu(unittest.TestCase):
         self.assertLessEqual(gdi() - once, 5)
 
 
+class YarimKalanlar(unittest.TestCase):
+    def test_gecici_klasorden_kurtarilir(self):
+        """Geçen oturumdan kalan dosya bulunur; başkasınınki, yeni ve ilgisiz adlar yerinde kalır."""
+        kok = tempfile.mkdtemp()
+        def koy(ad, not_id=None, eski=False):
+            yol = os.path.join(kok, ad)
+            os.makedirs(yol)
+            with open(os.path.join(yol, "a.txt"), "w") as f:
+                f.write("x")
+            if not_id:
+                with open(yol + ".json", "w", encoding="utf-8") as f:
+                    json.dump({"id": not_id, "folders": []}, f)
+            if eski:
+                os.utime(yol, (1, 1))
+            return yol
+        bizim, baska = koy("maskot_abcd1234", mk.OWNER_ID or "ben"), koy("maskot_abcd5678", "baskasi")
+        eski, yeni = koy("maskot_out_abcd1234", eski=True), koy("maskot_out_abcd5678")
+        ilgisiz = koy("baska_maskot_out_abcd1234", eski=True)
+        asil, sahip = tempfile.gettempdir, mk.OWNER_ID
+        tempfile.gettempdir, mk.OWNER_ID = (lambda: kok), sahip or "ben"
+        try:
+            self.assertEqual(mk.left_behind(), [os.path.join(bizim, "a.txt")])
+        finally:
+            tempfile.gettempdir, mk.OWNER_ID = asil, sahip
+        self.assertEqual([os.path.exists(p) for p in (baska, eski, yeni, ilgisiz)], [True, False, True, True])
+
+
 class Cizim(unittest.TestCase):
     def setUp(self):
         self.app = kur(mk, root)
@@ -215,13 +243,50 @@ class EkranOkuma(unittest.TestCase):
         r = self.okuyucu()
         self.bak(r, (300, 40, 20, 10))
         self.assertIsNone(r.page)
-        self.assertLess(sum(len(z) for _, z in r.tiles.values()), 1024 * 256 * 2 / 20)
+        self.assertLess(sum(len(t[1]) for t in r.tiles.values()), 1024 * 256 * 2 / 20)
         self.bak(r, (600, 40, 20, 10))
         r._read = lambda b: 1 / 0
         with self.assertRaises(ZeroDivisionError):
             self.bak(r, (600, 40, 20, 10))
         self.assertIsNone(r.page)
         r.close()
+
+    def test_goruntu_bellegi_birakilir(self):
+        r, asil, n = self.okuyucu(), (mk.new_bitmap, mk.free_bitmap), [0, 0]
+        mk.new_bitmap = lambda *a: (n.__setitem__(0, n[0] + 1), asil[0](*a))[1]
+        mk.free_bitmap = lambda b: (n.__setitem__(1, n[1] + 1), asil[1](b))[1]
+        try:
+            for i in range(4):
+                self.bak(r, (300, 40, 20 + i, 10))
+        finally:
+            mk.new_bitmap, mk.free_bitmap = asil
+        self.assertEqual(n, [4, 4])
+
+    def test_kendi_penceremizin_yazisi_okunmaz(self):
+        """Baloncuğumuzdaki "Claude" okunmasın: okunan görüntüde pencerelerimizin yeri siyah olmalı."""
+        r = self.okuyucu()
+        self.bak(r)                       # _grab yerine boş ekran
+        beyaz = r._grab
+        r._grab = lambda: (beyaz(), mk.G32.PatBlt(r.page[0], 0, 0, 1024, 256, 0x00FF0062))
+        gorulen = []
+        r._read = lambda b: (gorulen.append([ctypes.string_at(r.page[2] + 60 * r.stride + x * 2, 2) for x in (400, 700)]), [])[1]
+        for _ in range(2):
+            r.scan([(350, 50, 500, 100)])
+        self.assertEqual(gorulen, [[b"\0\0", b"\xff\xff"]])
+        r.close()
+
+    def test_oynayan_kare_ham_durulan_sikisik(self):
+        """Video her bakışta sıkıştırılmaz (işlemci), durunca sıkıştırılır (bellek)."""
+        r, kare = self.okuyucu(), (1, 1)
+        for i in range(5):
+            self.bak(r, (300, 40, 20 + i, 10))
+        self.assertFalse(r.tiles[kare][2])
+        self.bak(r, (300, 40, 24, 10))
+        self.assertTrue(r.tiles[kare][2])
+        self.bak(r, (300, 40, 24, 10))
+        self.assertEqual(self.okunan, [])
+        r.close()
+        self.assertFalse(r.tiles or r.sums, "kapanınca eski görüntü kaldı")
 
     def test_bulunan_kareler_piksel_piksel_dogru(self):
         """Rastgele ekranlar ve gezen kendi pencerelerimiz: sonuç, ham karşılaştırmayla aynı olmalı."""
@@ -245,6 +310,7 @@ class EkranOkuma(unittest.TestCase):
                      (kutu() for _ in range(rnd.randint(0, 3)))] if tur % 3 else onceki
             r.page = mk.new_bitmap(W, H + 1, 16)
             ctypes.memmove(r.page[2], bytes(ham), len(ham))
+            r.streak = {(s, k): 5 * rnd.randint(0, 1) for s in range(8) for k in range(4)}    # sıkışık ve ham karışık
             bulunan = r._changed(maske)
             mk.free_bitmap(r.page)
             beklenen = set()

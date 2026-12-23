@@ -570,7 +570,7 @@ class ScreenReader:
     (video, imleç) atlanır. Kendi iş parçacığında kullanılır.
 
     Ekran görüntüsü (4480x1445'te 13 MB) yalnızca bakarken durur. Önceki görüntü, karşılaştırma için
-    kare kare sıkıştırılıp saklanır (birkaç MB)."""
+    kare kare sıkıştırılıp saklanır (genelde birkaç MB; oynayan kareler ham durur)."""
     TILE_W, TILE_H = 256, 32
     MARGIN_X, MARGIN_Y = 128, 24          # kelime kare sınırında bölünmesin
     NOISY = 3                             # üst üste bu kadar kez değişen kare "oynuyor" sayılır
@@ -587,7 +587,7 @@ class ScreenReader:
 
     def reset(self):
         self.boxes, self.streak, self.pending, self.masks, self.first = [], {}, set(), [], True
-        self.sums, self.tiles = {}, {}    # önceki görüntü: satır → özet, kare → (özet, sıkıştırılmış pikseller)
+        self.sums, self.tiles = {}, {}    # önceki görüntü: satır → özet, kare → (özet, pikseller, sıkıştırılmış mı)
 
     def close(self):
         self.screen = None
@@ -633,13 +633,14 @@ class ScreenReader:
                 crc, old = zlib.crc32(new), self.tiles.get((row, col))
                 if old and old[0] == crc:
                     continue
-                self.tiles[row, col] = crc, zlib.compress(new, 1)
+                still = self.streak.get((row, col), 0) < 2       # oynayan kareyi (video) her seferinde sıkıştırma
+                self.tiles[row, col] = crc, zlib.compress(new, 1) if still else new, still
                 if not old:
                     continue              # ilk bakış
                 over = [(l - left, t - top, r - left, b - top) for l, t, r, b in own
                         if l < left + size[0] and r > left and t < top + lines and b > top]
                 if over:                  # kendi penceremiz buradaydı ya da burada: onun dışında fark var mı
-                    pair = [Image.frombytes("L", size, p) for p in (zlib.decompress(old[1]), new)]
+                    pair = [Image.frombytes("L", size, p) for p in (zlib.decompress(old[1]) if old[2] else old[1], new)]
                     for box in over:
                         for img in pair:
                             img.paste(0, box)
@@ -712,6 +713,10 @@ class ScreenReader:
             self.boxes = self._read((0, 0, self.screen[2], self.screen[3]))
             return self.boxes, False
         ready, self.pending = self.pending - changed, changed        # durulanlar okunur
+        for t in ready:
+            crc, data, packed = self.tiles[t]
+            if not packed:                # oynuyordu, durdu
+                self.tiles[t] = crc, zlib.compress(data, 1), True
         self.streak = {t: self.streak.get(t, 0) + 1 for t in changed}
         x, y = self.screen[:2]
 
@@ -1069,6 +1074,7 @@ def new_bitmap(w, h, bits):
     addr = ctypes.c_void_p()
     bmp = G32.CreateDIBSection(None, ctypes.byref(head), 0, ctypes.byref(addr), None, 0)
     if not dc or not bmp:
+        G32.DeleteDC(dc)
         raise OSError("resim belleği açılamadı")
     G32.SelectObject(dc, bmp)
     return dc, bmp, addr.value

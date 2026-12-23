@@ -130,6 +130,8 @@ def calistir(komut, sure, port, etiket=""):
         t.start()
     for t in isler:
         t.join()
+    if len(out) < len(isler):
+        raise SystemExit(f"{komut[-1]}: program açılmadı, ölçüm yarıda kaldı")
     return out
 
 
@@ -158,10 +160,12 @@ def main():
     ap.add_argument("--sure", type=int, default=30)
     ap.add_argument("--etiket", default="")
     ap.add_argument("--port", type=int, default=5980)
-    ap.add_argument("--tur", type=int, default=3)
+    ap.add_argument("--tur", type=int, default=4, help="çift sayı: sıra dengelenir")
     ap.add_argument("--surum", action="append", metavar="ad=yol")
     a = ap.parse_args()
     if a.surum:
+        if not all("=" in s for s in a.surum):
+            ap.error("--surum ad=yol biçiminde olmalı")
         return karsilastir([s.split("=", 1) for s in a.surum], a.tur, a.sure, a.port)
     komut = [os.path.abspath(a.exe)] if a.exe else [sys.executable, a.kaynak]
     calistir(komut, a.sure, a.port, a.etiket)
