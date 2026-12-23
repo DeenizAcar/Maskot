@@ -31,6 +31,9 @@ class QuickActivity : Activity() {
     private val dp get() = resources.displayMetrics.density
 
     companion object {
+        /** Kutu ekranda: maskot o sırada kendiliğinden söz almasın. */
+        var open = false
+            private set
         private const val NOBODY = "(kişi seç)"
 
         /** Kutu açıkken başka uygulamaya geçildi: yazılan (kime, yazı) kaybolmasın, sonraki açılışta geri gelsin. */
@@ -189,8 +192,11 @@ class QuickActivity : Activity() {
         if (::edit.isInitialized) { outState.putString("yazi", edit.text.toString()); outState.putString("kime", to.selectedItem as? String) }
     }
 
+    override fun onStart() { super.onStart(); open = true }
+
     override fun onStop() {
         super.onStop()
+        open = false
         if (isChangingConfigurations || isFinishing || !::edit.isInitialized) return
         if (edit.text.isNotBlank()) left = left?.let { it.first to it.second + "\n" + edit.text } ?: ((to.selectedItem as? String ?: "") to edit.text.toString())
         finish()                                                 // arkada açık kalmasın

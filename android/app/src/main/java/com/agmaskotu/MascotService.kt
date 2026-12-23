@@ -414,7 +414,7 @@ class MascotService : Service() {
                 m.deliverPending = false
                 startDelivery(m)
             } else if (m.sayText != null && m.sayBubble == null && !fsHidden && !m.away && m.onGround() && !m.dragging &&
-                       !m.busy && !m.deliverPending) {
+                       !m.busy && !m.deliverPending && !(m.isOwn && extras.quiet())) {
                 startSay(m)
             } else if (m.idleGuest()) {
                 flyHome(m)                                   // misafirle kimse ilgilenmedi: evine uçar
@@ -701,7 +701,7 @@ class MascotService : Service() {
             own.files.clear()
         } else if (owner == cfg.id && (!own.away || own.flight.isNotEmpty())) {
             // maskotum zaten evde (ya da başka yolda): dönen, ikizi olmasın; getirdiği doğrudan kaydedilir
-            if (files.isNotEmpty()) thread {
+            if (files.isNotEmpty() && !extras.holdFiles(sender, files.map { it to it.name })) thread {
                 val n = files.count { saveToDownloads(it, it.name) != null }
                 main.post { toast(if (n == files.size) "$n dosya → İndirilenler" else "Bazı dosyalar kaydedilemedi") }
             }

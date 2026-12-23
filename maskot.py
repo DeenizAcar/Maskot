@@ -429,8 +429,9 @@ def unzip_folder(src, folder):
 
 def is_received(path):
     """Arkadaştan gelip geçici klasörde bekleyen dosya mı (kullanıcının kendi dosyası değil)?"""
-    folder = os.path.basename(os.path.dirname(path))
-    return folder.startswith("maskot_") and not folder.startswith("maskot_out_")
+    root, folder = os.path.split(os.path.dirname(path))     # kullanıcının "maskot_..." adlı kendi klasörü sayılmaz
+    return (folder.startswith("maskot_") and not folder.startswith("maskot_out_")
+            and os.path.normcase(root) == os.path.normcase(tempfile.gettempdir()))
 
 
 def unreadable(paths):
@@ -3903,7 +3904,7 @@ class App:
                 m.deliver_pending = False
                 self.start_delivery(m)
             elif (m.say_text and not any(o.say_bubble for o in self.mascots) and not self.fs_hidden and not m.away and m.on_ground() and not m.dragging
-                  and not m.busy and not m.deliver_pending):
+                  and not m.busy and not m.deliver_pending and not (m.is_own and self.extras.quiet())):
                 self.start_say(m)
             elif self.idle_guest(m):
                 self.fly_home(m)                 # misafirle kimse ilgilenmedi: evine uçar
@@ -4028,7 +4029,7 @@ class App:
             return
         new = [b for b in boxes if not near(b, old) and not near(b, self.claude_done)
                and b[1] - SPRITE_H >= self.area_of(b[0], b[1])[1]]      # tepedeki yazıda durursa ekrandan taşar
-        if (not new or time.time() - self.claude_last < CLAUDE_COOLDOWN or self.project or self.settings or self.extras.quiet()
+        if (not new or time.time() - self.claude_last < CLAUDE_COOLDOWN or self.project or self.settings or self.extras.occupied()
                 or o.away or o.busy or o.dragging or o.scripted or o.chute or o.rocket):
             return
         b = min(new, key=lambda b: abs(b[0] - o.x) + abs(b[1] - o.y))       # en yakınına
@@ -4064,7 +4065,7 @@ class App:
         if not self.tools_ready or self.bubble or not self.cfg["bubble"]:
             return
         o = self.own
-        if (self.project or self.settings or self.fs_hidden or self.extras.quiet()
+        if (self.project or self.settings or self.fs_hidden or self.extras.occupied()
                 or o.away or o.busy or o.dragging or o.files):
             self.schedule_bubble(BUBBLE_RETRY_MS)
             return
@@ -4266,7 +4267,7 @@ class App:
                 self.on_sent(trip, True)         # döndüğüne göre varmıştı; onayı yolda kaybolmuş
             elif not self.own.away or trip:
                 # maskotum zaten evde (ya da başka yolda): dönen, ikizi olmasın; getirdiği doğrudan kaydedilir
-                if msg.get("_paths"):
+                if msg.get("_paths") and not self.extras.hold_files(msg.get("_sender") or "?", msg["_paths"]):
                     self.save_quietly(msg["_paths"])
                 self.sound("geldi")
                 return
@@ -5558,7 +5559,7 @@ class ClaudeNews:
     WAITING = ("permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input")
 
     def __init__(self, app):
-        self.app, self.next = app, 0
+        self.app, self.next, self.stuck = app, 0, set()
         self.path = os.path.join(os.path.dirname(os.path.abspath(app.cfg_path)), "claude-haber")
         self.pending, self.waiting, self.count = None, False, 0      # söylenecek haber ve kaç haber biriktiği
         self.drop()                                    # program çökmüşse kalan eski haberler
@@ -5659,7 +5660,7 @@ class ClaudeNews:
             path = claude_settings_path()
             if not ask(parent, "Claude habercisi", "Claude Code işini bitirince ya da senden izin bekleyince maskot "
                        f"zıplayıp haber verir. Bunun için şu dosyaya:\n{path}\n\n\"hooks\" bölümüne şunlar eklenecek:\n\n"
-                       f"{shown}\n\nVar olan hook'ların ve ayarların değişmez; dosyanın önceki hâli "
+                       f"{shown}\n\nVar olan hook'ların ve ayarların değerleri değişmez (dosya 2 boşluk girintiyle yeniden yazılır); dosyanın önceki hâli "
                        "settings.json.maskot-yedek olarak saklanır. Haber okununca silinir. Buradan istediğin an kaldırabilirsin.", "Ekle", "Vazgeç"):
                 return
             data = self.without(self.read())           # soru açıkken dosya değişmiş olabilir: yeniden oku
@@ -5689,7 +5690,7 @@ class ClaudeNews:
 
     # ---- haberler
     def step(self):
-        now = time.time()
+        now = time.monotonic()                         # saat değişse de sürsün
         if self.on and now >= self.next:
             self.next = now + 1
             self.fetch()
@@ -5702,8 +5703,11 @@ class ClaudeNews:
         except OSError:                                # klasör silinmiş: yeniden aç
             os.makedirs(self.path, exist_ok=True)
             return
+        self.stuck &= set(names)
         for name in names:
             path = os.path.join(self.path, name)
+            if name in self.stuck:                     # okundu ama silinemedi: yeniden söyleme
+                continue
             try:
                 with open(path, encoding="utf-8-sig", errors="replace") as f:
                     self.heard(json.load(f))
@@ -5712,7 +5716,7 @@ class ClaudeNews:
             try:
                 os.remove(path)
             except OSError:
-                pass
+                self.stuck.add(name)
 
     def heard(self, data):
         if not isinstance(data, dict):
@@ -6074,6 +6078,10 @@ class Extras:
         """Gelenler bekletilsin mi: süreli sessizlik ya da maskot gizli."""
         return self.hidden or self.timed()
 
+    def occupied(self):
+        """Maskot kendiliğinden bir şey yapmasın: sessiz, ya da kullanıcı hızlı mesaj kutusuna yazıyor."""
+        return self.quiet() or bool(self.quick)
+
     def timed(self):
         return time.time() < self.app.cfg["quiet_until"] < time.time() + QUIET_MAX      # saat geri alınırsa takılmasın
 
@@ -6136,6 +6144,7 @@ class Extras:
     def retry_home(self, m):
         """Kapıdan döndürülen misafir evine ulaşamadı: sessizlik sürerken görünmeden bekler."""
         if not getattr(m, "sent_back", False) or not self.quiet():
+            m.sent_back = False                    # artık görünüyor: "rahatsız edilmek istemiyor" demesin
             return False
         self.app.root.after(RETRY_HOME_AFTER * 1000, lambda: self.app.return_home(m))
         return True
@@ -6150,7 +6159,7 @@ class Extras:
     def show_held(self):
         """Sessizlik bitti: önce dosyalar (hepsi birden), sonra mesajlar (kişi kişi) kendi maskotumla gösterilir."""
         a, o = self.app, self.app.own
-        if (self.quiet() or a.fs_hidden or a.project or o.away or o.busy or o.dragging or o.scripted or o.say_to
+        if (self.occupied() or a.fs_hidden or a.project or o.away or o.busy or o.dragging or o.scripted or o.say_to
                 or o.say_text or o.deliver_pending or not o.on_ground()):
             return
         if self.showing:                           # baloncuk kapandı: gösterilenler artık saklanmaz

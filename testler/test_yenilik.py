@@ -30,6 +30,15 @@ class Temel(ta.Temel):
         m.on_release(olay(m.x + 5, m.y + 5))
         self.ilerle(1.2)
 
+    def bekle(self, kosul):
+        """Dosya işleri gerçek iş parçacığında yapılır, sanal saatte beklenemez: ikisi de ilerler."""
+        for _ in range(300):
+            self.ilerle(0.3, dek=kosul)
+            if kosul():
+                return
+            time.sleep(0.02)
+        self.fail("olmadı")
+
     def cagri(self):
         """Ağdan yollanan son mesaj."""
         return self.app.net.giden[-1]
@@ -222,7 +231,7 @@ class Y05RahatsizEtme(Temel):
         self.ilerle(60 * 59)
         self.assertEqual(self.inenler(), [])
         self.assertIsNone(self.own.say_bubble)
-        self.ilerle(90, dek=lambda: self.inenler())
+        self.bekle(lambda: self.inenler())
         self.assertEqual(self.inenler(), ["rapor.txt"])
         self.ilerle(30, dek=lambda: self.own.say_bubble)
         self.assertEqual((self.own.say_from, self.own.say_text), ("Ali", "bir\niki"))
@@ -276,6 +285,45 @@ class Y05RahatsizEtme(Temel):
         self.ilerle(3601)
         self.assertEqual(len(s.extra.quiet_row.winfo_children()), 3)
 
+    def test_maskot_adli_klasorumdeki_dosyam_tasinmaz(self):
+        self.ac()
+        d = os.path.join(self.klasor, "maskot_notlarim")
+        os.makedirs(d)
+        benim = os.path.join(d, "tez.docx")
+        with open(benim, "w") as f:
+            f.write("tez")
+        self.assertFalse(self.M.is_received(benim))
+        self.own.files = [benim]
+        self.sessiz()
+        self.gelsin(_paths=[self.dosya("gelen.txt", gelen=True)])
+        self.ilerle(1)
+        self.app.extras.quiet_end()
+        self.bekle(self.inenler)
+        self.assertEqual((self.inenler(), self.own.files), (["gelen.txt"], [benim]))
+        self.assertTrue(os.path.exists(benim))
+
+    def test_yazarken_sakli_mesaj_bekler(self):
+        self.ac()
+        self.app.extras.open_quick()
+        self.app.extras.held.append({"who": "Ali", "text": "saklı", "paths": []})
+        self.app.extras.quick.text.insert("1.0", "yazıyorum")
+        self.ilerle(60)
+        self.assertIsNone(self.own.say_bubble)
+        self.app.extras.quick.close(force=True)
+        self.ilerle(10, dek=lambda: self.own.say_bubble)
+        self.assertEqual(self.own.say_text, "saklı")
+
+    def test_evdeyken_donen_ikiz_de_sessiz(self):
+        self.ac()
+        self.sessiz()
+        self.gelsin(owner=self.app.cfg["id"], _paths=[self.dosya("d.txt", gelen=True)])
+        self.ilerle(5)
+        time.sleep(0.2)
+        self.ilerle(5)
+        self.assertEqual(self.inenler(), [])
+        self.app.extras.quiet_end()
+        self.bekle(self.inenler)
+
     def gelecek(self, sn):
         return 1_790_000_000.0 + sn
 
@@ -299,7 +347,7 @@ class Y05RahatsizEtme(Temel):
         self.assertFalse(self.own.away)
         self.assertEqual(self.inenler(), [])
         self.app.extras.quiet_end()
-        self.ilerle(30, dek=self.inenler)
+        self.bekle(self.inenler)
         self.assertEqual(self.inenler(), ["d.txt"])
 
     def test_donus_basarisizsa_gorunmeden_yeniden_dener(self):
@@ -476,6 +524,13 @@ class Y22ClaudeHabercisi(Temel):
         n.uninstall(self.kok)
         self.assertEqual(self.oku(), {"hooks": {}, "a": 1})
 
+    def test_silinemeyen_haber_yinelenmez(self):
+        self.ac()
+        self.M.os.remove = lambda p: (_ for _ in ()).throw(PermissionError())
+        self.gelsin_haber(hook_event_name="Stop", cwd="C:/a/b")
+        self.ilerle(10)
+        self.assertEqual(len(self.yazilar), 1)
+
     def test_ilk_yedek_korunur(self):
         self.ac(self.VAR)
         n = self.app.extras.news
@@ -526,17 +581,8 @@ class Y07PanodanYedirme(Temel):
         self.M.read_clipboard = lambda: deger
 
     def bekle_yutulsun(self, n=1):
-        self.gercek_bekle(lambda: len(self.own.files) >= n)
+        self.bekle(lambda: len(self.own.files) >= n)
         return self.own.files
-
-    def gercek_bekle(self, kosul):
-        """Arka plan iş parçacığının sonucu sanal saatte beklenemez."""
-        for _ in range(100):
-            self.ilerle(0.3)
-            if kosul():
-                return
-            time.sleep(0.02)
-        self.fail("olmadı")
 
     def test_resim_png_olur_ve_gidince_silinir(self):
         self.ac()
@@ -613,14 +659,6 @@ class Y07PanodanYedirme(Temel):
 
 
 class Y09SonGelenler(Temel):
-    def bekle(self, kosul):
-        for _ in range(150):
-            self.ilerle(0.3)
-            if kosul():
-                return
-            time.sleep(0.02)
-        self.fail("olmadı")
-
     def test_gelen_dosya_listeye_yazilir(self):
         self.ac()
         self.gelsin(_paths=[self.dosya("resim.txt", gelen=True)])

@@ -174,12 +174,18 @@ class Extras(private val s: MascotService) {
         s.cfg.save()
     }
 
+    fun holdFiles(who: String, files: List<Pair<File, String>>): Boolean {
+        if (!quiet() || files.isEmpty()) return false
+        held.add(Held(who, "", "", files, System.currentTimeMillis() / 1000))
+        return true
+    }
+
     /** Yeni gelen maskot (daha görünmedi). Sessizse yükü saklanır; misafirse true döner ve hiç görünmez.
      *  Dosyalar got_* klasöründe bekler: servis kapanırsa sonraki açılışta İndirilenler'e konur. */
     fun hold(m: Mascot, who: String): Boolean {
         if (!quiet()) return false
         val t = System.currentTimeMillis() / 1000
-        if (m.files.isNotEmpty()) { held.add(Held(who, "", "", m.files.toList(), t)); m.files.clear() }
+        if (holdFiles(who, m.files.toList())) m.files.clear()
         if (m.isOwn) return false                              // kendi maskotum evine sessizce girer
         m.sayText?.let { held.add(Held(who, m.mname, it, emptyList(), t)); m.sayText = null; saveHeld() }
         m.away = true
@@ -193,7 +199,7 @@ class Extras(private val s: MascotService) {
 
     /** Kapıdan döndürülen misafir evine ulaşamadı: sessizlik sürerken görünmeden bekler. */
     fun retryHome(m: Mascot): Boolean {
-        if (!m.sentBack || !quiet()) return false
+        if (!m.sentBack || !quiet()) { m.sentBack = false; return false }   // artık görünüyor: "rahatsız" haberi gitmesin
         s.main.postDelayed({ s.returnHome(m) }, RETRY_HOME_AFTER_MS)
         return true
     }
@@ -207,7 +213,7 @@ class Extras(private val s: MascotService) {
     /** Sessizlik bitti: önce dosyalar (hepsi birden), sonra mesajlar (kişi kişi) kendi maskotumla gösterilir. */
     private fun showHeld() {
         val o = s.own
-        if (quiet() || s.hidden || o.away || o.busy || o.dragging || o.rocket != 0 || o.sayTo != null || o.sayText != null ||
+        if (quiet() || QuickActivity.open || s.hidden || o.away || o.busy || o.dragging || o.rocket != 0 || o.sayTo != null || o.sayText != null ||
             o.deliverPending || o.held.isNotEmpty() || !o.onGround()) return
         if (showing > 0) {                                     // baloncuk kapandı: gösterilenler artık saklanmaz
             held.subList(0, minOf(showing, held.size)).clear()
