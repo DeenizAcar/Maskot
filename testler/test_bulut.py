@@ -1,0 +1,445 @@
+r"""
+İnternet yolu uçtan uca: gerçek istemciler (PC'nin eski ve yeni sürümleri, Android'in Cloud.kt'si) yerel sunuculara karşı.
+
+    py testler/test_bulut.py                       # yeni sunucu + canlıdaki sunucunun kopyası
+    py testler/test_bulut.py TestYeni              # yalnızca yeni sunucu
+
+Yerel wrangler çalıştırır (test_sunucu.mjs gibi: ilk seferde npx indirir). CANLIYA İSTEK ATMAZ. Eski sürümler git geçmişinden okunur.
+Android bölümü derlenmiş uygulamayı ister (cd android; gradlew assembleDebug) ve Android Studio'nun Java'sıyla, telefonsuz çalışır;
+yoksa atlanır. Kullandığı portlar: 8790-8797.
+"""
+import atexit
+import glob
+import importlib.util
+import json
+import os
+import queue
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+import uuid
+
+KOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CANLI = "9413bff"                              # canlıdaki sunucunun kaynağı bu kayıttaki server/
+ESKILER = {"0.7": "v0.7", "0.8": "v0.8", "0.8.6": "v0.8.6", "0.8.8": "6dbcd36", "0.8.9": "9413bff"}
+ANA = tempfile.mkdtemp(prefix="maskot_bulut_test_")
+SURECLER = []
+
+
+def kapat():
+    for p in SURECLER:                         # yalnızca kendi başlattığımız süreç ağaçları
+        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+    for _ in range(20):
+        shutil.rmtree(ANA, ignore_errors=True)
+        if not os.path.exists(ANA):
+            break
+        time.sleep(0.25)
+
+
+atexit.register(kapat)
+
+
+def git(*a):
+    return subprocess.run(["git", "-C", KOK, *a], capture_output=True, check=True).stdout
+
+
+# ------------------------------------------------------------------ sunucular
+def sunucu(kaynak, port):
+    """kaynak: "yeni" ya da git kaydı. Yerel wrangler'da açar → adres."""
+    d = os.path.join(ANA, f"sunucu-{port}")
+    os.makedirs(os.path.join(d, "src"))
+    for y in ("wrangler.toml", "src/index.js"):
+        if kaynak == "yeni":
+            shutil.copy(os.path.join(KOK, "server", y), os.path.join(d, y))
+        else:
+            with open(os.path.join(d, y), "wb") as f:
+                f.write(git("show", f"{kaynak}:server/{y}"))
+    arg = ["dev", "--local", "--ip", "127.0.0.1", "--port", str(port), "--inspector-port", str(port + 1), "--log-level", "error"]
+    env = dict(os.environ, WRANGLER_SEND_METRICS="false", WRANGLER_HIDE_BANNER="true", CI="1", X_LOCAL_EXPLORER="false",
+               X_LOCAL_OBSERVABILITY="false")
+    w = os.environ.get("WRANGLER")
+    p = subprocess.Popen(["node", w, *arg] if w else "npx --yes wrangler " + " ".join(arg), cwd=d, env=env, shell=not w,
+                         stdout=open(os.path.join(d, "gunluk.txt"), "wb"), stderr=subprocess.STDOUT)
+    SURECLER.append(p)
+    url = f"http://127.0.0.1:{port}"
+    son = time.time() + 90
+    while time.time() < son and p.poll() is None:
+        try:
+            urllib.request.urlopen(url + "/", timeout=2)
+            return url
+        except OSError:
+            time.sleep(0.2)
+    raise RuntimeError(open(os.path.join(d, "gunluk.txt"), encoding="utf-8", errors="replace").read())
+
+
+class Kesici:
+    """Sunucunun önünde duran, istenince bağlantıyı koparan aracı. kes(yöntem, yol) → (yukarı, aşağı) kaç bayttan sonra
+    kopsun (None: hiç). Kopan istekler self.kesilen'de, hepsi self.gecen'de [(yöntem, yol, başlıklar)] birikir."""
+    def __init__(self, hedef, kes=lambda y, p: (None, None)):
+        self.hedef = ("127.0.0.1", int(hedef.rsplit(":", 1)[1]))
+        self.kes, self.gecen, self.kesilen = kes, [], []
+        self.s = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self.s.getsockname()[1]}"
+        threading.Thread(target=self._dinle, daemon=True).start()
+
+    def _dinle(self):
+        while True:
+            try:
+                threading.Thread(target=self._biri, args=(self.s.accept()[0],), daemon=True).start()
+            except OSError:
+                return
+
+    def _biri(self, i):
+        bas = b""
+        while b"\r\n\r\n" not in bas:
+            p = i.recv(65536)
+            if not p:
+                return i.close()
+            bas += p
+        satir, *b = bas.split(b"\r\n\r\n")[0].decode("latin-1").split("\r\n")
+        yontem, yol = satir.split()[:2]
+        istek = (yontem, yol, {k.lower(): v.strip() for k, v in (x.split(":", 1) for x in b)})
+        self.gecen.append(istek)
+        yukari, asagi = self.kes(yontem, yol)
+        d = socket.create_connection(self.hedef)
+
+        def kopar():
+            for x in (i, d):
+                try:
+                    x.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                x.close()
+
+        def akit(a, c, ilk, sinir):
+            n, p = 0, ilk
+            try:
+                while True:
+                    if p:
+                        n += len(p)
+                        if sinir is not None and n > sinir:
+                            self.kesilen.append(istek)
+                            c.sendall(p[:max(0, len(p) - (n - sinir))])
+                            time.sleep(0.05)
+                            break
+                        c.sendall(p)
+                    p = a.recv(65536)
+                    if not p:
+                        break
+            except OSError:
+                pass
+            kopar()
+        threading.Thread(target=akit, args=(i, d, bas, yukari), daemon=True).start()
+        akit(d, i, b"", asagi)
+
+
+# ------------------------------------------------------------------ istemciler
+_moduller, _kilit = {}, threading.Lock()
+
+
+def modul(surum):
+    with _kilit:
+        if surum not in _moduller:
+            yol = os.path.join(KOK, "maskot.py")
+            if surum != "yeni":
+                yol = os.path.join(ANA, f"maskot_{surum.replace('.', '_')}.py")
+                with open(yol, "wb") as f:
+                    f.write(git("show", f"{ESKILER[surum]}:maskot.py"))
+            eski, sys.argv = sys.argv, [yol]
+            try:
+                spec = importlib.util.spec_from_file_location("mk_" + surum.replace(".", "_"), yol)
+                mk = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mk)
+            finally:
+                sys.argv = eski
+            mk.local_ip = lambda: "0.0.0.0"          # sunucu bunu yerel adres saymaz: hep internet yolu sınanır
+            _moduller[surum] = mk
+        return _moduller[surum]
+
+
+def bekle(kosul, sn=10):
+    son = time.time() + sn
+    while time.time() < son:
+        r = kosul()
+        if r:
+            return r
+        time.sleep(0.02)
+    return None
+
+
+class PC:
+    def __init__(self, url, surum, ad):
+        self.mk, self.ad, self.surum = modul(surum), ad, surum
+        self.cfg = {"server": url, "id": uuid.uuid4().hex, "token": uuid.uuid4().hex * 2, "my_name": ad}
+        self.kutu, self.gelen = queue.Queue(), []
+        self.c = self.mk.Cloud(self.cfg, 5999, self.kutu)
+        self.id = getattr(self.c, "id", None) or self.cfg["id"]
+        threading.Thread(target=self._oku, daemon=True).start()
+
+    def _oku(self):
+        while True:
+            self.gelen.append(self.kutu.get())
+
+    def istek(self, yontem, yol, govde=None):
+        return self.c.request(yontem, yol, govde)
+
+    def bagli(self):
+        return self.c.connected
+
+    def gorur(self, kim):
+        return self.c.online.get(kim)
+
+    def gonder(self, kime, msg, dosyalar=()):
+        t = uuid.uuid4().hex
+        self.c.send(kime, msg, list(dosyalar), t)
+        return t
+
+    def sonuc(self, t):
+        return next(((e["ok"], e.get("why")) for e in list(self.gelen) if e.get("type") == "_sent" and e["token"] == t), None)
+
+    def maskotlar(self):
+        return [(e["ev"]["msgId"], e["ev"]["msg"], e["paths"]) for e in list(self.gelen) if e.get("type") == "_cloud_mascot"]
+
+    def onay(self, mid, ok=True):
+        self.c.ack(mid, ok)
+
+    def dosya_klasoru(self):
+        return ANA
+
+
+class Android:
+    """Kosu.java üzerinden, derlenmiş Cloud.kt."""
+    _cp = None
+
+    @classmethod
+    def hazir(cls):
+        if cls._cp is not None:
+            return cls._cp
+        jbr = os.environ.get("JAVA_HOME") or r"C:\Program Files\Android\Android Studio\jbr"
+        if not os.path.exists(os.path.join(jbr, "bin", "javac.exe")) or "Android" not in jbr:
+            jbr = r"C:\Program Files\Android\Android Studio\jbr"
+        sdk = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk")
+        sinif = os.path.join(KOK, "android", "app", "build", "tmp", "kotlin-classes", "debug")
+        kaynak = sorted(glob.glob(os.path.join(sdk, "sources", "android-*", "org", "json")))
+        jar = sorted(glob.glob(os.path.join(sdk, "platforms", "android-*", "android.jar")))
+        std = sorted(glob.glob(os.path.expanduser(
+            r"~\.gradle\caches\modules-2\files-2.1\org.jetbrains.kotlin\kotlin-stdlib\2.2.20\*\kotlin-stdlib-2.2.20.jar")))
+        if not (os.path.exists(os.path.join(jbr, "bin", "javac.exe")) and os.path.isdir(sinif) and kaynak and jar and std):
+            cls._cp = ()
+            return ()
+        kt = glob.glob(os.path.join(KOK, "android", "app", "src", "main", "java", "com", "agmaskotu", "*.kt"))
+        if max(map(os.path.getmtime, kt)) > max(os.path.getmtime(p) for p in glob.glob(os.path.join(sinif, "com", "agmaskotu", "*.class"))):
+            print("UYARI: Android sınıfları kaynaktan eski, önce 'gradlew assembleDebug' çalıştır", file=sys.stderr)
+        src, out = os.path.join(ANA, "jvm-src"), os.path.join(ANA, "jvm")
+        shutil.copytree(os.path.join(KOK, "testler", "android_jvm"), src)
+        os.makedirs(os.path.join(src, "org", "json"))
+        for p in glob.glob(os.path.join(kaynak[-1], "*.java")):          # Android'in kendi JSON kodu, işaretlemeleri çıkarılmış
+            s = open(p, encoding="utf-8").read()
+            s = re.sub(r"^import (android|libcore|static android)[^\n]*\n", "", s, flags=re.M)
+            s = re.sub(r"@(UnsupportedAppUsage|NonNull|Nullable|SystemApi)(\([^)]*\))?", "", s)
+            open(os.path.join(src, "org", "json", os.path.basename(p)), "w", encoding="utf-8").write(s)
+        cp = os.pathsep.join([out, sinif, *std, *os.environ.get("MASKOT_JAR", "").split(os.pathsep), jar[-1]])
+        r = subprocess.run([os.path.join(jbr, "bin", "javac.exe"), "-nowarn", "-encoding", "utf-8", "-d", out, "-cp", cp,
+                            *glob.glob(os.path.join(src, "**", "*.java"), recursive=True)], capture_output=True)
+        if r.returncode:
+            raise RuntimeError(r.stderr.decode("utf-8", "replace"))
+        cls._cp = (os.path.join(jbr, "bin", "java.exe"), cp)
+        return cls._cp
+
+    def __init__(self, url, surum, ad, klasor=None):
+        java, cp = self.hazir()
+        self.ad, self.surum, self.no = ad, "Android", 0
+        self.klasor = klasor or tempfile.mkdtemp(prefix="and_", dir=ANA)
+        self.p = subprocess.Popen([java, "-Dhttp.keepAlive=false", "-cp", cp, "Kosu", url, self.klasor, ad, "0.0.0.0:5999"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=open(os.path.join(self.klasor, "hata.txt"), "wb"))
+        SURECLER.append(self.p)
+        self.gelen = []
+        threading.Thread(target=self._oku, daemon=True).start()
+        self.id = bekle(lambda: self._bul("hazir"), 20)["id"]
+
+    def _oku(self):
+        for s in self.p.stdout:
+            self.gelen.append(json.loads(s))
+
+    def _bul(self, tur, **k):
+        return next((e for e in list(self.gelen) if e["tur"] == tur and all(e.get(a) == v for a, v in k.items())), None)
+
+    def komut(self, **k):
+        self.no += 1
+        self.p.stdin.write((json.dumps(dict(k, no=self.no)) + "\n").encode())
+        self.p.stdin.flush()
+        return self.no
+
+    def istek(self, yontem, yol, govde=None):
+        n = self.komut(**{"is": "istek", "yontem": yontem, "yol": yol, "govde": govde})
+        r = bekle(lambda: self._bul("yanit", no=n), 20)
+        return r["durum"], r["j"]
+
+    def bagli(self):
+        son = [e["ev"]["type"] for e in list(self.gelen) if e["tur"] == "olay" and e["ev"]["type"] in ("connected", "disconnected")]
+        return bool(son) and son[-1] == "connected"
+
+    def gorur(self, kim):
+        n = self.komut(**{"is": "cevrimici", "kime": kim})
+        return bekle(lambda: self._bul("cevrimici", no=n), 5)["var"]
+
+    def gonder(self, kime, msg, dosyalar=()):
+        return self.komut(**{"is": "gonder", "kime": kime, "msg": msg, "dosyalar": list(dosyalar)})
+
+    def sonuc(self, t):
+        e = self._bul("sonuc", no=t)
+        return e and (e["ok"], e["neden"])
+
+    def maskotlar(self):
+        return [(e["ev"]["msgId"], e["ev"]["msg"], e["yollar"]) for e in list(self.gelen) if e["tur"] == "maskot"]
+
+    def onay(self, mid, ok=True):
+        self.komut(**{"is": "onay", "msgId": mid, "ok": ok})
+
+
+def istemci(url, surum, ad):
+    return (Android if surum == "Android" else PC)(url, surum, ad)
+
+
+def esles(a, b):
+    assert bekle(a.bagli) and bekle(b.bagli), f"{a.surum}/{b.surum} bağlanamadı"
+    s, k = a.istek("POST", "/pair/create", {"name": a.ad})
+    assert s == 200, k
+    s, r = b.istek("POST", "/pair/join", {"code": k["code"], "name": b.ad})
+    assert s == 200, r
+    assert bekle(lambda: a.gorur(b.id) and b.gorur(a.id)), f"{a.surum}/{b.surum} birbirini çevrimiçi görmedi"
+
+
+def dosya(boyut, ad="a.bin"):
+    yol = os.path.join(tempfile.mkdtemp(dir=ANA), ad)
+    with open(yol, "wb") as f:
+        f.write(os.urandom(boyut))
+    return yol
+
+
+def ayni(p, q):
+    with open(p, "rb") as f, open(q, "rb") as g:
+        return f.read() == g.read()
+
+
+def maskot(a, **ek):
+    return dict({"type": "mascot", "owner": a.id, "cloud": a.id, "port": 5999, "y": 0.5, "vx": 8, "vy": 0, "color": "mavi",
+                 "sid": uuid.uuid4().hex}, **ek)
+
+
+def gidis(a, b, dosyalar=(), **ek):
+    """a → b: varış, içerik, onay ve gönderenin sonucu."""
+    once = len(b.maskotlar())
+    t = a.gonder(b.id, maskot(a, **ek), dosyalar)
+    assert bekle(lambda: len(b.maskotlar()) > once or (a.sonuc(t) and not a.sonuc(t)[0]), 30), "varmadı"
+    assert len(b.maskotlar()) > once, a.sonuc(t)
+    mid, msg, yollar = b.maskotlar()[once]
+    assert len(yollar) == len(dosyalar) and all(ayni(p, q) for p, q in zip(dosyalar, yollar)), "dosya bozuk"
+    for k, v in ek.items():
+        assert msg.get(k) == v, f"{k}: {msg.get(k)!r}"
+    b.onay(mid)
+    assert bekle(lambda: a.sonuc(t)), "gönderen sonucu öğrenemedi"
+    assert a.sonuc(t)[0] is True, a.sonuc(t)
+    return msg
+
+
+class Ortak:
+    KAYNAK = PORT = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.url = sunucu(cls.KAYNAK, cls.PORT)
+
+    def cift(self, x="yeni", y="yeni"):
+        if "Android" in (x, y) and not Android.hazir():
+            self.skipTest("derlenmiş Android uygulaması ya da Android Studio yok")
+        a, b = istemci(self.url, x, "Ali " + x), istemci(self.url, y, "Ayşe " + y)
+        esles(a, b)
+        return a, b
+
+    def test_surumler_birbiriyle(self):
+        """Her sürüm bu sunucuda, yeni PC ile iki yönde: dosyasız, dosyalı (0 bayt ve 3 MB) ve klasör işaretli gidiş."""
+        ciftler = [(e, "yeni") for e in [*ESKILER, "yeni"]] + [("0.7", "0.8.9")]
+        if Android.hazir():
+            ciftler += [("Android", "yeni"), ("Android", "0.8.6"), ("Android", "Android")]
+        hata, kalan = {}, []
+        for s in {x for c in ciftler for x in c} - {"Android"}:
+            modul(s)                                # yükleme sırayla (sys.argv değişiyor)
+
+        def dene(x, y):
+            try:
+                a, b = self.cift(x, y)
+                for p, q in ((a, b), (b, a)):
+                    gidis(p, q, say="merhaba ğüşİ 👋", say_id="x1")
+                    gidis(p, q, [dosya(3 * 1048576 + 17), dosya(0, "boş dosya.txt")])
+            except (Exception, AssertionError) as e:
+                hata[f"{x} ↔ {y}"] = repr(e)
+        for c in ciftler:
+            t = threading.Thread(target=dene, args=c)
+            t.start()
+            kalan.append(t)
+        for t in kalan:
+            t.join()
+        self.assertEqual(hata, {})
+
+
+    def test_kopan_inis_yeniden_denenir(self):
+        """SU-31: inerken bir kez kopan dosya (yarım yanıt) yeniden denenir ve sağlam gelir."""
+        self.sirayla(lambda s: self.kopan_inis(s), ("yeni", "Android"))
+
+    def kopan_inis(self, surum):
+        kez = []
+        k = Kesici(self.url, lambda y, p: (None, 1_000_000) if p.startswith("/file/") and not kez and not kez.append(1) else (None, None))
+        a, b = PC(self.url, "yeni", "Ali"), istemci(k.url, surum, "Ayşe")
+        esles(a, b)
+        gidis(a, b, [dosya(3 * 1048576)])
+        self.assertEqual(len(k.kesilen), 1)
+
+    def test_yeniden_yollanan_maskot_ikiz_olmaz(self):
+        """SU-32: onaylanmadan bağlantı yenilenirse sunucu maskotu yeniden yollar; ikinci kez gösterilmez."""
+        self.sirayla(self.ikiz, ("Android",))
+
+    def ikiz(self, surum):
+        a, b = self.cift("yeni", surum)
+        a.gonder(b.id, maskot(a, say="bir"))
+        self.assertTrue(bekle(lambda: b.maskotlar()))
+        b.komut(**{"is": "ag"})
+        self.assertTrue(bekle(lambda: sum(e["tur"] == "olay" and e["ev"]["type"] == "connected" for e in list(b.gelen)) == 2))
+        time.sleep(0.5)
+        self.assertEqual(len(b.maskotlar()), 1)
+
+    def sirayla(self, f, surumler):
+        for s in surumler:
+            if s == "Android" and not Android.hazir():
+                continue
+            with self.subTest(s):
+                f(s)
+
+
+class TestYeni(Ortak, unittest.TestCase):
+    KAYNAK, PORT = "yeni", 8790
+
+
+class TestCanlininKopyasi(Ortak, unittest.TestCase):
+    KAYNAK, PORT = CANLI, 8794
+
+
+if __name__ == "__main__":
+    for akis in (sys.stdout, sys.stderr):
+        akis.reconfigure(encoding="utf-8", errors="replace")
+    if len(sys.argv) == 1:                     # iki sunucu yan yana, ayrı süreçlerde
+        surec = [subprocess.Popen([sys.executable, os.path.abspath(__file__), s], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                 for s in ("TestYeni", "TestCanlininKopyasi")]
+        for p in surec:
+            print(p.communicate()[0].decode("utf-8", "replace"))
+        kapat()
+        sys.stdout.flush()
+        os._exit(any(p.returncode for p in surec))
+    unittest.main(warnings="ignore", verbosity=2)

@@ -146,7 +146,8 @@ class Cloud(
     private fun session() {
         val url = URL(base)
         val port = if (url.port > 0) url.port else 443
-        val s = SSLSocketFactory.getDefault().createSocket(url.host, port)
+        val s = if (url.protocol == "http") Socket(url.host, port)      // yalnızca testte: adres derlemeye gömülü ve https
+                else SSLSocketFactory.getDefault().createSocket(url.host, port)
         sock = s
         s.soTimeout = 15000
         // düz SSLSocket sertifikanın BU sunucuya ait olduğuna bakmaz: araya giren biri gizli anahtarı alabilirdi
@@ -254,23 +255,24 @@ class Cloud(
     // ---------------------------------------------------- alma
     private fun download(ev: JSONObject) {
         val msgId = ev.optString("msgId")
-        synchronized(taken) { taken[msgId] }?.let { ack(msgId, it); return }
+        val known = synchronized(taken) { if (msgId in taken) true to taken[msgId] else { taken[msgId] = null; false to null } }
+        if (known.first) {                         // sunucu yeniden yolladı: hâlâ iniyorsa bekle, bittiyse yalnızca yanıtla
+            known.second?.let { ack(msgId, it) }
+            return
+        }
         val arr = ev.optJSONObject("msg")?.optJSONArray("files") ?: JSONArray()
         val dir = File(cacheDir, "in_" + UUID.randomUUID().toString().take(8))
         val files = mutableListOf<File>()
         val folders = mutableListOf<String>()
         try {
             if (arr.length() > 0) dir.mkdirs()
+            val total = (0 until arr.length()).sumOf { arr.optJSONObject(it)?.optLong("size", 0)?.coerceAtLeast(0) ?: 0L }
+            if (total > 0 && total > cacheDir.usableSpace / 2) throw IOException("yer yok")   // kopyalanırken iki katı yer ister
             for (i in 0 until arr.length()) {
                 val info = arr.optJSONObject(i) ?: JSONObject()
                 val f = uniqueFile(dir, safeName(info.optString("name", "dosya")))
                 if (info.optBoolean("folder")) folders.add(f.name)
-                val c = URL("$base/file/$msgId/$i").openConnection() as HttpURLConnection
-                c.auth()
-                if (c.responseCode != 200) throw IOException("indirilemedi")
-                c.inputStream.use { inp -> f.outputStream().use { inp.copyTo(it, 65536) } }
-                c.disconnect()
-                if (f.length() != info.optLong("size", f.length())) throw IOException("yarım indi")
+                fetch("/file/$msgId/$i", f, info.optLong("size", -1))
                 files.add(f)
             }
             if (files.isNotEmpty()) Net.received(dir, files, folders)
@@ -280,6 +282,27 @@ class Cloud(
             return
         }
         main.post { onMascot(ev, files) }
+    }
+
+    /** Dosyayı indirir. Bağlantı koparsa iki kez daha dener; boyutu tutmayan dosya sağlam sayılmaz (PC ile aynı). */
+    private fun fetch(path: String, dest: File, size: Long) {
+        for (wait in longArrayOf(2000, 5000, -1)) {
+            var status = 0
+            try {
+                val c = URL(base + path).openConnection() as HttpURLConnection
+                try {
+                    c.auth()
+                    status = c.responseCode
+                    if (status != 200) throw IOException("indirilemedi ($status)")
+                    c.inputStream.use { inp -> dest.outputStream().use { inp.copyTo(it, 65536) } }
+                } finally { c.disconnect() }
+                if (size >= 0 && dest.length() != size) throw IOException("yarım indi")
+                return
+            } catch (e: IOException) {
+                if (wait < 0 || status in 300..499) throw e      // 404: sunucuda artık yok
+                Thread.sleep(wait)
+            }
+        }
     }
 
     /** Teslim aldığımızı bildirir; ulaşmazsa gönderenin maskotu boşuna geri döner, o yüzden yeniden dener (PC ile aynı). */
@@ -292,7 +315,7 @@ class Cloud(
             }
         }
     }
-    private val taken = LinkedHashMap<String, Boolean>()       // yanıtladığımız gelişler: aynısı yeniden gelirse yalnızca yanıtla
+    private val taken = LinkedHashMap<String, Boolean?>()      // gelişler → sonuç (null: iniyor); aynısı yeniden gelirse ikizi olmasın
 
     // ---------------------------------------------------- gönderme
     fun send(to: String, msg: JSONObject, files: List<Pair<File, String>>, progress: ((Long) -> Unit)?,

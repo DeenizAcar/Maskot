@@ -179,16 +179,19 @@ Kalan zayıflık: buluta **hiç bağlanmamış** birinin kimliğini, aynı ağda
 
 ---
 
-## İstemci bulguları (sunucuda düzeltilemez, dokunulmadı)
+## İstemci bulguları ve son durumları
 
-| No | Önem | Yer | Sorun | Öneri |
-|---|---|---|---|---|
-| SU-30 | orta | maskot.py:72, 1226; Cloud.kt:302 | Gönderen commit'ten 300 sn sonra vazgeçiyor. Karşıda indirme daha uzun sürerse (95 MB, ~2,5 Mbit/s altı) dosya iki tarafta da kalır, maskot ikiye çıkar (okumayla) | Süreyi boyuta göre uzat: `300 + toplam / 100_000` sn |
-| SU-31 | orta | maskot.py:1170 | Yalnızca `OSError, KeyError` yakalanıyor. Yarım kesilen yanıt `IncompleteRead` verebilir, bu `OSError` değil (doğrulandı): iş parçacığı onay göndermeden ölür | `except (OSError, KeyError, ValueError, http.client.HTTPException)`; inen boyutu `info["size"]` ile karşılaştır |
-| SU-32 | orta | maskot.py:1146-1160; Cloud.kt `handle` | Aynı `msgId` iki kez gelirse iki maskot olur | Son 50 `msgId`'yi tut; tekrar geleni yalnızca onayla |
-| SU-33 | düşük | maskot.py:1176; Cloud.kt:266 | Onay isteği başarısız olursa yeniden denenmiyor (okumayla) | 2, 5, 15 sn sonra yeniden dene |
-| SU-34 | orta | maskot.py:625 | Yarım emoji içeren mesaj ayar kaydını kilitliyor; aynı ağ yolu sunucudan geçmez (doğrulandı) | `open(..., errors="replace")` ve gelen yazıyı temizle |
-| SU-35 | düşük | Cloud.kt:165 | Ekran kapalıyken ping duruyor olabilir (okumayla) | Gerçek telefonda ölç; sonra SU-05'teki 15 dakika kısaltılabilir |
+PC satırları 0.8.9'da yapılmıştı; hepsi 23.12.2026'da yeniden doğrulandı, Android'deki eksikler tamamlandı.
+Sınama: `testler/test_ag.py` (PC) ve `testler/test_bulut.py` (gerçek PC sınıfı ile derlenmiş `Cloud.kt`, yerel sunucuya karşı).
+
+| No | Önem | Sorun | Durum |
+|---|---|---|---|
+| SU-30 | orta | Gönderen commit'ten 300 sn sonra vazgeçiyor; karşıda indirme daha uzun sürerse maskot ikiye çıkar | **Yapıldı** (0.8.9): iki tarafta da `300 + toplam / 100.000` sn |
+| SU-31 | orta | Yarım kesilen yanıt (`IncompleteRead`) iş parçacığını onay göndermeden öldürüyor | **Yapıldı**: PC 0.8.9'da; Android'de kopan inişin iki kez daha denenmesi ve inmeden önce boş yer denetimi şimdi eklendi |
+| SU-32 | orta | Aynı `msgId` iki kez gelirse iki maskot olur | **Yapıldı**: PC 0.8.9'da; Android yalnızca bitmiş olanı tanıyordu, hâlâ inmekte olanı da tanıyor |
+| SU-33 | düşük | Onay isteği başarısız olursa yeniden denenmiyor | **Yapıldı** (0.8.9): iki tarafta da 2, 5, 15, 30 sn |
+| SU-34 | orta | Yarım emoji içeren mesaj ayar kaydını kilitliyor | **Yapıldı** (0.8.9): gelen veri `clean`'den geçiyor, kayıt `errors="replace"`. Android'de Java yarım emojiyi yazarken "?" yapıyor, kilitlenme yok |
+| SU-35 | düşük | Ekran kapalıyken ping duruyor olabilir (`Cloud.kt`) | **Ölçülemedi**: ekranı kapalı gerçek telefon ister. Sunucudaki 15 dakikalık telefon payı (SU-05) bu yüzden duruyor |
 
 ## Öneriler (tasarım kararı, yapılmadı)
 
