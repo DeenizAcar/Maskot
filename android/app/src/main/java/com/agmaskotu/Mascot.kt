@@ -89,6 +89,8 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     var sayText: String? = null                       // misafir: söyleyeceği mesaj
     var sayFrom = ""
     var sayMname = ""                                 // kendi maskotum sessizken gelen mesajı söylerken: getirenin adı
+    var react = ""                                    // misafire verilen (ya da maskotumun getirdiği) tepki
+    var reactUntil = 0L
     var sentBack = false                              // misafir: sessizlikte kapıdan döndürüldü (hiç görünmedi)
     var sayId = ""                                    // misafir: mesajın gönderendeki kimliği (dönerken bildirilir)
     var saySeen = false                               // misafir: mesaja dokunuldu mu
@@ -220,7 +222,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     fun onTouch(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (busy) return true
+                if (busy) { s.extras.openReact(this); return true }
                 lastTouch = now()
                 s.extras.untap()                          // dokunup hemen fırlatınca mesaj kutusu açılmasın
                 dragging = true; walkDir = 0; chute = false

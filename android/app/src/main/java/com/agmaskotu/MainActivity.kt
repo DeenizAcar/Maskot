@@ -767,7 +767,8 @@ class MainActivity : Activity(), AppState.CloudListener {
             val okv = if (e.isNull("ok")) null else e.optBoolean("ok")
             val meta = (if (out) "Sen → ${e.optString("who")}" else e.optString("who")) + "  ·  " +
                 fmt.format(java.util.Date(e.optLong("t") * 1000)) +
-                (if (out) "  ·  " + if (e.optBoolean("seen")) "✓✓ görüldü" else when (okv) { true -> "✓ iletildi"; false -> "✗ gitmedi"; else -> "gidiyor…" } else "")
+                (if (out) "  ·  " + if (e.optBoolean("seen")) "✓✓ görüldü" else when (okv) { true -> "✓ iletildi"; false -> "✗ gitmedi"; else -> "gidiyor…" } +
+                    (REACTIONS[e.optString("react")]?.let { "  " + it.text } ?: "") else "")
             val g = if (out) Gravity.END else Gravity.START
             msgLogBox.addView(tv(meta, 11f).apply { gravity = g; setTextColor(0xFF8A8178.toInt()) },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))

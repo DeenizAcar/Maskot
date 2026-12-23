@@ -52,10 +52,63 @@ const val QUIET_MAX = 24 * 3600         // saat değişse bile sessizlik bundan 
 
 /** Maskotun üstüne eklenen rozetler: Extras.look() bitleri. */
 const val LOOK_MOON = 1
+const val LOOK_REACT = 2                 // sonraki iki bit: hangi tepki (REACTIONS sırası)
 private const val ACT_HIDE = "gizle"
 private const val ACT_QUIET = "sessiz"
 val MOON = listOf("..MMM..", ".MMM...", "MMM....", "MMM....", "MMMM..M", ".MMMMM.", "..MMM..")
 val MOON_RUNS = runsOf(MOON, mapOf('M' to 0xFFF2C230.toInt()))
+
+/** Tepkiler (Y-15), PC ile aynı: dönüş iletisindeki ad → yazı ve çizim. */
+class Reaction(val text: String, val lines: List<String>) {
+    val runs = runsOf(lines, REACTION_COLORS)
+}
+private val REACTION_COLORS = mapOf('R' to 0xFFE23B5B.toInt(), 'W' to 0xFFFFFFFF.toInt(), 'Y' to 0xFFFFCC33.toInt(), 'K' to 0xFF4A2B10.toInt(), 'B' to 0xFF3D7FD9.toInt(), 'S' to 0xFFFFD49A.toInt())
+val REACTIONS = linkedMapOf(
+    "heart" to Reaction("❤", listOf(".RR...RR.", "RWRR.RRRR", "RWRRRRRRR", "RRRRRRRRR", ".RRRRRRR.", "..RRRRR..", "...RRR...", "....R....")),
+    "laugh" to Reaction("😂", listOf("..YYYYY..", ".YYYYYYY.", "YKKYYYKKY", "YYYYYYYYY", "BYKKKKKYB", "BYKWWWKYB", ".YYKKKYY.", "..YYYYY..")),
+    "like" to Reaction("👍", listOf("....SS...", "....SS...", "...SSS...", "BBSSSSSS.", "BBSSSSSSS", "BBSSSSSS.", "BBSSSSSSS", "BBSSSSSS.")),
+)
+
+/** Misafire dokununca üstünde çıkan üç tepki düğmesi. Birkaç saniye dokunulmazsa kapanır. */
+@android.annotation.SuppressLint("ViewConstructor")
+class ReactBar(private val s: MascotService, val m: Mascot, private val onPick: (String) -> Unit) {
+    private val until = now() + 6000
+    private val view = reactRow(s, (4 * s.density).toInt(), 10) { onPick(it) }.apply {
+        val p = (6 * s.density).toInt()
+        setPadding(p, p, p, p)
+        background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(0xFFFFFDF8.toInt()); cornerRadius = 12 * s.density; setStroke((2 * s.density).toInt(), 0xFF2B2B2B.toInt())
+        }
+        measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+    }
+    private val lp = s.overlayParams(view.measuredWidth, view.measuredHeight, touchable = true)
+    private var shown = false
+
+    /** false: kapandı. */
+    fun place(): Boolean {
+        if (m.away || m.rocket != 0 || m.sayBubble != null || s.fsHidden || now() > until) { close(); return false }
+        val x = (m.x + s.spriteW / 2f - lp.width / 2f).toInt().coerceIn(s.L, maxOf(s.L, s.R - lp.width))
+        val y = maxOf(s.T, (m.y - s.canopyH * 0.6f - lp.height).toInt())
+        if (shown && x == lp.x && y == lp.y) return true
+        lp.x = x; lp.y = y
+        try { if (shown) s.wm.updateViewLayout(view, lp) else { s.wm.addView(view, lp); shown = true } } catch (_: Exception) {}
+        return true
+    }
+
+    fun close() { if (shown) try { s.wm.removeView(view) } catch (_: Exception) {}; shown = false }
+}
+
+/** Yan yana tepki düğmeleri (baloncukta ve ReactBar'da). */
+fun reactRow(ctx: android.content.Context, scale: Int, gapDp: Int, pick: (String) -> Unit) = LinearLayout(ctx).apply {
+    val gap = (gapDp * ctx.resources.displayMetrics.density).toInt()
+    for ((key, r) in REACTIONS) addView(SpriteView(ctx, r.runs, scale).apply {
+        contentDescription = r.text
+        setOnClickListener { pick(key) }
+    }, LinearLayout.LayoutParams(9 * scale, 8 * scale).apply { setMargins(gap / 2, 0, gap / 2, 0) })
+}
+
+private val REACT_KEYS = REACTIONS.keys.toList()
+private val REACT_RUNS = REACTIONS.values.map { it.runs }
 
 /** Servisin yeni özellikleri: dokunma, döngüdeki küçük işler, sessizlik. */
 class Extras(private val s: MascotService) {
@@ -66,19 +119,55 @@ class Extras(private val s: MascotService) {
     fun step() {
         if (cfg.quietUntil != 0.0 && !quiet()) quietEnd()
         if (held.isNotEmpty()) showHeld()
+        bar?.let { if (!it.place()) bar = null }
     }
 
     /** Maskotun ek görünümü (LOOK_... bitleri). */
-    fun look(m: Mascot): Int = if (m.isOwn && timed()) LOOK_MOON else 0
+    fun look(m: Mascot): Int {
+        var v = if (m.isOwn && timed()) LOOK_MOON else 0
+        if (m.react.isNotEmpty() && (!m.isOwn || now() < m.reactUntil)) v = v or LOOK_REACT or (REACT_KEYS.indexOf(m.react) shl 2)
+        return v
+    }
 
     /** Rozet pencerenin yukarı uzamasını gerektiriyor mu? */
-    fun tall(m: Mascot) = look(m) and LOOK_MOON != 0
+    fun tall(m: Mascot) = look(m) and (LOOK_MOON or LOOK_REACT) != 0
 
     fun draw(m: Mascot, c: android.graphics.Canvas, p: android.graphics.Paint, top: Int) {
         val look = look(m)
         if (look == 0 || top == 0) return
         val ds = s.S * 0.6f
-        if (look and LOOK_MOON != 0) drawRuns(c, p, MOON_RUNS, 0f, top - MOON.size * ds - s.S * 0.4f, ds)   // başın sol üstü
+        if (look and LOOK_REACT != 0) drawRuns(c, p, REACT_RUNS[look shr 2 and 3], 0f, top - 8 * ds - s.S * 0.4f, ds)
+        else if (look and LOOK_MOON != 0) drawRuns(c, p, MOON_RUNS, 0f, top - MOON.size * ds - s.S * 0.4f, ds)   // başın sol üstü
+    }
+
+    // ---- tepkiler (Y-15)
+    private var bar: ReactBar? = null
+
+    /** Misafire dokunuldu: üstünde kalp, gülen yüz, beğeni çıkar. Mesaj baloncuğunda zaten vardır. */
+    fun openReact(m: Mascot) {
+        if (m.isOwn || m.away || m.rocket != 0 || m.sayBubble != null || m.sayText != null) return
+        closeBar()
+        bar = ReactBar(s, m) { react(m, it); closeBar() }
+        s.wake()
+    }
+
+    fun closeBar() { bar?.close(); bar = null }
+
+    fun react(m: Mascot, key: String) { m.react = key; m.lastTouch = now(); s.wake() }
+
+    private fun reacted(msg: JSONObject, who: String) {
+        val r = REACTIONS[msg.optString("react")] ?: return
+        val said = msg.optString("said")
+        s.cfg.msgLog.firstOrNull { said.isNotEmpty() && it.optString("id") == said && it.optString("dir") == "out" }?.let {
+            it.put("react", msg.optString("react"))
+            s.cfg.save()
+            AppState.ui?.messagesChanged()
+        }
+        s.main.postDelayed({
+            s.own.react = msg.optString("react"); s.own.reactUntil = now() + 8000
+            s.toast("$who: ${r.text}")
+            s.wake()
+        }, 2500)
     }
 
     // ---- hızlı mesaj (Y-03)
@@ -87,7 +176,8 @@ class Extras(private val s: MascotService) {
     /** Tek dokunma. İkincisi ayarları açtığı için o gelmeyecek kadar beklenir. */
     fun tapped(m: Mascot) {
         s.main.removeCallbacks(quick)
-        if (m.isOwn && cfg.flags["quick_msg"] == true) s.main.postDelayed(quick, 380)
+        if (!m.isOwn) openReact(m)
+        else if (cfg.flags["quick_msg"] == true) s.main.postDelayed(quick, 380)
     }
 
     fun untap() = s.main.removeCallbacks(quick)
@@ -195,7 +285,10 @@ class Extras(private val s: MascotService) {
     }
 
     /** Eve dönen misafirin sahibine götürdüğü isteğe bağlı bilgiler (eski sürümler yok sayar). */
-    fun homeExtra(m: Mascot, msg: JSONObject) { if (m.sentBack) msg.put("quiet", true) }
+    fun homeExtra(m: Mascot, msg: JSONObject) {
+        if (m.sentBack) msg.put("quiet", true)
+        if (m.react.isNotEmpty()) msg.put("react", m.react)
+    }
 
     /** Kapıdan döndürülen misafir evine ulaşamadı: sessizlik sürerken görünmeden bekler. */
     fun retryHome(m: Mascot): Boolean {
@@ -206,6 +299,7 @@ class Extras(private val s: MascotService) {
 
     /** Maskotum eve döndü: karşıdan getirdiği isteğe bağlı haberler. */
     fun cameHome(msg: JSONObject, who: String) {
+        reacted(msg, who)
         if (msg.opt("quiet") == true) s.main.postDelayed({
             s.toast("$who şu an rahatsız edilmek istemiyor; götürdüklerimi sonra görecek") }, 1500)
     }

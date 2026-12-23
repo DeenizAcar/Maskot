@@ -134,6 +134,9 @@ class SayBubble(private val s: MascotService, private val m: Mascot, sender: Str
                 setPadding(0, (4 * d).toInt(), (16 * d).toInt(), (2 * d).toInt())
                 setOnClickListener { s.openSettings(replyTo = sender); tapped() }
             })
+            gravity = Gravity.CENTER_VERTICAL
+            addView(View(s), LinearLayout.LayoutParams(0, 1, 1f))
+            if (!m.isOwn) addView(reactRow(s, (2.4f * d).toInt(), 10) { s.extras.react(m, it); tapped() })
             addView(View(s), LinearLayout.LayoutParams(0, 1, 1f))
             addView(TextView(s).apply {
                 this.text = "kapat ✕"; setTextColor(Color.GRAY); textSize = 13f; gravity = Gravity.END

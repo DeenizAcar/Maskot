@@ -195,6 +195,7 @@ class MascotService : Service() {
         }
         if (::net.isInitialized) net.stop()
         if (::cloud.isInitialized) cloud.stop()
+        if (::extras.isInitialized) extras.closeBar()
         mascots.toList().forEach { it.sayBubble?.close(); it.detach() }
         // yuttuklarının kopyaları silinir; arkadaşın getirdiği (alındı denmiş) dosyalar ise kaydedilir
         mascots.forEach { m -> FileUtil.deleteAll((m.files + m.held).filter { !Net.isReceived(it.first) }) }

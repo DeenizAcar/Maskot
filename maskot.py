@@ -1861,6 +1861,7 @@ class Mascot:
         self.say_id = ""              # misafir: mesajın gönderendeki kimliği (dönerken geri bildirilir)
         self.say_seen = False         # misafir: mesaja dokunuldu mu
         self.say_bubble = None
+        self.react, self.react_until = None, 0        # misafire verilen (ya da maskotumun getirdiği) tepki
         self.drawn = None             # ekrandaki görünüm (poz); aynıysa yeniden çizilmez
         self.drawn_at = None          # pencerenin ekrandaki yeri
         self.sent = []                # yolda giden dosyalar (o sırada yutulan yenileri karışmasın)
@@ -2157,6 +2158,7 @@ class Mascot:
             self.perched = None                       # yazının üstünden ya da zıplarken yakalandı:
             self.scripted = False                     # normal sürükleme
         if self.busy:
+            self.app.extras.open_react(self)
             return
         self.last_touch = time.time()
         self.app.extras.unclick()                     # tıklayıp hemen fırlatınca mesaj kutusu açılmasın
@@ -3017,8 +3019,9 @@ class Settings:
             except (TypeError, ValueError, OSError, OverflowError):
                 when = "?"
             if e.get("dir") == "out":
+                got = REACTION_TEXT.get(e.get("react"), "") if isinstance(e.get("react"), str) else ""
                 state = "✓✓ görüldü" if e.get("seen") else {True: "✓ iletildi", False: "✗ gitmedi"}.get(e.get("ok"), "gidiyor…")
-                lt.insert("end", f"Sen → {e.get('who', '?')}  ·  {when}  ·  {state}\n", "meta_out")
+                lt.insert("end", f"Sen → {e.get('who', '?')}  ·  {when}  ·  {state}{'  ' + got if got else ''}\n", "meta_out")
                 insert_linked(lt, f"{e.get('text', '')}\n", ("body_out",), self.app.open_link)
                 if e.get("ok") is True and self.sending and e.get("id") == self.sending:
                     self.sending = None
@@ -4759,6 +4762,12 @@ class SayBubble:
         y += th + 6
         reply = c.create_text(x, y, text="↩ cevap yaz", anchor="nw", font=("Segoe UI", 9, "underline"),
                               fill="#3d7fd9", activefill="#1f4f99")
+        if not m.is_own:                                   # tepki (Y-15); tıklayınca baloncuk da kapanır
+            for i, (key, rows) in enumerate(REACTIONS.items()):
+                left = 104 + i * 30
+                c.create_rectangle(left - 5, y - 2, left + 23, y + 18, fill="#fffdf8", width=0, tags=("react", key))
+                draw_art(c, rows, REACTION_COLORS, left, y, 2, ("react", key))
+                c.tag_bind(key, "<Button-1>", lambda e, k=key: app.extras.react(m, k))
         c.create_text(self.W - self.PADX, y, text="kapat ✕", anchor="ne", font=("Segoe UI", 9), fill="#888")
         body_b = c.bbox(reply)[3] + 8
         self.H = body_b + self.TAIL + 2
@@ -5295,6 +5304,43 @@ MOON = [
 MOON_COLORS = {"M": "#f2c230"}
 
 
+# Tepkiler (Y-15): dönüş iletisindeki ad → çizim. Bilinmeyen ad yok sayılır.
+REACTIONS = {
+    "heart": [
+        ".RR...RR.",
+        "RWRR.RRRR",
+        "RWRRRRRRR",
+        "RRRRRRRRR",
+        ".RRRRRRR.",
+        "..RRRRR..",
+        "...RRR...",
+        "....R....",
+    ],
+    "laugh": [
+        "..YYYYY..",
+        ".YYYYYYY.",
+        "YKKYYYKKY",
+        "YYYYYYYYY",
+        "BYKKKKKYB",
+        "BYKWWWKYB",
+        ".YYKKKYY.",
+        "..YYYYY..",
+    ],
+    "like": [
+        "....SS...",
+        "....SS...",
+        "...SSS...",
+        "BBSSSSSS.",
+        "BBSSSSSSS",
+        "BBSSSSSS.",
+        "BBSSSSSSS",
+        "BBSSSSSS.",
+    ],
+}
+REACTION_COLORS = {"R": "#e23b5b", "W": "#ffffff", "Y": "#ffcc33", "K": "#4a2b10", "B": "#3d7fd9", "S": "#ffd49a"}
+REACTION_TEXT = {"heart": "❤", "laugh": "😂", "like": "👍"}
+
+
 def double_click_ms():
     return U32.GetDoubleClickTime() or 500
 
@@ -5302,7 +5348,10 @@ def double_click_ms():
 def extra_art(extra, px, art, mid):
     """Maskotun üstüne eklenen küçük çizimler. extra: Extras.look'un döndürdüğü özet (tek harfli parçalar).
     px: gövde ızgarasına, art: piksel ölçüsüyle serbest yere çizer. Rozetler başın sol üstünde durur."""
-    if "moon" in extra:
+    react = next((REACTIONS[p[1]] for p in extra if p[0] == "react"), None)
+    if react:
+        art(react, REACTION_COLORS, AIR_X + 1, CANOPY_H - len(react) * 3 - 2, 3)
+    elif "moon" in extra:
         art(MOON, MOON_COLORS, AIR_X + 1, CANOPY_H - len(MOON) * 3 - 2, 3)
 
 
@@ -5534,6 +5583,59 @@ class QuickBox:
             self.app.extras.quick = None
             self.win.destroy()
         return True
+
+
+def draw_art(c, rows, colors, x, y, s, tags=()):
+    """Piksel resmi bir Tk tuvaline çizer."""
+    for r, line in enumerate(rows):
+        for col, n, ch in runs(line, colors):
+            c.create_rectangle(x + col * s, y + r * s, x + (col + n) * s, y + (r + 1) * s, fill=colors[ch], width=0, tags=tags)
+
+
+class ReactBar:
+    """Misafire tıklayınca üstünde çıkan üç tepki düğmesi (Y-15). Birkaç saniye dokunulmazsa kapanır."""
+    S = 3
+
+    def __init__(self, app, m):
+        self.app, self.m, self.until, self.at = app, m, time.time() + 6, None
+        w = self.win = tk.Toplevel(app.root)
+        w.withdraw()
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        w.protocol("WM_DELETE_WINDOW", self.close)
+        step = 9 * self.S + 14
+        self.w, self.h = step * len(REACTIONS) + 8, 8 * self.S + 16
+        c = self.canvas = tk.Canvas(w, width=self.w, height=self.h, bg=QuickBox.BG, highlightthickness=0, cursor="hand2")
+        c.pack()
+        c.create_rectangle(1, 1, self.w - 1, self.h - 1, outline="#2b2b2b", width=2)
+        for i, (key, rows) in enumerate(REACTIONS.items()):
+            x = 4 + i * step
+            c.create_rectangle(x, 4, x + step, self.h - 4, fill=QuickBox.BG, width=0, tags=key)
+            draw_art(c, rows, REACTION_COLORS, x + 7, 8, self.S, key)
+            c.tag_bind(key, "<Button-1>", lambda e, k=key: self.pick(k))
+        self.place()
+
+    def pick(self, key):
+        self.app.extras.react(self.m, key)
+        self.close()
+
+    def place(self):
+        m = self.m
+        if m.away or m.rocket or m.say_bubble or m not in self.app.mascots or time.time() > self.until:
+            self.close()
+            return
+        l, t, r, _ = m.area()
+        at = (max(l, min(r - self.w, int(m.x + SPRITE_W / 2 - self.w / 2))), max(t, int(m.y - CANOPY_H + 10 - self.h)))
+        if at != self.at:
+            self.win.geometry(f"{self.w}x{self.h}+{at[0]}+{at[1]}")
+            if self.at is None and not self.app.fs_hidden:
+                self.win.deiconify()
+            self.at = at
+
+    def close(self):
+        if self.app.extras.bar is self:
+            self.app.extras.bar = None
+        self.win.destroy()
 
 
 def claude_settings_path():
@@ -5875,6 +5977,7 @@ class Extras:
     def __init__(self, app):
         self.app = app
         self.quick = None             # açık hızlı mesaj kutusu
+        self.bar = None               # misafirin üstündeki tepki düğmeleri
         self.hidden = False           # görev çubuğundaki simgeden gizlendi (yeniden açılışta görünür)
         self.click_timer = None
         self.showing = 0              # baloncukta gösterilmekte olan saklı mesaj sayısı (held'in başından)
@@ -5884,11 +5987,13 @@ class Extras:
     # ---- App'ten gelen çağrılar
     def windows(self):
         """Tam ekranda gizlenecek pencereler."""
-        return [self.quick.win] if self.quick else []
+        return [w.win for w in (self.quick, self.bar) if w]
 
     def step(self):
         if self.quick and not self.app.fs_hidden:
             self.quick.place()
+        if self.bar:
+            self.bar.place()
         if self.app.cfg["quiet_until"] and not self.quiet():
             self.quiet_end()
         if self.held:
@@ -5912,6 +6017,8 @@ class Extras:
         parts = []
         if m.is_own and self.timed():
             parts.append("moon")
+        if m.react and (not m.is_own or time.time() < m.react_until):
+            parts.append(("react", m.react))
         return tuple(parts) or None
 
     # ---- tıklama
@@ -5927,7 +6034,9 @@ class Extras:
 
     def single_click(self, m):
         self.click_timer = None
-        if m.is_own and self.app.cfg["quick_msg"]:
+        if not m.is_own:
+            self.open_react(m)
+        elif self.app.cfg["quick_msg"]:
             self.open_quick()
 
     def open_quick(self):
@@ -5937,6 +6046,39 @@ class Extras:
         elif not (a.settings or a.bubble or a.project or a.own.away or a.own.dragging or a.own.say_to
                   or not a.cfg["contacts"]):
             self.quick = QuickBox(a)
+
+    # ---- tepkiler (Y-15)
+    def open_react(self, m):
+        """Misafire tıklandı: üstünde kalp, gülen yüz, beğeni çıkar. Mesaj baloncuğunda zaten vardır."""
+        if m.is_own or m.away or m.rocket or m.say_bubble or m.say_text or not m.home:
+            return
+        if self.bar:
+            self.bar.close()
+        self.bar = ReactBar(self.app, m)
+
+    def react(self, m, key):
+        """Tepki misafirin üstünde görünür; evine dönünce sahibine gösterilir."""
+        m.react, m.last_touch = key, time.time()
+        self.app.wake()
+
+    def reacted(self, msg):
+        """Maskotum tepkiyle döndü."""
+        key, o = msg.get("react"), self.app.own
+        if not isinstance(key, str) or key not in REACTIONS:
+            return
+        e = next((e for e in self.app.cfg["msg_log"] if msg.get("said") and e.get("id") == msg["said"]
+                  and e.get("dir") == "out"), None)
+        if e:
+            e["react"] = key
+            save_config(self.app.cfg_path, self.app.cfg)
+            if self.app.settings:
+                self.app.settings.refresh_messages()
+
+        def show():
+            o.react, o.react_until = key, time.time() + 8
+            self.app.toast(o, f"{msg.get('_sender') or 'Arkadaşın'}: {REACTION_TEXT[key]}", 5000)
+            self.app.wake()
+        self.app.root.after(2500, show)                    # "gördü" yazısından sonra, yere inince
 
     # ---- görev çubuğu simgesi (Y-11)
     def set_hidden(self, on):
@@ -6139,6 +6281,8 @@ class Extras:
         """Eve dönen misafirin sahibine götürdüğü isteğe bağlı bilgiler (eski sürümler yok sayar)."""
         if getattr(m, "sent_back", False):
             extra = dict(extra or {}, quiet=True)
+        if m.react:
+            extra = dict(extra or {}, react=m.react)
         return extra
 
     def retry_home(self, m):
@@ -6151,6 +6295,7 @@ class Extras:
 
     def came_home(self, msg):
         """Maskotum eve döndü: karşıdan getirdiği isteğe bağlı haberler."""
+        self.reacted(msg)
         if msg.get("quiet") is True:
             who = msg.get("_sender") or "Arkadaşın"
             self.app.root.after(1500, lambda: self.app.toast(

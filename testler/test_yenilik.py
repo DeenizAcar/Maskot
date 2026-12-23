@@ -803,6 +803,91 @@ class Y11Simge(Temel):
         self.assertFalse(t.notify(2))                 # zaten silinmiş
 
 
+class Y15Tepkiler(Temel):
+    def misafir(self, **k):
+        self.app.net.online["right"] = True
+        self.gelsin(**k)
+        self.ilerle(4)
+        return self.misafirler()[0]
+
+    def test_misafire_tikla_tepki_ver_evine_gotursun(self):
+        self.ac()
+        m = self.misafir()
+        self.tikla(m)
+        bar = self.app.extras.bar
+        self.assertTrue(bar and self.gorunen(bar.win))
+        bar.pick("heart")
+        self.assertIsNone(self.app.extras.bar)
+        self.assertIn(("react", "heart"), self.app.extras.look(m))
+        self.ilerle(40, dek=lambda: self.app.net.giden)
+        self.assertEqual(self.cagri()[1]["react"], "heart")
+        self.assertEqual(self.hatalar, [])
+
+    def test_baloncuktan_tepki(self):
+        self.ac()
+        m = self.misafir(say="selam", say_id="m1")
+        c = m.say_bubble.canvas
+        x0, y0, x1, y1 = c.bbox("like")
+        self.kok.update()
+        c.event_generate("<Motion>", x=(x0 + x1) // 2, y=(y0 + y1) // 2)
+        c.event_generate("<Button-1>", x=(x0 + x1) // 2, y=(y0 + y1) // 2)
+        self.assertEqual((m.react, m.say_seen, m.say_bubble), ("like", True, None))
+        self.ilerle(20, dek=lambda: self.app.net.giden)
+        i = self.cagri()[1]
+        self.assertEqual((i["react"], i["said"], i["seen"]), ("like", "m1", True))
+
+    def test_tepki_yoksa_alan_da_yok(self):
+        self.ac()
+        self.misafir()
+        self.ilerle(40, dek=lambda: self.app.net.giden)
+        self.assertNotIn("react", self.cagri()[1])
+
+    def donus(self, **k):
+        self.app.toast = lambda m, yazi, ms=0: self.yazi.append(yazi)
+        self.yazi = []
+        self.own.hide()
+        self.own.trip = "Ali"
+        self.gelsin(owner=self.app.cfg["id"], **k)
+        self.ilerle(4)
+
+    def test_maskotum_tepkiyle_doner(self):
+        self.ac(msg_log=[{"id": "m1", "dir": "out", "who": "Ali", "text": "x", "t": 1, "ok": True}])
+        self.donus(react="laugh", said="m1", seen=True)
+        self.assertIn(("react", "laugh"), self.app.extras.look(self.own))
+        self.assertIn("Ali: 😂", self.yazi)
+        self.assertIn("😂", self.ayarlar(tab="Mesaj").log_text.get("1.0", "end"))
+        self.ilerle(10)
+        self.assertIsNone(self.app.extras.look(self.own))
+        self.assertEqual(self.hatalar, [])
+
+    def test_bozuk_tepki(self):
+        self.ac(msg_log=[{"id": "m1", "dir": "out", "who": "Ali", "text": "x", "t": 1, "react": []}])
+        self.ayarlar(tab="Mesaj")
+        for v in ("yok", 5, None, ["heart"], {}):
+            self.donus(react=v)
+            self.assertFalse(self.app.extras.look(self.own))
+        self.assertEqual(self.hatalar, [])
+
+    def test_dosya_getiren_mesgul_misafire_de_verilir(self):
+        self.ac()
+        self.gelsin(_paths=[self.dosya("a.txt", gelen=True)])
+        self.ilerle(20, dek=lambda: self.misafirler() and self.misafirler()[0].busy)
+        m = self.misafirler()[0]
+        m.on_press(olay(m.x + 5, m.y + 5))
+        self.app.extras.bar.pick("like")
+        self.assertEqual(m.react, "like")
+        self.assertFalse(m.dragging)
+
+    def test_cubuk_kendiliginden_kapanir(self):
+        self.ac()
+        m = self.misafir()
+        self.tikla(m)
+        self.ilerle(7)
+        self.assertIsNone(self.app.extras.bar)
+        self.app.extras.open_react(self.own)                 # kendi maskotuma tepki verilmez
+        self.assertIsNone(self.app.extras.bar)
+
+
 class Uyum(unittest.TestCase):
     """Android'deki karşılıklar (Extras.kt) PC ile aynı mı? Kotlin yazı olarak okunur."""
     with open(os.path.join(ta.KOK, "android", "app", "src", "main", "java", "com", "agmaskotu", "Extras.kt"), encoding="utf-8") as _f:
@@ -823,6 +908,13 @@ class Uyum(unittest.TestCase):
 
     def test_rozetler(self):
         self.assertEqual(self.cizim("MOON"), tu.m.MOON)
+
+    def test_tepkiler(self):
+        kt = {ad: (yazi, re.findall(r'"([^"]*)"', satirlar)) for ad, yazi, satirlar in
+              re.findall(r'"(\w+)" to Reaction\("([^"]+)", listOf\((.*?)\)\)', self.KT)}
+        self.assertEqual(kt, {k: (tu.m.REACTION_TEXT[k], v) for k, v in tu.m.REACTIONS.items()})
+        renk = dict(re.findall(r"'(\w)' to 0xFF(\w{6})", re.search(r"REACTION_COLORS = mapOf\((.*)\)", self.KT)[1]))
+        self.assertEqual({k: "#" + v.lower() for k, v in renk.items()}, tu.m.REACTION_COLORS)
 
 
 if __name__ == "__main__":
