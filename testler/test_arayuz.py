@@ -1119,8 +1119,12 @@ class Klavye(Temel):
             gorulen.add(str(w))
             if w.winfo_class() in ("Label", "Button", "TButton"):
                 yazilar.append(w.cget("text"))
-        for ad in ("Kaydet", "İptal", "Ekle", *s.TABS):
+        for ad in ("Kaydet", "İptal", "Ekle", s.current_tab):
             self.assertIn(ad, yazilar)
+        self.assertEqual([ad for ad in s.TABS if ad in yazilar], [s.current_tab], "sekmelerde tek durak olmalı")
+        for ad in s.TABS[1:]:                                  # öbür sekmelere okla geçilir
+            self.bas(s.nav_items[s.current_tab][2], "<Down>")
+            self.assertEqual(s.current_tab, ad)
 
     def bas(self, w, tus):
         w.focus_force()

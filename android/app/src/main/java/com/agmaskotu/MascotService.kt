@@ -696,7 +696,7 @@ class MascotService : Service() {
                 m.sayTo = null
                 if (say != null) setHeld(say.mid, mid)
                 m.arrive(side, 0.3f, 10f * k, -4f * k)
-                toast("${m.trip} çevrimdışı. Mesajını posta kutusuna bıraktım, 24 saat bekler")
+                if (say == null || !extras.tourLeftNote(say.name)) toast("${m.trip} çevrimdışı. Mesajını posta kutusuna bıraktım, 24 saat bekler")
             }
         val done: (Boolean) -> Unit = done@{ ok ->
             progress?.close()

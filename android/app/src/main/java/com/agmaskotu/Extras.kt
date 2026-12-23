@@ -65,6 +65,7 @@ const val LOOK_BAG = 64
 const val LOOK_REACT = 2                 // sonraki iki bit: hangi tepki (REACTIONS sırası)
 private const val ACT_HIDE = "gizle"
 private const val ACT_QUIET = "sessiz"
+private const val ACT_QUIET_END = "sessiz_bitir"
 val MOON = listOf("..MMM..", ".MMM...", "MMM....", "MMM....", "MMMM..M", ".MMMMM.", "..MMM..")
 val MOON_RUNS = runsOf(MOON, mapOf('M' to 0xFFF2C230.toInt()))
 
@@ -155,6 +156,7 @@ class Tour(names: List<String>, val text: String, val files: List<Pair<File, Str
     var now: String? = null
     val ok = mutableListOf<String>()
     val bad = mutableListOf<Pair<String, String>>()
+    val waits = mutableListOf<String>()                        // çevrimdışıydı: mesaj posta kutusunda bekliyor
     var rest = 0L                                              // eve inince kısa bir soluk: dokunup durdurulabilsin
     fun left() = (listOfNotNull(now) + todo).joinToString(", ")
 }
@@ -290,6 +292,15 @@ class Extras(private val s: MascotService) {
         return true
     }
 
+    /** Çevrimdışı olana mesaj bırakıldı. true: tur sürüyor. */
+    fun tourLeftNote(name: String): Boolean {
+        val t = tour ?: return false
+        if (t.now != name) return false
+        t.now = null
+        t.waits.add(name)
+        return true
+    }
+
     /** Kalanlara gidilmez. */
     fun stopTour() { tour?.let { t -> t.todo.forEach { t.bad.add(it to "gidilmedi") }; t.todo.clear() } }
 
@@ -298,7 +309,7 @@ class Extras(private val s: MascotService) {
         val o = s.own
         if (s.fsHidden || o.away || o.busy || o.dragging || o.rocket != 0 || o.sayTo != null || o.held.isNotEmpty() ||
             o.sayBubble != null || o.deliverPending || !o.onGround()) {
-            t.rest = now() + (if (t.now != null || t.ok.size + t.bad.size > 0) 2000 else 0)
+            t.rest = now() + (if (t.now != null || t.ok.size + t.bad.size + t.waits.size > 0) 2000 else 0)
             return
         }
         t.now?.let { t.ok.add(it); t.now = null; t.rest = now() + 2000 }       // gidemese tourFailed denirdi: vardı ve döndü
@@ -321,6 +332,7 @@ class Extras(private val s: MascotService) {
             if (t.text.isNotEmpty() && AppState.bouncedDraft == null) AppState.bouncedDraft = t.bad[0].first to t.text
         }
         s.toast(((if (t.ok.isEmpty()) emptyList() else listOf(t.ok.joinToString(", ") + ": gitti ✓")) +
+            (if (t.waits.isEmpty()) emptyList() else listOf(t.waits.joinToString(", ") + ": açılınca iletilecek")) +
             t.bad.map { "${it.first}: ${it.second} ✗" }).joinToString("  ·  "))
     }
 
@@ -382,12 +394,13 @@ class Extras(private val s: MascotService) {
         AppState.ui?.extrasChanged()
     }
 
-    fun actions() = listOf((if (hidden) "Göster" else "Gizle") to ACT_HIDE, (if (timed()) "Sessizliği bitir" else "1 saat sessiz") to ACT_QUIET)
+    fun actions() = listOf((if (hidden) "Göster" else "Gizle") to ACT_HIDE, if (timed()) "Sessizliği bitir" to ACT_QUIET_END else "1 saat sessiz" to ACT_QUIET)
 
     fun onAction(a: String?) {
         when (a) {
             ACT_HIDE -> hide(!hidden)
-            ACT_QUIET -> if (timed()) quietEnd() else quietFor(60)
+            ACT_QUIET -> if (!timed()) quietFor(60)
+            ACT_QUIET_END -> if (timed()) quietEnd() else changed()
         }
     }
 

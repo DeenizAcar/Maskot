@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [test_uyum, test_arayuz, test_yenilik, test_ag, test_cekirdek]
+        test: [test_uyum, test_arayuz, test_yenilik, test_eksikler, test_yeni_proje, test_birlesim, test_ag, test_cekirdek]
     env:
       PYTHONUTF8: 1
     steps:

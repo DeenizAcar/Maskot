@@ -1153,13 +1153,13 @@ class MainActivity : Activity(), AppState.CloudListener {
     /** Geri tuşu, "Maskotu kapat" ve bildirimdeki "Kapat": önce kaydedilmemiş değişiklik, sonra çıkış onayı. */
     private fun exitFlow() = draftGuard { exitFlow0() }
 
-    private fun exitFlow0(tourOk: Boolean = false) {
+    private fun exitFlow0(tourOk: Boolean = false, leftOk: Boolean = false) {
         val left = QuickActivity.left
         val tour = AppState.service?.takeIf { it.isNetReady() }?.extras?.tour
         if (tour != null && !tourOk) confirm("Maskotun daha şu kişilere uğramadı: ${tour.left()}.\n\nYine de çıkılsın mı?",
-            "Çık", "Vazgeç") { exitFlow0(true) }
-        else if (left != null) confirm("Hızlı mesaj kutusunda gönderilmemiş yazın var:\n\n${left.second.take(200)}\n\nYine de çıkılsın mı?",
-            "Çık", "Vazgeç") { QuickActivity.left = null; exitFlow0(tourOk) }
+            "Çık", "Vazgeç") { exitFlow0(true, leftOk) }
+        else if (left != null && !leftOk) confirm("Hızlı mesaj kutusunda gönderilmemiş yazın var:\n\n${left.second.take(200)}\n\nYine de çıkılsın mı?",
+            "Çık", "Vazgeç") { exitFlow0(tourOk, true) }
         else if (dirty()) confirm("Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç") { discard(); askExit() }
         else askExit()
     }
@@ -1169,6 +1169,7 @@ class MainActivity : Activity(), AppState.CloudListener {
             .setTitle("Çıkış")
             .setMessage("Programdan çıkmak istiyor musunuz?\n\nÇıkarsan maskot kapanır; arkadaşlarından maskot ve dosya gelmez.")
             .setPositiveButton("Çık") { _, _ ->
+                QuickActivity.left = null                      // sorulmuştu; "Vazgeç" denirse yazı yerinde kalır
                 stopService(Intent(this, MascotService::class.java))
                 finishAndRemoveTask()
             }

@@ -458,7 +458,7 @@ class AndroidEkran(unittest.TestCase):
         """AN-02: "Geri ver" sormadan siliyor, arkadaştan gelen dosyayı da götürüyordu."""
         self.var(self.A, "giveBack", r"confirm\(")
         self.assertEqual(len(re.findall(r"\.giveBack\(\)", KT[self.A])), 1)
-        self.var(self.S, "giveBack", r"own\.mine\(\)", r"if \(own\.away\) return false")
+        self.var(self.S, "giveBack", r"own\.mine\(\)", r"if \(own\.away \|\| own\.busy\) return \"")
 
     def test_yalniz_gidenler_silinir(self):
         """AN-03: yoldayken yedirilen dosya, önceki gönderim bitince ya da maskot dönünce siliniyordu."""
@@ -475,7 +475,9 @@ class AndroidEkran(unittest.TestCase):
     def test_teslim_edilmemis_hediye_gonderilmez(self):
         """AN-05: daha teslim edilmemiş dosya, maskot yeniden gönderilince geri gidip siliniyordu."""
         self.var(self.S, "launch", r"m\.gifts\(\) \+ m\.held", r"saveQuietly\(")
-        self.var(self.S, "sendMessage", r"m\.deliverPending", r"m\.held\.isNotEmpty\(\)")
+        for ad in ("sendMessage", "sendFiles"):
+            self.var(self.S, ad, r"blocker\(name\)\?\.let \{ return it \}")
+        self.var(self.S, "blocker", r"m\.deliverPending", r"m\.held\.isNotEmpty\(\)")
 
     def test_iletilen_mesaj(self):
         """AN-06: "gitmedi" denen mesaj söylenip dönünce, dokunulmadıysa "gitmedi" kalıyordu."""

@@ -3197,8 +3197,13 @@ class Settings:
             self.bar.pack_forget()
 
     def on_wheel(self, e):
-        if self.bar.winfo_ismapped() and not isinstance(e.widget, (tk.Text, tk.Listbox, ttk.Combobox, str)):
+        if not isinstance(e.widget, (tk.Text, tk.Listbox, ttk.Combobox, str)):
+            self.scroll(e)
+
+    def scroll(self, e):
+        if self.bar.winfo_ismapped():
             self.view.yview_scroll(-1 if e.delta > 0 else 1, "units")
+        return "break"
 
     def on_focus(self, e):
         """Tab ile gelinen düğme görünmeyen yerdeyse oraya kaydır."""
@@ -4730,7 +4735,7 @@ class App:
             m.update(steps)
             if m.say_bubble:
                 m.say_bubble.place()
-            if m.deliver_pending and not m.away and m.on_ground() and not m.dragging:
+            if m.deliver_pending and not m.busy and not m.away and m.on_ground() and not m.dragging:
                 m.deliver_pending = False
                 self.start_delivery(m)
             elif (m.say_text and not any(o.say_bubble for o in self.mascots) and not self.fs_hidden and not m.away and m.on_ground() and not m.dragging
@@ -5080,6 +5085,8 @@ class App:
         st, m.say_to = m.say_to, None
         self.set_held(st["mid"], held=mid, ok=self.held_early.pop(mid, None))
         m.arrive(side, 0.3, 10, -4)
+        if self.extras.tour and self.extras.tour.left_note(st["name"]):
+            return
         self.toast(m, f"{st['name']} çevrimdışı. Mesajını posta kutusuna bıraktım, 24 saat bekler", 5000)
         if self.settings:
             self.settings.set_status(f"{st['name']} çevrimdışı; mesaj açılınca iletilecek (24 saat bekler).")
@@ -5342,6 +5349,8 @@ class App:
         if (m.busy or m.scripted or m.rocket or m.dragging or self.project or m.say_to or m.send_to
                 or m.deliver_pending or m.held):
             return "Maskot şu an meşgul, birazdan tekrar dene"
+        if self.extras.feeding:
+            return "Resim hazırlanıyor, birazdan tekrar dene"
         try:
             addr = c["cloud"] if c.get("cloud") else parse_addr(c["addr"])
         except (ValueError, KeyError):
@@ -6516,13 +6525,14 @@ class Tour:
         self.app, self.todo, self.text = app, list(names), text
         self.files = list(app.own.files)                   # turun sonuna kadar silinmez
         self.now, self.ok, self.bad = None, [], []
+        self.waits = []                                    # çevrimdışıydı: mesaj posta kutusunda bekliyor
         self.rest = 0                                      # eve inince kısa bir soluk: tıklayıp durdurulabilsin
 
     def step(self):
         a, o = self.app, self.app.own
         if (a.fs_hidden or a.settings or o.away or o.busy or o.dragging or o.scripted or o.rocket or o.say_to or o.held
                 or o.say_bubble or o.deliver_pending or a.project or not o.on_ground()):
-            self.rest = time.time() + (2 if self.now or self.ok or self.bad else 0)
+            self.rest = time.time() + (2 if self.now or self.ok or self.bad or self.waits else 0)
             return
         if self.now:                                       # gidemese failed derdi: vardı ve döndü
             self.ok.append(self.now)
@@ -6552,6 +6562,14 @@ class Tour:
         self.bad.append((name, why))
         return True
 
+    def left_note(self, name):
+        """Çevrimdışı olana mesaj bırakıldı; True: tur sürüyor."""
+        if name != self.now:
+            return False
+        self.now = None
+        self.waits.append(name)
+        return True
+
     def stop(self):
         """Kullanıcı turu bitirdi: gidilmeyenlere gidilmez."""
         self.bad += [(n, "gidilmedi") for n in self.todo]
@@ -6568,6 +6586,7 @@ class Tour:
             o.files = [p for p in o.files if p not in self.files]
             forget_made(self.files)
         parts = [f"{', '.join(self.ok)}: gitti ✓"] if self.ok else []
+        parts += [f"{', '.join(self.waits)}: açılınca iletilecek"] if self.waits else []
         parts += [f"{n}: {why} ✗" for n, why in self.bad]
         a.toast(o, "  ·  ".join(parts), 7000)
 
@@ -7230,6 +7249,7 @@ class Extras:
         self.bar = None               # misafirin üstündeki tepki düğmeleri
         self.tour = None              # birkaç kişiye uğruyor (Y-08)
         self.snip = None              # ekrandan alan seçiliyor (Y-06)
+        self.feeding = False          # resim hazırlanıyor: yutana dek yola çıkmasın
         self.hidden = False           # görev çubuğundaki simgeden gizlendi (yeniden açılışta görünür)
         self.click_timer = None
         self.asleep = self.night = False
@@ -7261,7 +7281,8 @@ class Extras:
 
     def idle(self):
         """Program yeniden başlayabilir mi (yarım kalan bir şey yok)?"""
-        return not self.tour and not (self.quick and self.quick.draft()) and not any(getattr(m, "sent_back", False) for m in self.app.mascots)
+        return not (self.tour or self.feeding or self.app.unsent or self.quick and self.quick.draft()
+                    or any(getattr(m, "sent_back", False) for m in self.app.mascots))
 
     def may_quit(self):
         a = self.app
@@ -7493,6 +7514,8 @@ class Extras:
             return "Maskotun şu an başka yerde; dönünce tekrar dene"
         if o.busy or o.scripted or o.rocket or o.dragging or o.say_to or self.app.project:
             return "Maskot şu an meşgul, birazdan tekrar dene"
+        if self.feeding:
+            return "Resim hazırlanıyor, birazdan tekrar dene"
 
     def feed_image(self, pixels, name, say):
         """Resmi arka planda PNG yapıp maskota yutturur."""
@@ -7504,6 +7527,7 @@ class Extras:
 
         def then(result):
             path, error = result
+            self.feeding = False
             if error:
                 say(f"Resim hazırlanamadı: {error}", "bad")
                 return
@@ -7514,6 +7538,7 @@ class Extras:
                 return
             self.app.own.swallow([path], [path], [])
             self.app.wake()
+        self.feeding = True
         self.app.in_background(work, then)
 
     def feed_clipboard(self, say=None, text_too=True):
@@ -7771,43 +7796,13 @@ class InboxPage:
             self.refresh()
 
 
-def scrolled(p, height=300):
-    """Uzayan sekme: içine konanlar p'ye sığmazsa kaydırılır. Döndürdüğü çerçeveye yerleştirilir."""
-    c = tk.Canvas(p, bg=UI_BG, highlightthickness=0, height=height)
-    bar = ttk.Scrollbar(p, command=c.yview)
-    c.config(yscrollcommand=bar.set)
-    bar.pack(side="right", fill="y")
-    c.pack(side="left", fill="both", expand=True)
-    inner = tk.Frame(c, bg=UI_BG)
-    item = c.create_window(0, 0, anchor="nw", window=inner)
-    inner.bind("<Configure>", lambda e: c.config(scrollregion=(0, 0, 1, inner.winfo_reqheight()), width=inner.winfo_reqwidth()))
-    c.bind("<Configure>", lambda e: c.itemconfig(item, width=e.width))
-
-    def wheel(e):
-        if c.winfo_ismapped() and inner.winfo_reqheight() > c.winfo_height():
-            c.yview_scroll(-1 if e.delta > 0 else 1, "units")
-        return "break"
-
-    def focus(e):                                          # Tab ile gidilen düğme görünür yere gelsin
-        if not str(e.widget).startswith(str(inner)):
-            return
-        top, h = e.widget.winfo_rooty() - inner.winfo_rooty(), inner.winfo_reqheight()
-        if top < c.canvasy(0) or top + e.widget.winfo_height() > c.canvasy(c.winfo_height()):
-            c.yview_moveto(max(0, top - 40) / h)
-    c.config(yscrollincrement=40)
-    p.winfo_toplevel().bind("<MouseWheel>", wheel, add="+")
-    p.winfo_toplevel().bind("<FocusIn>", focus, add="+")
-    inner.wheel = wheel
-    return inner
-
-
 class ExtraPage:
     """Ayarlardaki "Ekstra" sekmesi."""
     NONE = "–"
 
     def __init__(self, settings, p):
         self.s, self.app = settings, settings.app
-        p = self.page = scrolled(p)
+        self.page = p
         cfg, self.vars = self.app.cfg, {}
         settings.section(p, "Ekstralar", top=0)
 
@@ -7830,7 +7825,7 @@ class ExtraPage:
                                    (self.month_var, [self.NONE, *MONTHS], 9)):
             box = ttk.Combobox(row, textvariable=var, values=values, state="readonly", width=width, font=UI_FONT)
             box.pack(side="left", padx=(0, 6))
-            box.bind("<MouseWheel>", p.wheel)              # tekerlek sayfayı kaydırsın, seçimi değiştirmesin
+            box.bind("<MouseWheel>", settings.scroll)      # tekerlek sayfayı kaydırsın, seçimi değiştirmesin
         self.birth_hint = tk.Label(row, bg=UI_BG, fg=UI_ACCENT_DARK, font=UI_SMALL)
         self.birth_hint.pack(side="left")
         for var in (self.day_var, self.month_var):

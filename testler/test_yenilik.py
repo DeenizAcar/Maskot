@@ -1027,8 +1027,10 @@ class Y19OzelGunler(Temel):
         self.ac()
         s = self.ayarlar(tab="Ekstra")
         s.content.config(height=250)                        # küçük ekran
+        s.sheet_size = s.sheet_size[0], 250
+        s.lay_out()
         self.kok.update()
-        tuval = s.extra.page.master
+        tuval = s.view
         kutu = next(w for r in s.extra.page.winfo_children() for w in r.winfo_children() if w.winfo_class() == "TCombobox")
         self.assertGreater(s.extra.page.winfo_reqheight(), tuval.winfo_height())
         self.assertEqual(tuval.canvasy(0), 0)
