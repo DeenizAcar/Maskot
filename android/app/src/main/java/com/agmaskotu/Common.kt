@@ -25,7 +25,7 @@ import java.util.UUID
  * Telefonda ekran ölçeği farklı olduğu için gönderirken k'ya bölünür, alırken k ile çarpılır.
  */
 object Ver {
-    const val APP = "0.8.8"
+    const val APP = "0.8.9"
     const val PROTOCOL = 3
     const val DEFAULT_PORT = 5050
     const val CLOUD_URL = "https://maskot-bulut.debateastranger.workers.dev"   // server/ klasöründeki sunucu
@@ -46,6 +46,14 @@ fun parseAddr(text: String): Pair<String, Int>? {
     if (port !in 1..65535) return null
     val host = t.substring(0, i).trim()
     return if (host.isEmpty()) null else host to port
+}
+
+/** Kişi formundaki adres: IPv4 ya da makine adı, isteğe bağlı port (PC'deki valid_addr ile aynı). */
+fun validAddr(text: String): Boolean {
+    val host = parseAddr(text)?.first ?: return false
+    if (host.all { it.isDigit() || it == '.' })
+        return host.split(".").let { p -> p.size == 4 && p.all { (it.toIntOrNull() ?: 999) < 256 } }
+    return host.length < 254 && Regex("[\\p{L}\\p{N}_-]{1,63}(\\.[\\p{L}\\p{N}_-]{1,63})*").matches(host)
 }
 
 /** PC'deki config.json ile aynı biçim. Ayarlar uygulamanın kendi klasöründe: güncellemede silinmez. */

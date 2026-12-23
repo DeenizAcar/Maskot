@@ -570,6 +570,28 @@ class MascotService : Service() {
     // ---------------------------------------------------- gönderme / alma
     private fun yRatio(m: Mascot) = ((m.y - T) / max(1, B - T - spriteH)).coerceIn(0f, 1f)
 
+    private val receivedSids = ArrayDeque<String>()
+    private var awaySince = 0L
+    private var seenOn = 0L
+
+    /** Maskotum arkadaştayken onun programı kapanırsa (ya da çok uzarsa) eve döner; PC'deki watch_away ile aynı. */
+    private val awayWatch = object : Runnable {
+        override fun run() {
+            if (!running || !own.away) return
+            val t = now()
+            val c = cfg.contacts.firstOrNull { it.name == own.trip }
+            val side = if (own.trip == cfg.right) "right" else if (own.trip == cfg.left) "left" else null
+            val on = c == null || if (c.cloud != null) cloud.online[c.cloud] != false
+                                  else side == null || net.online[side] != false
+            if (on || own.flight.isNotEmpty() || !screenOn) seenOn = t      // ekran kapalıyken yoklama durur: bilinmiyor
+            val gone = t - seenOn >= AWAY_OFFLINE
+            if (own.flight.isEmpty() && (gone || t - awaySince >= AWAY_MAX)) {
+                own.arrive(cfg.sideOf(own.trip), 0.2f, 8f * k, 0f)
+                toast(if (gone) "${own.trip} kapandı, maskotun eve döndü" else "Maskotun çok gezdi, eve döndü")
+            } else main.postDelayed(this, AWAY_CHECK)
+        }
+    }
+
     fun sendAway(m: Mascot, side: String) {
         val cid = cfg.cloudFor(side)
         val addr = if (cid == null) net.peers[side] ?: return else null
@@ -596,12 +618,19 @@ class MascotService : Service() {
             .put("v", Ver.PROTOCOL).put("app", Ver.APP).put("color", m.color)
             .put("cloud", cfg.id)                      // internet kişisiysem dönüş adresim
             .put("hat", m.hat).put("mname", m.mname)   // 0.8: aksesuar ve ad
+        val sid = UUID.randomUUID().toString().replace("-", "")
+        msg.put("sid", sid)                        // 0.8.9: bu gidişin kimliği (iki kez gelirse karşısı anlasın)
         if (say != null) msg.put("say", say.text).put("say_id", say.mid)
         if (returning && m.sayId.isNotEmpty()) msg.put("said", m.sayId).put("seen", m.saySeen)   // 0.8.7: görüldü mü
         val who = (if (cloudId != null) cfg.contactByCloud(cloudId)?.name else cfg.contactBySide(side)?.name) ?: "Arkadaşın"
+        m.flight = sid
+        m.trip = say?.name ?: who
+        if (m.isOwn) { awaySince = now(); seenOn = awaySince; main.removeCallbacks(awayWatch); main.postDelayed(awayWatch, AWAY_CHECK) }
         val progress = m.files.sumOf { it.first.length() }.takeIf { it > 0 }?.let { SendProgress(this, who, it) }
-        val done: (Boolean) -> Unit = { ok ->
+        val done: (Boolean) -> Unit = done@{ ok ->
             progress?.close()
+            if (m.flight != sid) return@done             // onay yolda kayboldu ama maskot çoktan geri döndü
+            m.flight = ""
             val why = if (cloudId != null) cloud.lastError else ""
             val st = m.sayTo
             if (st != null) {                           // mesaj götürüyordu
@@ -635,14 +664,29 @@ class MascotService : Service() {
         if (!running) { rescueReceived(); return }                // tam o sırada kapatıldı: dosyalar yine kaydedilsin
         fun num(key: String, d: Double): Double = msg.optDouble(key, d).let { if (it.isNaN()) d else it }
             .coerceIn(-SPEED_MAX, SPEED_MAX)                      // bozuk/dev hız: maskot sonsuza dek sekip durmasın
+        // onayı yolda kaybolan maskot ikinci kez (öbür yoldan ya da yeniden bağlanınca) gelebilir: ikizi olmasın
+        val sid = msg.optString("sid")
+        if (sid.isNotEmpty()) {
+            if (sid in receivedSids) { FileUtil.deleteAll(files.map { it to it.name }); return }
+            receivedSids.addLast(sid)
+            if (receivedSids.size > 200) receivedSids.removeFirst()
+        }
         val side = cfg.sideOf(sender)
         val owner = msg.optString("owner").ifEmpty { UUID.randomUUID().toString() }  // çok eski sürüm
         if (owner == cfg.id) messageSaid(msg)
         wake()
-        if (owner == cfg.id && !own.away) {
-            // maskotum dışarıdayken uygulama yeniden başlamış: dönen, kendisinin ikizi olmasın
-            own.files.addAll(files.map { it to it.name })
-            if (files.isNotEmpty()) own.deliverPending = true
+        if (owner == cfg.id && own.away && own.flight.isNotEmpty() && own.trip == sender) {
+            own.flight = ""                          // döndüğüne göre varmıştı; onayı yolda kaybolmuş
+            own.sayTo?.let { setMessageOk(it.mid, true) }
+            own.sayTo = null
+            FileUtil.deleteAll(own.files)
+            own.files.clear()
+        } else if (owner == cfg.id && (!own.away || own.flight.isNotEmpty())) {
+            // maskotum zaten evde (ya da başka yolda): dönen, ikizi olmasın; getirdiği doğrudan kaydedilir
+            if (files.isNotEmpty()) thread {
+                val n = files.count { saveToDownloads(it, it.name) != null }
+                main.post { toast(if (n == files.size) "$n dosya → İndirilenler" else "Bazı dosyalar kaydedilemedi") }
+            }
             sound("geldi")
             return
         }
@@ -1057,6 +1101,9 @@ class MascotService : Service() {
     private companion object {
         const val CALM_FRAMES = 6                // yerinde dururken bir adım kaç kareye bedel (60/6 = saniyede 10)
         const val SPEED_MAX = 120.0              // ağdan gelen hız sınırı (elle en hızlı fırlatma 60)
+        const val AWAY_CHECK = 15_000L
+        const val AWAY_OFFLINE = 120_000L        // arkadaş bu kadar süre kapalıysa maskot eve döner (PC ile aynı)
+        const val AWAY_MAX = 45 * 60_000L
         const val DISK_SPARE = 200L shl 20       // telefonda hep boş kalsın
         val SAVE_LOCK = Any()
     }

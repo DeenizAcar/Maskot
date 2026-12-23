@@ -63,6 +63,8 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     var x = 0f; var y = 0f; var vx = 0f; var vy = 0f
     var dragging = false
     var away = false
+    var flight = ""                               // yoldaysa bu gidişin kimliği (sid); sonuç gelince boşalır
+    var trip = ""                                 // gezmedeyse hangi arkadaşta (kişi adı)
     var walkDir = 0
     private var frame = 0
     var blinkUntil = 0L

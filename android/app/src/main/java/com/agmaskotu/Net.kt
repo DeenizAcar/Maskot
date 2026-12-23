@@ -36,7 +36,7 @@ class Net(
     private val onOnline: () -> Unit,                              // ana iş parçacığında: biri çevrimiçi oldu ya da koptu
 ) {
     val peers = ConcurrentHashMap<String, Pair<String, Int>>()     // "left"/"right" → adres
-    private val online = ConcurrentHashMap<String, Boolean>()
+    val online = ConcurrentHashMap<String, Boolean>()
     val peerVersion = ConcurrentHashMap<Pair<String, Int>, String>()
     @Volatile private var running = true
     @Volatile private var server: ServerSocket? = null

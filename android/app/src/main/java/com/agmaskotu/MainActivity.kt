@@ -906,7 +906,8 @@ class MainActivity : Activity(), AppState.CloudListener {
             val n = ne.text.toString().trim()
             val a = ae.text.toString().trim()
             if (n.isEmpty()) { ne.error = "Ad boş olamaz"; return@guardDialog }
-            if (!isCloud && parseAddr(a) == null) { ae.error = "Adres geçersiz"; return@guardDialog }
+            if (n == NOBODY) { ne.error = "Bu ad kullanılamaz"; return@guardDialog }
+            if (!isCloud && !validAddr(a)) { ae.error = "Adres geçersiz"; return@guardDialog }
             if (n != name0 && contacts.any { it.name == n }) { ne.error = "Bu adla bir kişi var"; return@guardDialog }
             if (c == null) contacts.add(Contact(n, a)) else {
                 if (left == c.name) left = n              // ad değiştiyse sağ/sol seçimini taşı
