@@ -7,7 +7,7 @@ Maskot (PC) arayüz, sahne ve davranış testleri.
 Ek paket gerektirmez, ağa çıkmaz, %APPDATA%\\AgMaskotu'na dokunmaz: her test geçici klasörde kendi ayarıyla
 açılır; sahte monitörler ekranın çok dışındadır (pencereler görünmez), zaman ve root.after sanaldır.
 
-Testler DOĞRU davranışı bekler. Rapor: docs/raporlar/ham-arayuz.md. Sınıf → bulgu:
+Testler DOĞRU davranışı bekler. Rapor: docs/raporlar/hata-listesi.md. Sınıf → bulgu:
     AltF4               UI-01  maskota tıklayıp Alt+F4: pencere yok oluyor, döngü ölüyor
     BozukMesaj          UI-02  tek hata/bozuk mesaj döngüyü öldürüyor, hayalet misafir kalıyor
     TakilanTeslimat     UI-03  yükseklik farkı / sökülen monitör: iki maskot sonsuza dek takılı

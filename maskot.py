@@ -718,7 +718,7 @@ def as_url(text):
     t = text.strip()
     if re.match(r"^https?://\S+$", t, re.I):
         return t
-    if t.lower().startswith("www.") and " " not in t:
+    if re.match(r"www\.\S+$", t, re.I):
         return "https://" + t
     m = BARE_URL_RE.match(t)
     if m and (m.group(4) or m.group(2).lower() in COMMON_TLDS):

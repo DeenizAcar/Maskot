@@ -254,6 +254,7 @@ class Cloud(
     // ---------------------------------------------------- alma
     private fun download(ev: JSONObject) {
         val msgId = ev.optString("msgId")
+        synchronized(taken) { taken[msgId] }?.let { ack(msgId, it); return }
         val arr = ev.optJSONObject("msg")?.optJSONArray("files") ?: JSONArray()
         val dir = File(cacheDir, "in_" + UUID.randomUUID().toString().take(8))
         val files = mutableListOf<File>()
@@ -269,6 +270,7 @@ class Cloud(
                 if (c.responseCode != 200) throw IOException("indirilemedi")
                 c.inputStream.use { inp -> f.outputStream().use { inp.copyTo(it, 65536) } }
                 c.disconnect()
+                if (f.length() != info.optLong("size", f.length())) throw IOException("yarım indi")
                 files.add(f)
             }
             if (files.isNotEmpty()) Net.received(dir, files, folders)
@@ -280,7 +282,17 @@ class Cloud(
         main.post { onMascot(ev, files) }
     }
 
-    fun ack(msgId: String, ok: Boolean) = async("POST", "/ack", JSONObject().put("msgId", msgId).put("ok", ok))
+    /** Teslim aldığımızı bildirir; ulaşmazsa gönderenin maskotu boşuna geri döner, o yüzden yeniden dener (PC ile aynı). */
+    fun ack(msgId: String, ok: Boolean) {
+        synchronized(taken) { taken[msgId] = ok; if (taken.size > 100) taken.remove(taken.keys.first()) }
+        thread(isDaemon = true) {
+            for (wait in longArrayOf(2000, 5000, 15000, 30000, 0)) {
+                if (request("POST", "/ack", JSONObject().put("msgId", msgId).put("ok", ok)).status in 1..499) break
+                Thread.sleep(wait)
+            }
+        }
+    }
+    private val taken = LinkedHashMap<String, Boolean>()       // yanıtladığımız gelişler: aynısı yeniden gelirse yalnızca yanıtla
 
     // ---------------------------------------------------- gönderme
     fun send(to: String, msg: JSONObject, files: List<Pair<File, String>>, progress: ((Long) -> Unit)?,
@@ -319,7 +331,8 @@ class Cloud(
             lastError = r.error
             return false
         }
-        main.postDelayed({ waiting.remove(mid)?.invoke(false) }, 300_000)   // hiç teslim alınmazsa geri gel
+        // hiç teslim alınmazsa geri gel; büyük dosyada karşı tarafın indirmesine de zaman tanı (PC ile aynı)
+        main.postDelayed({ waiting.remove(mid)?.invoke(false) }, 300_000 + files.sumOf { it.first.length() } / 100)
         return true
     }
 }

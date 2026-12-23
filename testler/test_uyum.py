@@ -194,10 +194,8 @@ class Kurallar(unittest.TestCase):
         kural = kt[1] if '"""' in kt[0] else json.loads(f'"{kt[1]}"')
         self.assertEqual(m.BARE_URL_RE.pattern, kural)
 
-    @unittest.expectedFailure
     def test_satir_sonlu_www_baglanti_degil(self):
-        """UY-06: PC'de "www." ile başlayan çok satırlı yazı bağlantı sayılıyor, Android'de sayılmıyor.
-        Düzeltilince expectedFailure satırı silinsin."""
+        """UY-06: "www." ile başlayan çok satırlı yazı iki tarafta da bağlantı sayılmaz."""
         self.assertIsNone(m.as_url("www.site.com\nbak"))
 
     def test_resim_uzantilari(self):

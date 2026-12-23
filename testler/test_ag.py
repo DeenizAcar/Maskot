@@ -8,7 +8,7 @@ Ağ ve güvenlik testleri (PC): dinleyici, gönderim, bulut istemcisi, gelen dos
 Ek paket gerekmez. Her şey 127.0.0.1'de (port 5642-5649), geçici klasörde ve gizli pencerelerle çalışır:
 %APPDATA%\AgMaskotu'ya, İndirilenler'e, panoya ve canlı sunucuya dokunmaz.
 
-Bulgular: docs/raporlar/ham-ag-guvenlik.md. "AG-.." yazan testler DÜZELTİLMİŞ hâli bekler;
+Bulgular: docs/raporlar/hata-listesi.md. "AG-.." yazan testler DÜZELTİLMİŞ hâli bekler;
 0.8.8'de başarısızdır:
     AG-01 test_nan_sonsuz_hiz                      AG-02 test_dongu_istisnadan_sonra_surer
     AG-03 test_arkadas_kapaninca_maskot_doner      AG-04 test_teslimden_once_kapanirsa_dosya_kurtarilir

@@ -22,6 +22,7 @@ Onun maskotu ekranda değilse (o da bir yere gitmişse) senin maskotun dosyayı 
 
 Dosyasız giden (ya da teslimatı biten) maskot karşı ekranda **10 saniye** kimse ona dokunmazsa
 (sürükleme, tıklama, dosya bırakma) rokete binip evine uçar. Eve ulaşamazsa 20 saniye sonra tekrar dener.
+Maskotun arkadaşındayken onun programı kapanırsa 2 dakika sonra kendiliğinden eve döner.
 
 Gönderim 1 saniyeden uzun sürerse yüzdesi görünür (PC'de kenarda, telefonda bildirimde). Gönderilemezse nedeni yazılır.
 İnternetten bir dosya en çok 95 MB olabilir. Tam ekrandayken gelen dosyalar kaydedilir ama kendiliğinden açılmaz.
@@ -128,7 +129,7 @@ PC'de sekmeli pencere (**Kişiler, Mesaj, Görünüm, Genel**), telefonda kartla
 - Maskotun ağzındaki dosyaları geri verme (dosyalar yerinde kalır, sadece gönderilmez)
 - **Maskotu kapat**
 
-Kaydedilmemiş değişiklik ya da gönderilmemiş mesaj varken kapatırsan önce sorar.
+Kaydedilmemiş değişiklik ya da gönderilmemiş mesaj varken kapatırsan (ya da programdan çıkarsan) önce sorar.
 Program zaten açıkken bir daha açılırsa ikinci kopya başlamaz, açık olan öne gelip ayarları gösterir.
 
 **Güvenlik:** sadece kişilerinde ekli adreslerden maskot ve dosya kabul edilir. Arkadaşın da seni
@@ -151,6 +152,19 @@ start pyw "maskot.py --config config_a.json"
 ```
 ```powershell
 start pyw "maskot.py --config config_b.json"
+```
+
+### Testler ve derleme
+`testler/` klasöründe; hiçbiri gerçek ayarlarına, İndirilenler'e ya da canlı sunucuya dokunmaz. Raporlar: `docs/raporlar/genel-ozet.md`.
+```powershell
+py testler\test_ag.py
+```
+```powershell
+py -m unittest testler.test_arayuz
+```
+exe (sürüm numarasını değiştir):
+```powershell
+py -m PyInstaller --noconfirm --clean --distpath dist/0.8.9 araclar/Maskot.spec
 ```
 
 ## Nasıl çalışıyor

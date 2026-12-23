@@ -1,24 +1,13 @@
 # Devir notu
 
 ## Şu anki durum (23.12.2026)
-- **Yapılan iş: "zorla test et, optimize et, eksikleri listele, yenilik düşün"** (kullanıcı 22.12 gecesi istedi, alt ajanlarla).
-  - [x] PC çekirdeği: çizim `Layer` (UpdateLayeredWindow) + poz deposu, uyarlanan döngü (`tick`/`step`/`wake`), gerçek zamana bağlı
-    fizik (60 adım/sn), ekran okumada yalnızca değişen yer (`ScreenReader`), ağır modüller sonradan yükleniyor.
-  - [x] Sunucu: 28 düzeltme, `node testler/test_sunucu.mjs` 42/42. **Yayınlanmadı** (`wrangler deploy` onay ister). Rapor: `docs/raporlar/ham-sunucu.md`.
-  - [x] PC ağ/teslim/kayıt (yarım dosya, "12:30.png" 0 bayt kalması, bozuk zip kilidi, yarım emoji, NaN, onay yeniden deneme, `sid`):
-    `test_cekirdek.py` 13/13 (makine yükteyken zamanlama yüzünden düşebiliyor, tek başına çalıştır).
-  - [ ] **Limit yüzünden ara verildi, dört ajan yarıda durduruldu.** Android değişiklikleri (`android/`) derleniyor ama telefonda/emülatörde
-    benim tarafımdan DENENMEDİ, farkı da baştan sona okunmadı. `test_ag.py`, `test_arayuz.py`, `test_uyum.py` ajanlardan yarım kaldı.
-  - [ ] PC'de sırada (`py testler/test_ag.py`; AG no'ları dosyanın başında): AG-03 arkadaş kapanınca maskot eve dönsün, AG-04 teslimden önce
-    kapanınca dosya kurtarılsın, AG-09 ikiz dönünce kendi dosyam taşınmasın, AG-10 bozuk arkadaş listesi kişileri silmesin,
-    AG-12 dönen maskotun mesajı "gitmedi" olmasın, AG-15/24 şapka/ayar liste gelirse, AG-16 kod oluştur/gir arka planda,
-    AG-17 1980 öncesi tarihli dosya, AG-18 geçici klasör artığı, AG-19 aynı msgId, AG-20 damla damla yanıt, AG-22 "_" alanları,
-    AG-23 doğru neden, AG-25 makine adı, AG-26 sürüm karşılaştırma + exe denetimi, AG-28 yönlendirmede anahtar.
-    Teste uyarlanacak: `save_files` artık (kaydedilen, hata) döner; `websocket` artık bool; indirme 2+5 sn arayla yeniden dener.
-  - [ ] Sonra: `test_arayuz.py`/`test_uyum.py` bulguları, Android'i emülatörde dene, sakin makinede `testler/olcum.py`, son raporlar +
-    yenilik listesi (kullanıcı istedi, henüz yok), exe + APK (JAVA_HOME = Android Studio jbr; Java 25 ile derlenmiyor).
-- Ölçüm başlangıcı (0.8.8): boşta %6–7 işlemci (tek çekirdek), "Claude" taramasıyla %19–25.
-- Sunucu değişirse yayınlamak (`wrangler deploy`) **kullanıcı onayı ister**.
+- **"Zorla test et, optimize et, eksikleri listele, yenilik düşün" işi bitti.** Özet: `docs/raporlar/genel-ozet.md`.
+- **0.8.9** derlendi: `dist/0.8.9/Maskot.exe` (16 MB, tarif `araclar/Maskot.spec`) ve `AgMaskotu-0.8.9.apk`. **GitHub'da yayınlanmadı.**
+- Testler: çekirdek 13, ağ 50, arayüz 70, uyum 18, sunucu 42; hepsi geçiyor (`test_cekirdek.py` makine yükteyken düşebilir, tek başına çalıştır).
+- Android derlemesi: `JAVA_HOME` = Android Studio `jbr` (Java 25 ile derlenmiyor), `gradlew assembleRelease`.
+- **Bekleyen onaylar:** (1) sunucu yayını: 28 düzeltme `server/src/index.js` içinde hazır, canlıda değil (`cd server`, `npx wrangler deploy`);
+  (2) 0.8.9 GitHub Release; (3) `docs/raporlar/yenilik-onerileri.md` içinden kullanıcının seçeceği yenilikler.
+- Denenmeyenler: gerçek telefon, telefonda internet üzerinden gidiş, "Yeni proje" sahnesi (`docs/raporlar/eksikler.md`).
 
 ### Önceki durum (22.12.2026)
 - **Repo private** (kullanıcı istedi). Bu yüzden otomatik güncelleme çalışmıyor; program bunu elle denetlemede söylüyor.
