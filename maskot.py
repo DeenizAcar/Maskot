@@ -80,6 +80,7 @@ CLOUD_SEND_TIMEOUT = 300      # internetten giden maskot bu kadar sn içinde tes
 SLOW_NET = 100_000            # ... artı dosyaların yavaş (bayt/sn) bir internetle inme süresi
 MAX_LINE = 4 * 1024 * 1024    # ağdan gelen tek satırlık mesaj en çok bu kadar bayt
 COMMIT_WAITS = (2, 5, 15, 30, 60)
+RESUME_WAITS = (2, 5, 15, 30, 60, 60, 60, 60)       # kaldığı yerden süren aktarım: ilerleme oldukça baştan sayılır
 RETRY_WAITS = (2, 5)          # kopan indirme ve onay bu aralarla (sn) yeniden denenir
 AWAY_OFFLINE = 120            # maskotum arkadaştayken onun programı bu kadar sn kapalı kalırsa eve döner
 AWAY_MAX = 45 * 60            # ne olursa olsun bu kadar sn sonra eve döner
@@ -501,12 +502,13 @@ STOP_WHY = "vazgeçtin"
 
 
 class CountingFile:
-    """Yüklenirken okunan baytları sayar (gönderim yüzdesi için)."""
-    def __init__(self, fh, token):
-        self.fh, self.token = fh, token
+    """Yüklenirken okunan baytları sayar (gönderim yüzdesi için). left: en çok bu kadar bayt okunur."""
+    def __init__(self, fh, token, left):
+        self.fh, self.token, self.left = fh, token, left
 
     def read(self, n=-1):
-        data = self.fh.read(n)
+        data = self.fh.read(self.left if n is None or n < 0 else min(n, self.left))
+        self.left -= len(data)
         add_progress(self.token, len(data))
         return data
 
@@ -1584,13 +1586,14 @@ _OPENER = None
 class Pace:
     """Kopan iniş baştan denensin mi? Gönderenin beklediği süreyi aşacaksa hayır: vazgeçerdi, maskot ikiye çıkardı."""
     def __init__(self, msg, total):
-        self.start, self.total, self.got, self.done = time.time(), total, 0, 0       # got: inen bayt, done: biten dosyalar
+        self.start, self.total = time.time(), total
+        self.got = self.kept = 0      # got: inen bütün baytlar, kept: elimizde kalanlar (baştan inecekler sayılmaz)
         # 0.8.9'dan önceki gönderenler ("sid" yollamazlar) dosya boyuna bakmadan 300 sn bekler
         self.limit = CLOUD_SEND_TIMEOUT + (total / SLOW_NET if msg.get("sid") else 0) - 20
 
     def can_retry(self, wait):
         spent = time.time() - self.start
-        return spent + wait + (self.total - self.done) * spent / max(self.got, 1) < self.limit or spent < 30
+        return spent + wait + (self.total - self.kept) * spent / max(self.got, 1) < self.limit or spent < 30
 
 
 class Cloud:
@@ -1613,6 +1616,7 @@ class Cloud:
         self.taken = {}               # gelen maskotlar: msgId → sonuç (None: iniyor)
         self.owed = {}                # sunucuya ulaştırılamayan onaylar: bağlanınca yeniden yollanır
         self.lock = threading.Lock()
+        self.version = 1              # sunucunun X-Server'ı; 3: kopan indirme kaldığı yerden sürer
         if websocket:
             threading.Thread(target=self._loop, daemon=True).start()
 
@@ -1669,7 +1673,8 @@ class Cloud:
                     header=[f"{k}: {v}" for k, v in self.headers().items()]
                     + [f"X-Name: {urllib.parse.quote(self.name)}", f"X-Lan: {lan}", "X-Proto: 2"],
                     redirect_limit=0)            # gizli anahtar başka adrese gitmesin
-                if int((ws.getheaders() or {}).get("x-server") or 1) < 2:      # 2'den beri liste ilk olay olarak gelir
+                self.version = int((ws.getheaders() or {}).get("x-server") or 1)
+                if self.version < 2:      # 2'den beri liste ilk olay olarak gelir
                     status, r = self.request("GET", "/friends")
                     if status == 200:
                         self._event({"type": "friends", "friends": r.get("friends")}, asked)
@@ -1786,17 +1791,28 @@ class Cloud:
         self.inbox.put({"type": "_cloud_mascot", "ev": ev, "paths": paths, "tmp": tmp})
 
     def _fetch(self, path, dest, size, pace):
-        """Dosyayı indirir. Bağlantı koparsa iki kez daha dener; boyutu tutmayan dosya sağlam sayılmaz."""
+        """Dosyayı indirir. Koparsa yeni sunucuda kaldığı yerden sürer, eskisinde iki kez daha baştan dener.
+        Boyutu tutmayan dosya sağlam sayılmaz."""
         import http.client
         import urllib.request
-        for wait in (*RETRY_WAITS, None):
+        pos, base = 0, pace.kept                 # pos: dosyanın elimizdeki baytı
+        waits = iter(RETRY_WAITS)
+        while True:
+            was = pos
             try:
-                req = urllib.request.Request(self.url + path, headers=self.headers())
-                with open_url(req, 60) as r, open(dest, "wb") as out:
-                    while data := r.read(256 * 1024):
-                        out.write(data)
-                        pace.got += len(data)
-                if size is not None and os.path.getsize(dest) != size:
+                h = self.headers()
+                if pos:
+                    h["Range"] = f"bytes={pos}-"
+                with open_url(urllib.request.Request(self.url + path, headers=h), 60) as r:
+                    if r.status != 206:
+                        pos = was = 0            # baştan geliyor
+                    with open(dest, "ab" if pos else "wb", buffering=0) as out:
+                        while data := r.read(256 * 1024):
+                            out.write(data)
+                            pos += len(data)
+                            pace.got += len(data)
+                            pace.kept = base + pos
+                if size is not None and pos != size:
                     raise OSError("dosya eksik indi")
                 pace.done += int(size or 0)
                 return
@@ -1808,6 +1824,14 @@ class Cloud:
     def ack(self, msg_id, ok):
         """Teslim aldığımızı bildirir; ulaşmazsa gönderenin maskotu boşuna geri döner, o yüzden yeniden dener."""
         self.taken[msg_id] = ok
+                pos = min(pos, os.path.getsize(dest)) if os.path.exists(dest) else 0
+                if size is not None and pos == size and pos:      # son bayttan sonra koptu
+                    return
+                if self.version < 3 or size is None or pos > size:
+                    pos, pace.kept = 0, base
+                elif pos > was:
+                    waits = iter(RESUME_WAITS)
+                wait = next(waits, None)
         def run():
             for wait in (*RETRY_WAITS, 15, 30, 0):
                 status, _ = self.request("POST", "/ack", {"msgId": msg_id, "ok": ok})
@@ -1893,18 +1917,55 @@ class Cloud:
             files = file_infos(paths)
         except OSError:
             return unreadable(paths) or "dosya okunamadı"
-        status, r = self.request("POST", "/send/begin", {"to": to, "msg": dict(msg, files=files), "hold": hold})
+        for wait in (*(RETRY_WAITS if hold else ()), None):        # bırakıldıysa mesaj gidecek: yanıtı kaybolursa yinele (aynı "sid" bir kez bekler)
+            status, r = self.request("POST", "/send/begin", {"to": to, "msg": dict(msg, files=files), "hold": hold, "parts": True})
+            if 0 < status < 500 or wait is None:
+                break
+            time.sleep(wait)
         mid = r.get("msgId")
         if status != 200 or not mid:
             return r.get("error") or "ulaşılamadı"
         if r.get("held") is True:
+    def _upload(self, url, path, size, part, token):
+        """Dosyayı yükler → (durum, yanıt). part: yeni sunucunun kabul ettiği bölüm boyu; koparsa kaldığı yerden sürer."""
+        with open(path, "rb") as fh:
+            if not part:
+                return self.request("PUT", url, data=CountingFile(fh, token, size), length=size, timeout=300)
+            stamp = os.fstat(fh.fileno()).st_mtime_ns
+            pos, waits = 0, iter(RESUME_WAITS)
+            while True:
+                n = min(part, size - pos)
+                fh.seek(pos)
+                body = CountingFile(fh, token, n)
+                status, r = self.request("PUT", f"{url}?at={pos}", data=body, length=n, timeout=300)
+                sent, have = n - body.left, r.get("have")
+                if status not in (200, 409) or not isinstance(have, int) or have <= pos < size:      # ilerlemedi
+                    wait = next(waits, None)
+                    if token in STOPPED or wait is None or 0 < status < 500 and status not in (200, 409, 429):
+                        return (status if status != 200 else 0), r
+                    time.sleep(wait)
+                    s, q = self.request("GET", url)
+                    have = q.get("have")
+                    if s != 200 or not isinstance(have, int):
+                        if 0 < s < 500 and s != 429:      # gönderim sunucuda artık yok
+                            return s, q
+                        have = pos
+                    if os.stat(path).st_mtime_ns != stamp or os.path.getsize(path) != size:
+                        return 0, {"error": "dosya gönderilirken değişti"}
+                have = min(have, size)
+                if token not in STOPPED:
+                    add_progress(token, have - pos - sent)       # ulaşmayanlar sayılmasın
+                if have > pos:
+                    waits = iter(RESUME_WAITS)
+                pos = have
+                if pos >= size:
+                    return 200, {}
+
             self.inbox.put({"type": "_held", "token": token, "mid": mid})
             return None
         for i, p in enumerate(paths):
             try:
-                with open(p, "rb") as fh:
-                    status, r = self.request("PUT", f"/send/file/{mid}/{i}", data=CountingFile(fh, token),
-                                             length=files[i]["size"], timeout=300)
+                status, r = self._upload(f"/send/file/{mid}/{i}", p, files[i]["size"], part, token)
             except OSError:
                 status, r = 0, {"error": "dosya okunamadı"}
             if status != 200 or token in STOPPED:
@@ -1913,6 +1974,7 @@ class Cloud:
         total = sum(f["size"] for f in files)
         with self.lock:
             self.waiting[mid] = [token, time.time() + CLOUD_SEND_TIMEOUT + total / SLOW_NET, total]
+        part = r.get("part")
         # yanıt yolda kaybolduysa maskot gitmiştir: ikiye çıkmasın diye uzunca yeniden sor (iki kez commit zararsız)
         for wait in (*COMMIT_WAITS, None):
             status, r = self.request("POST", "/send/commit", {"msgId": mid})

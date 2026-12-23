@@ -25,7 +25,7 @@ Dosyasız giden (ya da teslimatı biten) maskot karşı ekranda **10 saniye** ki
 Maskotun arkadaşındayken onun programı kapanırsa 2 dakika sonra kendiliğinden eve döner.
 
 Gönderim 1 saniyeden uzun sürerse yüzdesi görünür (PC'de kenarda, telefonda bildirimde). Gönderilemezse nedeni yazılır.
-İnternetten bir dosya en çok 95 MB olabilir. Tam ekrandayken gelen dosyalar kaydedilir ama kendiliğinden açılmaz.
+İnternetten bir seferde en çok 900 MB gider (0.8.9 ve öncesinde dosya başına 95 MB); bağlantı koparsa kaldığı yerden sürer. Tam ekrandayken gelen dosyalar kaydedilir ama kendiliğinden açılmaz.
 
 ## Birden fazla monitör
 Maskot tüm monitörlerde dolaşır: ekranlar arasında yürür, her ekranda o ekranın görev çubuğunun üstüne iner

@@ -48,6 +48,7 @@ class Cloud(
     private val base = Ver.CLOUD_URL
     @Volatile var connected = false
         private set
+    @Volatile private var version = 1              // sunucunun X-Server'ı
     val online = ConcurrentHashMap<String, Boolean>()
     val lan = ConcurrentHashMap<String, Pair<String, Int>>()          // aynı ağdaki arkadaşın yerel adresi
     /** Karşı tarafın teslim almasını bekleyen gönderim. */
@@ -89,9 +90,9 @@ class Cloud(
         readTimeout = 60000
     }
 
-    /** Engelleyen çağrı: ana iş parçacığında kullanma. */
-    fun request(method: String, path: String, body: JSONObject? = null, file: File? = null,
-                progress: ((Long) -> Unit)? = null): Reply {
+    /** Engelleyen çağrı: ana iş parçacığında kullanma. file: from'dan başlayan count baytı yollanır. */
+    fun request(method: String, path: String, body: JSONObject? = null, file: File? = null, from: Long = 0,
+                count: Long = file?.length() ?: 0, progress: ((Long) -> Unit)? = null): Reply {
         return try {
             val c = URL(base + path).openConnection() as HttpURLConnection
             c.requestMethod = method
@@ -108,8 +109,11 @@ class Cloud(
                     c.doOutput = true
                     c.readTimeout = 300000
                     c.setRequestProperty("Content-Type", "application/octet-stream")
-                    c.setFixedLengthStreamingMode(file.length())
-                    c.outputStream.use { out -> file.inputStream().use { Net.copyCounted(it, out, progress) } }
+                    c.setFixedLengthStreamingMode(count)
+                    c.outputStream.use { out -> file.inputStream().use {
+                        it.channel.position(from)
+                        Net.copyCounted(it, out, progress, count)
+                    } }
                 }
             }
             val code = c.responseCode
@@ -174,12 +178,13 @@ class Cloud(
         val status = Net.readLine(inp)?.trim() ?: throw EOFException()
         if (status.contains(" 403")) main.post { onEvent(JSONObject().put("type", "denied")) }     // bu kimlik sunucuda başkasının
         if (!status.contains(" 101")) throw IOException("el sıkışma reddedildi: $status")
-        var server = 1
+        var server = 1                             // 3: kopan indirme kaldığı yerden sürer
         while (true) {
             val l = Net.readLine(inp)?.trim() ?: throw EOFException()
             if (l.isEmpty()) break
             if (l.startsWith("x-server:", ignoreCase = true)) server = l.substringAfter(':').trim().toIntOrNull() ?: 1
         }
+        version = server
         if (server < 2) {                         // 2'den beri liste ilk olay olarak gelir
             val fr = request("GET", "/friends")
             if (fr.ok) handle(JSONObject().put("type", "friends").put("friends", fr.json.optJSONObject("friends")), asked)
@@ -311,33 +316,47 @@ class Cloud(
 
     /** Kopan iniş baştan denensin mi? Gönderenin beklediği süreyi aşacaksa hayır: vazgeçerdi, maskot ikiye çıkardı (PC ile aynı). */
     private inner class Pace(msg: JSONObject?, private val total: Long) {
-        private val start = now()
-        var got = 0L                               // inen bayt
-        var done = 0L                              // biten dosyalar
+        private val start = android.os.SystemClock.elapsedRealtime()      // telefon uyusa da işler
+        var got = 0L                               // inen bütün baytlar
+        var kept = 0L                              // elimizde kalanlar (baştan inecekler sayılmaz)
         private val limit = patience(if (msg?.has("sid") == true) total else 0) - 20_000      // 0.8.9 öncesi ("sid" yok) dosya boyuna bakmaz
         fun canRetry(wait: Long): Boolean {
-            val spent = now() - start
-            return spent < 30_000 || spent + wait + (total - done).toDouble() * spent / maxOf(got, 1) < limit
+            val spent = android.os.SystemClock.elapsedRealtime() - start
+            return spent < 30_000 || spent + wait + (total - kept).toDouble() * spent / maxOf(got, 1) < limit
         }
     }
 
-    /** Dosyayı indirir. Bağlantı koparsa iki kez daha dener; boyutu tutmayan dosya sağlam sayılmaz (PC ile aynı). */
+    /** Dosyayı indirir. Koparsa yeni sunucuda kaldığı yerden sürer, eskisinde iki kez daha baştan dener.
+     *  Boyutu tutmayan dosya sağlam sayılmaz (PC ile aynı). */
     private fun fetch(path: String, dest: File, size: Long, pace: Pace) {
-        for (wait in longArrayOf(2000, 5000, -1)) {
+        val before = pace.kept
+        var pos = 0L                               // dosyanın elimizdeki baytı
+        var waits = longArrayOf(2000, 5000).iterator()
+        while (true) {
             var status = 0
+            var was = pos
             try {
                 val c = URL(base + path).openConnection() as HttpURLConnection
                 try {
                     c.auth()
+                    if (pos > 0) c.setRequestProperty("Range", "bytes=$pos-")
                     status = c.responseCode
-                    if (status != 200) throw IOException("indirilemedi ($status)")
-                    c.inputStream.use { inp -> dest.outputStream().use { Net.copyCounted(inp, it) { n -> pace.got += n } } }
+                    if (status != 200 && status != 206) throw IOException("indirilemedi ($status)")
+                    if (status == 200) { pos = 0; was = 0 }      // baştan geliyor
+                    c.inputStream.use { inp -> java.io.FileOutputStream(dest, pos > 0).use {
+                        Net.copyCounted(inp, it, { n -> pos += n; pace.got += n; pace.kept = before + pos })
+                    } }
                 } finally { c.disconnect() }
                 if (size >= 0 && dest.length() != size) throw IOException("yarım indi")
                 pace.done += maxOf(0L, size)
                 return
             } catch (e: IOException) {
-                if (wait < 0 || status in 300..499 || !pace.canRetry(wait)) throw e      // 404: sunucuda artık yok
+                pos = minOf(pos, dest.length())
+                if (pos == size && pos > 0) return                // son bayttan sonra koptu
+                if (version < 3 || size < 0 || pos > size) { pos = 0; pace.kept = before }
+                else if (pos > was) waits = RESUME_WAITS.iterator()
+                val wait = if (waits.hasNext()) waits.next() else throw e
+                if (status in 300..499 || !pace.canRetry(wait)) throw e      // 404: sunucuda artık yok
                 Thread.sleep(wait)
             }
         }
@@ -430,12 +449,45 @@ class Cloud(
         val arr = JSONArray()
         files.forEach { (f, n) -> arr.put(JSONObject().put("name", n).put("size", f.length())) }
         val m = JSONObject(msg.toString()).put("files", arr)
-        val b = request("POST", "/send/begin", JSONObject().put("to", to).put("msg", m).put("hold", onHeld != null))
+        val begin = { request("POST", "/send/begin", JSONObject().put("to", to).put("msg", m).put("hold", onHeld != null).put("parts", true)) }
+        var b = begin()
+        if (onHeld != null) for (wait in longArrayOf(2000, 5000)) {     // bırakıldıysa mesaj gidecek: yanıtı kaybolursa yinele (aynı "sid" bir kez bekler)
+            if (b.status in 1..499) break
+            Thread.sleep(wait); b = begin()
+        }
+    /** Dosyayı yükler. part: yeni sunucunun kabul ettiği bölüm boyu (0: eski sunucu); koparsa kaldığı yerden sürer (PC ile aynı). */
+    private fun upload(url: String, f: File, part: Long, track: Track?): Reply {
+        if (part <= 0) return request("PUT", url, file = f, progress = track?.let { it::add })
+        val size = f.length()
+        val stamp = f.lastModified()
+        var pos = 0L
+        var waits = RESUME_WAITS.iterator()
+        while (true) {
+            var sent = 0L
+            val r = request("PUT", "$url?at=$pos", file = f, from = pos, count = minOf(part, size - pos)) { n -> sent += n; track?.add(n) }
+            var have = if (r.status == 200 || r.status == 409) r.json.optLong("have", -1) else -1
+            if (have < 0 || (have <= pos && pos < size)) {        // ilerlemedi
+                if (track?.stopped == true || !waits.hasNext() || (r.status in 1..499 && r.status !in intArrayOf(200, 409, 429)))
+                    return if (r.ok) Reply(0, r.json) else r
+                Thread.sleep(waits.next())
+                val q = request("GET", url)
+                if (q.status in 1..499 && !q.ok && q.status != 429) return q      // gönderim sunucuda artık yok
+                have = if (q.ok) q.json.optLong("have", pos) else pos
+                if (f.lastModified() != stamp || f.length() != size) return Reply(0, JSONObject().put("error", "dosya gönderilirken değişti"))
+            }
+            have = minOf(have, size)
+            track?.fix(have - pos - sent)         // ulaşmayanlar sayılmasın
+            if (have > pos) waits = RESUME_WAITS.iterator()
+            pos = have
+            if (pos >= size) return Reply(200, JSONObject())
+        }
+    }
+
         if (!b.ok) { lastError = b.error; return false }
         val mid = b.json.optString("msgId")
         if (onHeld != null && b.json.optBoolean("held")) { main.post { onHeld(mid) }; return true }
         for ((i, p) in files.withIndex()) {
-            val r = request("PUT", "/send/file/$mid/$i", file = p.first, progress = track?.let { it::add })
+            val r = upload("/send/file/$mid/$i", p.first, b.json.optLong("part"), track)
             if (!r.ok || track?.stopped == true) {
                 async("POST", "/send/cancel", JSONObject().put("msgId", mid))      // yüklenenler sunucuda beklemesin
                 lastError = r.error
@@ -460,5 +512,9 @@ class Cloud(
         return true
     }
 
-    companion object { const val STOP_WHY = "vazgeçtin" }
+    companion object {
+        const val STOP_WHY = "vazgeçtin"
+        /** Kaldığı yerden süren aktarımın bekleme aralıkları (ms); ilerleme oldukça baştan sayılır (PC ile aynı). */
+        private val RESUME_WAITS = longArrayOf(2000, 5000, 15_000, 30_000, 60_000, 60_000, 60_000, 60_000)
+    }
 }

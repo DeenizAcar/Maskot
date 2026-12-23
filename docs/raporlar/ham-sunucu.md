@@ -208,6 +208,7 @@ Sınama: `testler/test_ag.py` (PC) ve `testler/test_bulut.py` (gerçek PC sını
 | SU-47 | `/friends`i ayrı istek yerine bağlantıdan olay olarak ver | Her bağlanmada 1 Worker + 1 nesne isteği azalır; yeni istemci gerekir | küçük | **Yapıldı**: istemci `X-Proto: 2` ile bağlanırsa liste ilk olay olarak gelir; eski sunucuda istemci yine `GET /friends` yapar, eski istemci fark görmez |
 | SU-48 | `/send/cancel` ve `progress` olayı | Vazgeçilen gönderim hemen silinir; gönderen "indiriliyor %40" görür, SU-30 kökten çözülür | orta | **Yapıldı** (E-12, Y-13): PC yüzde etiketinde, Android bildiriminde "Vazgeç" (onaylı). Yüklenirken her sunucuda, karşı taraf indirirken yalnızca yeni sunucuda çalışır. Gönderen "indiriyor %40" görür (4 MB üstü); indirme sürdükçe bekleme süresi uzar |
 | E-10 / Y-02 | Çevrimdışı arkadaşa mesaj bekletmek | Mesaj geri sekiyordu | orta | **Yapıldı**: dosyasız mesaj sunucuda 24 saat bekler (kişi başına 5, kutuda 50). Arkadaş eski sürüm de olsa bağlanınca alır. Gönderen sonucu 7 gün içinde bağlanınca öğrenir; onaylı "geri al" var. Eski sunucuda eskisi gibi seker |
+| E-11 / Y-10 | 95 MB üstü dosya ve kaldığı yerden sürme | Kopan aktarım baştan başlıyordu | orta | **Yapıldı**: bir seferde 900 MB (nesne başına 1 GB sınırı yüzünden daha fazlası olmaz). Dosya 75 MB'lık bölümlerle gider; yükleme de indirme de kaldığı yerden sürer, ilerleme olmadan ~5 dk yeniden dener. Yarım kalan yükleme 10 dk hareketsizse, her gönderim en geç 6 saatte silinir. Eski istemciden 95 MB sınırı sürer; eski alıcı büyük dosyayı alabilir. Yerelde 2 × 600 MB aynı kutudan geçti |
 
 **Yenilik fikirleri:** arkadaş çevrimdışıyken mesajı 24 saat kutuda bekletme; tek seferde birden çok arkadaşa gönderme; "son görülme"; kod yerine tıklanabilir
 davet bağlantısı; güncelleme dosyasını Cloudflare R2'den dağıtma (repo gizliyken de otomatik güncelleme çalışır).
@@ -243,6 +244,11 @@ Saatte bir, nesne başına 1 yazma + 1 istek de alarmdan gelir (yalnızca gönde
 
 Günde kabaca: **8.300 gidiş-dönüş** (nesne isteği ve yazma aynı anda dolar), ya da **500 adet 95 MB dosya** (yazma dolar).
 Süre: 10 Mbit/s'de 95 MB yükleme 80 sn. Eskiden iki nesne birden açık kalıyordu (~20 GB-sn), şimdi biri (~10); indirme ~10 daha.
+
+**Büyük dosyanın bedeli (E-11, hesap).** 900 MB'lık tek gönderim: 12 yükleme isteği, ~40 nesne isteği, 480 parça yazma + 480 silme (~1.000 yazma).
+- Yazma sınırı (100.000/gün) günde ~100 tane 900 MB'a yeter; nesne süresi daha önce dolar: 10 Mbit/s'de yükleme + indirme ~1.450 sn × 128 MB = ~180 GB-sn, yani günde **~70 tane**. İki uç da 2 Mbit/s ise ~14.
+- Depo: hesapta 5 GB. Ortak sayaç aynı anda en çok 4 GB'a, bir ağdan 1,8 GB'a izin verir; yani aynı anda en çok 4 tane 900 MB bekleyebilir.
+- Birkaç arkadaş için ücretsiz plan yeter. Sınır dolarsa istemci "sunucu şu an yanıt veremiyor" der, ertesi gün (00.00 UTC) açılır.
 Birkaç arkadaş için sınırlar çok geniş; risk normal kullanım değil, kötüye kullanım (SU-40).
 
 ## Hızlandırmalar

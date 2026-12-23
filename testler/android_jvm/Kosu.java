@@ -49,7 +49,7 @@ public class Kosu {
             Object no = k.opt("no");
             switch (k.getString("is")) {
                 case "istek" -> new Thread(() -> {
-                    Cloud.Reply r = c.request(k.optString("yontem"), k.optString("yol"), k.optJSONObject("govde"), null, null);
+                    Cloud.Reply r = c.request(k.optString("yontem"), k.optString("yol"), k.optJSONObject("govde"), null, 0L, 0L, null);
                     yaz(new JSONObject(Map.of("tur", "yanit", "no", no, "durum", r.getStatus(), "j", r.getJson())));
                 }).start();
                 case "gonder" -> {

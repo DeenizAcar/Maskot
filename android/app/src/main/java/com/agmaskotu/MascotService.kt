@@ -671,6 +671,7 @@ class MascotService : Service() {
             }
             if (ok) {
                 FileUtil.deleteAll(m.files)          // bizim kopyalarımızdı, karşıya ulaştı
+                if (m.isOwn) awaySince = now()       // büyük dosya uzun sürer: gezme süresi varınca başlar
                 m.files.clear()
                 if (!m.isOwn) { m.detach(); mascots.remove(m) }   // misafir gitti
             } else if (st != null) {

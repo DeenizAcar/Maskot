@@ -597,6 +597,40 @@ class Ortak:
         """SU-43: kimliğimi sunucuda başkası sahiplenmişse (403) istemci bunu öğrenir."""
         self.sirayla(self.kimlik_alinmis, ("yeni", "Android"))
 
+    def test_buyuk_dosya_kaldigi_yerden(self):
+        """E-11: yeni sunucuda 75 MB'lık bölümler; iki yönde de kopan aktarım kaldığı yerden sürer. Eski sunucu 95 MB'ı aşanı geri çevirir."""
+        self.sirayla(self.buyuk, ("yeni", "Android"))
+
+    def buyuk(self, surum):
+        yeni, M = self.KAYNAK == "yeni", 1048576
+        kez = {"PUT": 0, "GET": 0}
+
+        def kes(y, p):                               # her yönde iki kez, ortasında
+            if y in kez and p.startswith("/send/file/" if y == "PUT" else "/file/") and kez[y] < 2:
+                kez[y] += 1
+                return (20 * M, None) if y == "PUT" else (None, 30 * M)
+            return None, None
+        k = Kesici(self.url, kes if yeni else lambda y, p: (None, None))
+        a, b = istemci(k.url, surum, "Ali"), istemci(k.url, "Android" if surum == "yeni" and Android.hazir() else "yeni", "Ayşe")
+        esles(a, b)
+        d = dosya(110 * M + 5)
+        t = a.gonder(b.id, maskot(a), [d])
+        if not yeni:
+            self.assertTrue(bekle(lambda: a.sonuc(t)))
+            self.assertEqual(a.sonuc(t), (False, "bir dosya en çok 95 MB olabilir"))
+            return
+        self.assertTrue(bekle(lambda: b.maskotlar() or a.sonuc(t), 100), "varmadı")
+        self.assertTrue(b.maskotlar(), a.sonuc(t))
+        mid, _, (yol,) = b.maskotlar()[0]
+        self.assertTrue(ayni(d, yol), "içerik bozuk")
+        self.assertEqual(kez, {"PUT": 2, "GET": 2})
+        gelen = [h.get("range") for y, p, h in k.gecen if y == "GET" and p.startswith("/file/")]
+        self.assertEqual((len(gelen), gelen[0]), (3, None))
+        self.assertGreater(int(gelen[2][6:-1]), int(gelen[1][6:-1]))      # hep ileriden sürdü
+        b.onay(mid)
+        self.assertTrue(bekle(lambda: a.sonuc(t)))
+        self.assertTrue(a.sonuc(t)[0])
+
     def kimlik_alinmis(self, surum):
         kim = uuid.uuid4().hex
         r = urllib.request.Request(self.url + "/friends", headers={"X-Id": kim, "X-Token": "h" * 32})
