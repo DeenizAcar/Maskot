@@ -6548,12 +6548,43 @@ class InboxPage:
             self.refresh()
 
 
+def scrolled(p, height=300):
+    """Uzayan sekme: içine konanlar p'ye sığmazsa kaydırılır. Döndürdüğü çerçeveye yerleştirilir."""
+    c = tk.Canvas(p, bg=UI_BG, highlightthickness=0, height=height)
+    bar = ttk.Scrollbar(p, command=c.yview)
+    c.config(yscrollcommand=bar.set)
+    bar.pack(side="right", fill="y")
+    c.pack(side="left", fill="both", expand=True)
+    inner = tk.Frame(c, bg=UI_BG)
+    item = c.create_window(0, 0, anchor="nw", window=inner)
+    inner.bind("<Configure>", lambda e: c.config(scrollregion=(0, 0, 1, inner.winfo_reqheight()), width=inner.winfo_reqwidth()))
+    c.bind("<Configure>", lambda e: c.itemconfig(item, width=e.width))
+
+    def wheel(e):
+        if c.winfo_ismapped() and inner.winfo_reqheight() > c.winfo_height():
+            c.yview_scroll(-1 if e.delta > 0 else 1, "units")
+        return "break"
+
+    def focus(e):                                          # Tab ile gidilen düğme görünür yere gelsin
+        if not str(e.widget).startswith(str(inner)):
+            return
+        top, h = e.widget.winfo_rooty() - inner.winfo_rooty(), inner.winfo_reqheight()
+        if top < c.canvasy(0) or top + e.widget.winfo_height() > c.canvasy(c.winfo_height()):
+            c.yview_moveto(max(0, top - 40) / h)
+    c.config(yscrollincrement=40)
+    p.winfo_toplevel().bind("<MouseWheel>", wheel, add="+")
+    p.winfo_toplevel().bind("<FocusIn>", focus, add="+")
+    inner.wheel = wheel
+    return inner
+
+
 class ExtraPage:
     """Ayarlardaki "Ekstra" sekmesi."""
     NONE = "–"
 
     def __init__(self, settings, p):
         self.s, self.app = settings, settings.app
+        p = self.page = scrolled(p)
         cfg, self.vars = self.app.cfg, {}
         settings.section(p, "Ekstralar", top=0)
 
@@ -6574,8 +6605,9 @@ class ExtraPage:
         self.month_var = tk.StringVar(value=MONTHS[int(month) - 1] if month else self.NONE)
         for var, values, width in ((self.day_var, [self.NONE, *map(str, range(1, 32))], 4),
                                    (self.month_var, [self.NONE, *MONTHS], 9)):
-            ttk.Combobox(row, textvariable=var, values=values, state="readonly", width=width, font=UI_FONT).pack(
-                side="left", padx=(0, 6))
+            box = ttk.Combobox(row, textvariable=var, values=values, state="readonly", width=width, font=UI_FONT)
+            box.pack(side="left", padx=(0, 6))
+            box.bind("<MouseWheel>", p.wheel)              # tekerlek sayfayı kaydırsın, seçimi değiştirmesin
         self.birth_hint = tk.Label(row, bg=UI_BG, fg=UI_ACCENT_DARK, font=UI_SMALL)
         self.birth_hint.pack(side="left")
         for var in (self.day_var, self.month_var):

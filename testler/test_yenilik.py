@@ -1018,6 +1018,20 @@ class Y19OzelGunler(Temel):
         s = self.ayarlar(tab="Ekstra")
         self.assertEqual((s.extra.day_var.get(), s.extra.month_var.get()), ("9", "Şubat"))
 
+    def test_ekstra_sekmesi_kayar_tekerlek_secimi_degistirmez(self):
+        self.ac()
+        s = self.ayarlar(tab="Ekstra")
+        s.content.config(height=250)                        # küçük ekran
+        self.kok.update()
+        tuval = s.extra.page.master
+        kutu = next(w for r in s.extra.page.winfo_children() for w in r.winfo_children() if w.winfo_class() == "TCombobox")
+        self.assertGreater(s.extra.page.winfo_reqheight(), tuval.winfo_height())
+        self.assertEqual(tuval.canvasy(0), 0)
+        kutu.event_generate("<MouseWheel>", delta=-120)
+        self.assertGreater(tuval.canvasy(0), 0)
+        self.assertEqual(s.extra.day_var.get(), "–")
+        self.assertGreaterEqual(tuval.winfo_width(), s.extra.page.winfo_reqwidth())
+
     def test_bozuk_ayar(self):
         for v in ("13-40", "abc", "1-1", 5, None, "02-30"):
             self.ac(birthday=v, season_skip=3)
