@@ -29,6 +29,7 @@ import uuid
 KOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CANLI = "9413bff"                              # canlıdaki sunucunun kaynağı bu kayıttaki server/
 ESKILER = {"0.7": "v0.7", "0.8": "v0.8", "0.8.6": "v0.8.6", "0.8.8": "6dbcd36", "0.8.9": "9413bff"}
+KODLAR = []
 ANA = tempfile.mkdtemp(prefix="maskot_bulut_test_")
 SURECLER = []
 
@@ -87,7 +88,15 @@ class Kesici:
         self.kes, self.gecen, self.kesilen = kes, [], []
         self.s = socket.create_server(("127.0.0.1", 0))
         self.url = f"http://127.0.0.1:{self.s.getsockname()[1]}"
+        self.acik = []
         threading.Thread(target=self._dinle, daemon=True).start()
+
+    def hepsini_kopar(self):
+        for x in self.acik:
+            try:
+                x.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def _dinle(self):
         while True:
@@ -109,6 +118,8 @@ class Kesici:
         self.gecen.append(istek)
         yukari, asagi = self.kes(yontem, yol)
         d = socket.create_connection(self.hedef)
+
+        self.acik += [i, d]
 
         def kopar():
             for x in (i, d):
@@ -220,8 +231,11 @@ class Android:
 
     @classmethod
     def hazir(cls):
-        if cls._cp is not None:
-            return cls._cp
+        with _kilit:
+            return cls._cp if cls._cp is not None else cls._hazirla()
+
+    @classmethod
+    def _hazirla(cls):
         jbr = os.environ.get("JAVA_HOME") or r"C:\Program Files\Android\Android Studio\jbr"
         if not os.path.exists(os.path.join(jbr, "bin", "javac.exe")) or "Android" not in jbr:
             jbr = r"C:\Program Files\Android\Android Studio\jbr"
@@ -312,6 +326,7 @@ def esles(a, b):
     assert bekle(a.bagli) and bekle(b.bagli), f"{a.surum}/{b.surum} bağlanamadı"
     s, k = a.istek("POST", "/pair/create", {"name": a.ad})
     assert s == 200, k
+    KODLAR.append(k["code"])
     s, r = b.istek("POST", "/pair/join", {"code": k["code"], "name": b.ad})
     assert s == 200, r
     assert bekle(lambda: a.gorur(b.id) and b.gorur(a.id)), f"{a.surum}/{b.surum} birbirini çevrimiçi görmedi"
@@ -388,7 +403,8 @@ class Ortak:
         for t in kalan:
             t.join()
         self.assertEqual(hata, {})
-
+        # SU-41: kodu her sürüm hem alabildi hem girebildi; yeni sunucuda kod üç kelimelik
+        self.assertEqual({k.count("-") for k in KODLAR}, {3 if self.KAYNAK == "yeni" else 2})
 
     def test_kopan_inis_yeniden_denenir(self):
         """SU-31: inerken bir kez kopan dosya (yarım yanıt) yeniden denenir ve sağlam gelir."""
@@ -415,12 +431,55 @@ class Ortak:
         time.sleep(0.5)
         self.assertEqual(len(b.maskotlar()), 1)
 
+    def test_kaybolan_commit_yaniti(self):
+        """Commit'in yanıtı yolda kaybolursa maskot gitmiştir: gönderen "gitmedi" sanıp ikizini çıkarmamalı."""
+        self.sirayla(self.kaybolan_commit, ("yeni", "Android"))
+
+    def kaybolan_commit(self, surum):
+        kez = []
+        k = Kesici(self.url, lambda y, p: (None, 0) if p == "/send/commit" and not kez and not kez.append(1) else (None, None))
+        a, b = istemci(k.url, surum, "Ali"), PC(self.url, "yeni", "Ayşe")
+        esles(a, b)
+        gidis(a, b, say="bir")
+        time.sleep(0.3)
+        self.assertEqual((len(k.kesilen), len(b.maskotlar())), (1, 1))
+
+    def test_arkadas_listesi(self):
+        """SU-47: bağlanınca liste gelir (yeni sunucuda ayrı istek olmadan), kapalıyken silinen arkadaş da öğrenilir."""
+        self.sirayla(self.arkadas_listesi, ("yeni", "Android"))
+
+    def arkadas_listesi(self, surum):
+        k = Kesici(self.url)
+        a, b = istemci(k.url, surum, "Ali"), PC(self.url, "yeni", "Ayşe")
+        def listeler():
+            return [e["ev"]["friends"] for e in list(a.gelen) if (e.get("type") == "_cloud" or e.get("tur") == "olay") and e["ev"]["type"] == "friends"]
+        self.assertTrue(bekle(listeler))
+        self.assertEqual(listeler()[0], {})
+        esles(a, b)
+        k.kes = lambda y, p: (None, 0)
+        k.hepsini_kopar()
+        self.assertTrue(bekle(lambda: not a.bagli()))
+        k.kes = lambda y, p: (None, None)
+        self.assertTrue(bekle(lambda: len(listeler()) > 1, 20))
+        self.assertEqual(listeler()[-1], {b.id: "Ayşe"})
+        self.assertEqual(any(y == "/friends" for _, y, _ in k.gecen), self.KAYNAK != "yeni")
+
     def sirayla(self, f, surumler):
-        for s in surumler:
-            if s == "Android" and not Android.hazir():
-                continue
-            with self.subTest(s):
+        """Verilen istemcilerin her biriyle, yan yana."""
+        hata, isler = {}, []
+
+        def biri(s):
+            try:
                 f(s)
+            except (Exception, AssertionError) as e:
+                hata[s] = repr(e)
+        for s in surumler:
+            if s != "Android" or Android.hazir():
+                isler.append(threading.Thread(target=biri, args=(s,)))
+                isler[-1].start()
+        for t in isler:
+            t.join()
+        self.assertEqual(hata, {})
 
 
 class TestYeni(Ortak, unittest.TestCase):
@@ -442,4 +501,23 @@ if __name__ == "__main__":
         kapat()
         sys.stdout.flush()
         os._exit(any(p.returncode for p in surec))
+    if sys.argv[1:] in (["TestYeni"], ["TestCanlininKopyasi"]):       # testler aynı sunucuda yan yana
+        sinif, kalan = globals()[sys.argv[1]], []
+        sinif.setUpClass()
+        Android.hazir()
+
+        def biri(ad):
+            r, t = unittest.TestResult(), time.time()
+            sinif(ad)(r)
+            sorun = [x[1] for x in r.errors + r.failures] + (["ATLANDI: " + x[1] for x in r.skipped])
+            kalan.extend([ad] * (not r.wasSuccessful()))
+            print("GEÇTİ " if r.wasSuccessful() else "KALDI ", sinif.__name__, ad, f"({time.time() - t:.1f} sn)", *sorun, flush=True)
+        isler = [threading.Thread(target=biri, args=(ad,)) for ad in unittest.defaultTestLoader.getTestCaseNames(sinif)]
+        for t in isler:
+            t.start()
+        for t in isler:
+            t.join()
+        kapat()
+        sys.stdout.flush()
+        os._exit(bool(kalan))
     unittest.main(warnings="ignore", verbosity=2)

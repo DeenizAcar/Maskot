@@ -80,6 +80,7 @@ CLOUD_SEND_TIMEOUT = 300      # internetten giden maskot bu kadar sn içinde tes
 SLOW_NET = 100_000            # ... artı dosyaların yavaş (bayt/sn) bir internetle inme süresi
 MAX_LINE = 4 * 1024 * 1024    # ağdan gelen tek satırlık mesaj en çok bu kadar bayt
 RETRY_WAITS = (2, 5)          # kopan indirme ve onay bu aralarla (sn) yeniden denenir
+FETCH_RETRY_LIMIT = 150       # iniş bu kadar sn sürdükten sonra koparsa baştan denenmez (eski gönderenler 300 sn bekliyor)
 AWAY_OFFLINE = 120            # maskotum arkadaştayken onun programı bu kadar sn kapalı kalırsa eve döner
 AWAY_MAX = 45 * 60            # ne olursa olsun bu kadar sn sonra eve döner
 PING_EVERY = 4                # aynı ağdaki kişi açık mı diye bu kadar sn'de bir bakılır
@@ -1583,6 +1584,7 @@ class Cloud:
         self.lan = {}                 # aynı ağdaysak arkadaşın yerel adresi → (ip, port)
         self.waiting = {}             # msgId → token: karşı taraf teslim alınca "_sent" olur
         self.taken = {}               # gelen maskotlar: msgId → sonuç (None: iniyor)
+        self.owed = {}                # sunucuya ulaştırılamayan onaylar: bağlanınca yeniden yollanır
         self.lock = threading.Lock()
         if websocket:
             threading.Thread(target=self._loop, daemon=True).start()
@@ -1634,9 +1636,9 @@ class Cloud:
             ws = None
             try:
                 lan = f"{local_ip()}:{self.port}"
+                asked = time.time()
                 ws = websocket.create_connection(
                     self.url.replace("http", "ws", 1) + "/ws", timeout=15,
-                asked = time.time()
                     header=[f"{k}: {v}" for k, v in self.headers().items()]
                     + [f"X-Name: {urllib.parse.quote(self.name)}", f"X-Lan: {lan}", "X-Proto: 2"],
                     redirect_limit=0)            # gizli anahtar başka adrese gitmesin
@@ -1646,6 +1648,8 @@ class Cloud:
                         self._event({"type": "friends", "friends": r.get("friends")}, asked)
                 self.connected = True
                 self.inbox.put({"type": "_cloud", "ev": {"type": "connected"}})
+                for mid in list(self.owed):
+                    self.ack(mid, self.owed.pop(mid))
                 ws.settimeout(10)
                 last_rx = last_ping = time.time()
                 while True:
@@ -1716,14 +1720,14 @@ class Cloud:
             while len(self.taken) > 200:
                 del self.taken[next(iter(self.taken))]
             threading.Thread(target=self._download, args=(ev,), daemon=True).start()
+        elif t == "friends":                     # asked: liste en erken bu anın hâli (sonra eklenen silinmesin)
+            self.inbox.put({"type": "_cloud", "ev": dict(ev, at=asked)})
         elif t in ("paired", "unpaired"):
             self.inbox.put({"type": "_cloud", "ev": ev})
 
     # --- alma
-        elif t == "friends":                     # asked: liste en erken bu anın hâli (sonra eklenen silinmesin)
-            self.inbox.put({"type": "_cloud", "ev": dict(ev, at=asked)})
     def _download(self, ev):
-        tmp, paths, folders = None, [], []
+        tmp, paths, folders, started = None, [], [], time.time()
         try:
             ev["msg"] = without_private(ev["msg"])
             files = ev["msg"].get("files") or []
@@ -1733,7 +1737,7 @@ class Cloud:
                 raise OSError("diskte yer yok")
             for i, info in enumerate(files):
                 path = unique_path(tmp, safe_name(info.get("name", "")))
-                self._fetch(f"/file/{ev['msgId']}/{i}", path, info.get("size"))
+                self._fetch(f"/file/{ev['msgId']}/{i}", path, info.get("size"), started)
                 paths.append(path)
                 if info.get("folder") is True:
                     folders.append(path)
@@ -1747,8 +1751,9 @@ class Cloud:
         keep_note(tmp, folders)
         self.inbox.put({"type": "_cloud_mascot", "ev": ev, "paths": paths, "tmp": tmp})
 
-    def _fetch(self, path, dest, size):
-        """Dosyayı indirir. Bağlantı koparsa iki kez daha dener; boyutu tutmayan dosya sağlam sayılmaz."""
+    def _fetch(self, path, dest, size, started):
+        """Dosyayı indirir. Bağlantı koparsa iki kez daha dener; boyutu tutmayan dosya sağlam sayılmaz.
+        started: iniş ne zaman başladı. Baştan indirmek gönderenin beklediği süreyi aşacaksa denenmez (maskot ikiye çıkardı)."""
         import http.client
         import urllib.request
         for wait in (*RETRY_WAITS, None):
@@ -1760,7 +1765,8 @@ class Cloud:
                     raise OSError("dosya eksik indi")
                 return
             except (OSError, http.client.HTTPException) as e:
-                if wait is None or getattr(e, "code", 500) < 500:      # 404: sunucuda artık yok
+                if (wait is None or getattr(e, "code", 500) < 500      # 404: sunucuda artık yok
+                        or time.time() - started > FETCH_RETRY_LIMIT):
                     raise
                 time.sleep(wait)
 
@@ -1773,6 +1779,7 @@ class Cloud:
                 if 0 < status < 500:
                     return
                 time.sleep(wait)
+            self.owed[msg_id] = ok
         threading.Thread(target=run, daemon=True).start()
 
     # --- gönderme
@@ -1815,10 +1822,15 @@ class Cloud:
                 return r.get("error") or "dosya gönderilemedi"
         with self.lock:
             self.waiting[mid] = token
-        status, r = self.request("POST", "/send/commit", {"msgId": mid})
+        for wait in (*RETRY_WAITS, None):     # yanıt yolda kaybolduysa maskot gitmiştir: yeniden sor (iki kez commit zararsız)
+            status, r = self.request("POST", "/send/commit", {"msgId": mid})
+            if 0 < status < 500 or wait is None:
+                break
+            time.sleep(wait)
         if status != 200:
             with self.lock:
-                self.waiting.pop(mid, None)
+                if self.waiting.pop(mid, None) is None:
+                    return None               # sonucu "sent" olayıyla zaten geldi
             return r.get("error") or "ulaşılamadı"
 
         def give_up():                    # karşı taraf hiç teslim almadıysa maskot geri gelsin

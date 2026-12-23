@@ -72,6 +72,7 @@ class Cloud(
     }
 
     private fun HttpURLConnection.auth() {
+        instanceFollowRedirects = false           // gizli anahtar başka adrese gitmesin
         setRequestProperty("X-Id", cfg.id)
         setRequestProperty("X-Token", cfg.token)
         setRequestProperty("User-Agent", "AgMaskotu/${Ver.APP} (Android)")
@@ -144,8 +145,8 @@ class Cloud(
     }
 
     private fun session() {
-        val url = URL(base)
         val asked = System.currentTimeMillis()    // arkadaş listesi en erken bu anın hâli (sonra eklenen silinmesin)
+        val url = URL(base)
         val port = if (url.port > 0) url.port else 443
         val s = if (url.protocol == "http") Socket(url.host, port)      // yalnızca testte: adres derlemeye gömülü ve https
                 else SSLSocketFactory.getDefault().createSocket(url.host, port)
@@ -175,6 +176,7 @@ class Cloud(
         }
         connected = true
         main.post { onEvent(JSONObject().put("type", "connected")) }
+        for (mid in owed.keys.toList()) owed.remove(mid)?.let { ack(mid, it) }
 
         s.soTimeout = 75000                       // 30 sn'de bir ping atıyoruz; 75 sn ses yoksa bağlantı ölü
         val pinger = thread(isDaemon = true) {
@@ -251,11 +253,11 @@ class Cloud(
             }
             "sent" -> waiting.remove(ev.optString("msgId"))?.let { cb -> val ok = ev.optBoolean("ok"); main.post { cb(ok) } }
             "mascot" -> thread(isDaemon = true) { download(ev) }
-            "paired", "unpaired" -> main.post { onEvent(ev) }
-        }
             "friends" -> if (ev.optJSONObject("friends") != null) {      // bozuk yanıt "hiç arkadaşın yok" sayılmasın
                 ev.put("at", asked); main.post { onEvent(ev) }
             }
+            "paired", "unpaired" -> main.post { onEvent(ev) }
+        }
     }
 
     // ---------------------------------------------------- alma
@@ -270,6 +272,7 @@ class Cloud(
         val dir = File(cacheDir, "in_" + UUID.randomUUID().toString().take(8))
         val files = mutableListOf<File>()
         val folders = mutableListOf<String>()
+        val started = System.currentTimeMillis()
         try {
             if (arr.length() > 0) dir.mkdirs()
             val total = (0 until arr.length()).sumOf { arr.optJSONObject(it)?.optLong("size", 0)?.coerceAtLeast(0) ?: 0L }
@@ -278,7 +281,7 @@ class Cloud(
                 val info = arr.optJSONObject(i) ?: JSONObject()
                 val f = uniqueFile(dir, safeName(info.optString("name", "dosya")))
                 if (info.optBoolean("folder")) folders.add(f.name)
-                fetch("/file/$msgId/$i", f, info.optLong("size", -1))
+                fetch("/file/$msgId/$i", f, info.optLong("size", -1), started)
                 files.add(f)
             }
             if (files.isNotEmpty()) Net.received(dir, files, folders)
@@ -290,8 +293,9 @@ class Cloud(
         main.post { onMascot(ev, files) }
     }
 
-    /** Dosyayı indirir. Bağlantı koparsa iki kez daha dener; boyutu tutmayan dosya sağlam sayılmaz (PC ile aynı). */
-    private fun fetch(path: String, dest: File, size: Long) {
+    /** Dosyayı indirir. Bağlantı koparsa iki kez daha dener; boyutu tutmayan dosya sağlam sayılmaz (PC ile aynı).
+     *  started: iniş ne zaman başladı. Baştan indirmek gönderenin beklediği süreyi aşacaksa denenmez (maskot ikiye çıkardı). */
+    private fun fetch(path: String, dest: File, size: Long, started: Long) {
         for (wait in longArrayOf(2000, 5000, -1)) {
             var status = 0
             try {
@@ -305,7 +309,8 @@ class Cloud(
                 if (size >= 0 && dest.length() != size) throw IOException("yarım indi")
                 return
             } catch (e: IOException) {
-                if (wait < 0 || status in 300..499) throw e      // 404: sunucuda artık yok
+                if (wait < 0 || status in 300..499               // 404: sunucuda artık yok
+                    || System.currentTimeMillis() - started > 150_000) throw e
                 Thread.sleep(wait)
             }
         }
@@ -318,9 +323,11 @@ class Cloud(
             for (wait in longArrayOf(2000, 5000, 15000, 30000, 0)) {
                 if (request("POST", "/ack", JSONObject().put("msgId", msgId).put("ok", ok)).status in 1..499) break
                 Thread.sleep(wait)
+                if (wait == 0L) owed[msgId] = ok
             }
         }
     }
+    private val owed = ConcurrentHashMap<String, Boolean>()    // sunucuya ulaştırılamayan onaylar: bağlanınca yeniden yollanır
     private val taken = LinkedHashMap<String, Boolean?>()      // gelişler → sonuç (null: iniyor); aynısı yeniden gelirse ikizi olmasın
 
     // ---------------------------------------------------- gönderme
@@ -354,9 +361,14 @@ class Cloud(
             if (!r.ok) { lastError = r.error; return false }
         }
         waiting[mid] = done
-        val r = request("POST", "/send/commit", JSONObject().put("msgId", mid))
+        val commit = { request("POST", "/send/commit", JSONObject().put("msgId", mid)) }
+        var r = commit()
+        for (wait in longArrayOf(2000, 5000)) {    // yanıt yolda kaybolduysa maskot gitmiştir: yeniden sor (iki kez commit zararsız)
+            if (r.status in 1..499) break
+            Thread.sleep(wait); r = commit()
+        }
         if (!r.ok) {
-            waiting.remove(mid)
+            if (waiting.remove(mid) == null) return true      // sonucu "sent" olayıyla zaten geldi
             lastError = r.error
             return false
         }

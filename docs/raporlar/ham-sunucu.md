@@ -191,20 +191,21 @@ Sınama: `testler/test_ag.py` (PC) ve `testler/test_bulut.py` (gerçek PC sını
 | SU-32 | orta | Aynı `msgId` iki kez gelirse iki maskot olur | **Yapıldı**: PC 0.8.9'da; Android yalnızca bitmiş olanı tanıyordu, hâlâ inmekte olanı da tanıyor |
 | SU-33 | düşük | Onay isteği başarısız olursa yeniden denenmiyor | **Yapıldı** (0.8.9): iki tarafta da 2, 5, 15, 30 sn |
 | SU-34 | orta | Yarım emoji içeren mesaj ayar kaydını kilitliyor | **Yapıldı** (0.8.9): gelen veri `clean`'den geçiyor, kayıt `errors="replace"`. Android'de Java yarım emojiyi yazarken "?" yapıyor, kilitlenme yok |
+| SU-30 ek | orta | İnceleme bulguları: kaybolan commit yanıtı maskotu ikiye çıkarabiliyor; ulaşmayan onay unutuluyor; geç kopan iniş baştan inince gönderenin süresi aşılıyor; yönlendirme `X-Token`ı başka adrese taşıyabiliyor | **Yapıldı**: iki istemcide de commit yineleniyor, onay bağlanınca yeniden gidiyor, 150 sn sonra kopan iniş yinelenmiyor, yönlendirme izlenmiyor. Sunucu onay kaydını ancak gönderene haber verince siliyor |
 | SU-35 | düşük | Ekran kapalıyken ping duruyor olabilir (`Cloud.kt`) | **Ölçülemedi**: ekranı kapalı gerçek telefon ister. Sunucudaki 15 dakikalık telefon payı (SU-05) bu yüzden duruyor |
 
-## Öneriler (tasarım kararı, yapılmadı)
+## Öneriler ve son durumları (23.12.2026)
 
-| No | Ne | Neden | Emek |
-|---|---|---|---|
+| No | Ne | Neden | Emek | Durum |
+|---|---|---|---|---|
 | SU-40 | Günlük sınıra karşı kendi alan adı + Cloudflare hız kuralı, ya da ücretli plan (en az ayda 5 $) | 100.000 istek/gün herkesin ortak sınırı. Tek betik saniyede 1,2 istekle bütün gün bitirebilir; kodla önlenemez, çünkü reddedilen istek de sayılır | orta |
-| SU-41 | Kodu üç kelime yap (`mavi-kedi-elma-42`) | 81.000 → 2.430.000. **İstemci değişikliği gerekmez**, kodu sunucu üretiyor; tek satır | küçük |
+| SU-41 | Kodu üç kelime yap (`mavi-kedi-elma-42`) | 81.000 → 2.430.000. **İstemci değişikliği gerekmez**, kodu sunucu üretiyor; tek satır | küçük | **Yapıldı**: 2.430.000 kod. 0.7-0.8.9 PC ve Android kod kutusu biçime bakmıyor; hepsi yerel sunucuda üç kelimelik kodla eşleşti. İki kelimelik bekleyen kodlar da geçerli |
 | SU-42 | Hesap genelinde bekleyen toplam için tek sayaç | 5 GB sınırını kötü niyetli biri doldurabilir | orta |
 | SU-43 | Bulut kimliğini maskotun `owner` alanından ayır | Kimlik ilk internet bağlantısında sahiplenilir; hiç internete çıkmamış kurulumunkini aynı ağdaki bir kişisi önce kapabilir. Düşük risk | orta (istemci) |
 | SU-44 | Uçtan uca şifreleme (anahtar eşleşirken değişilir) | Sunucuyu yöneten, bekleyen dosyaları teknik olarak okuyabilir | büyük |
-| SU-45 | `[observability] enabled = true` | Yeni sürüm hataları günlüğe yazıyor, bu açılmadan geriye dönük görülmez | küçük |
-| SU-46 | Parçayı ~2 MB yap | Yazma sayısı yarıya iner (95 MB: ~198 → ~103). Belgeler sınır için bir sayfada 2, birinde 8 MB diyor; önce denenmeli | küçük |
-| SU-47 | `/friends`i ayrı istek yerine bağlantıdan olay olarak ver | Her bağlanmada 1 Worker + 1 nesne isteği azalır; yeni istemci gerekir | küçük |
+| SU-45 | `[observability] enabled = true` | Yeni sürüm hataları günlüğe yazıyor, bu açılmadan geriye dönük görülmez | küçük | **Yapıldı** (`wrangler.toml` + `logError`): yalnızca kodun yazdığı hatalar tutulur, kimlikler ve alıntılar silinir. İstek kayıtları (`invocation_logs`) kapalı: içlerinde IP ve ad olurdu |
+| SU-46 | Parçayı ~2 MB yap | Yazma sayısı yarıya iner (95 MB: ~198 → ~103). Belgeler sınır için bir sayfada 2, birinde 8 MB diyor; önce denenmeli | küçük | **Yapıldı**: 1.920 KB. Yerelde 8 MB'a kadar her boy kabul edildi, ama belgeler çeliştiğinden 2.000.000 baytın altında kalındı. Kayıtta parça boyu yazıyor (`cs`), eski 1 MB'lık kayıtlar okunup siliniyor. 95 MB: ~198 → ~104 yazma |
+| SU-47 | `/friends`i ayrı istek yerine bağlantıdan olay olarak ver | Her bağlanmada 1 Worker + 1 nesne isteği azalır; yeni istemci gerekir | küçük | **Yapıldı**: istemci `X-Proto: 2` ile bağlanırsa liste ilk olay olarak gelir; eski sunucuda istemci yine `GET /friends` yapar, eski istemci fark görmez |
 | SU-48 | `/send/cancel` ve `progress` olayı | Vazgeçilen gönderim hemen silinir; gönderen "indiriliyor %40" görür, SU-30 kökten çözülür | orta |
 
 **Yenilik fikirleri:** arkadaş çevrimdışıyken mesajı 24 saat kutuda bekletme; tek seferde birden çok arkadaşa gönderme; "son görülme"; kod yerine tıklanabilir

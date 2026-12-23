@@ -99,16 +99,16 @@ function normalCode(s) {
   return (s.match(/[a-z]+|\d+/g) || []).join("-");
 }
 
-const userStub = (env, id) => env.USER.get(env.USER.idFromName(id));
-const pairsStub = (env) => env.PAIRS.get(env.PAIRS.idFromName("pairs"));
-
-/** Nesneler arası çağrı (yalnızca sunucu içinde; dışarıdan /_/ yollarına erişilemez). */
 /** Hatayı günlüğe yaz. Günlükte kişisel veri kalmaz: yoldaki kimlikler ve hata metnindeki alıntılar silinir. */
 function logError(path, e) {
   const text = String((e && e.stack) || e).replace(/(["'`]).*?\1/g, "…").replace(/[A-Za-z0-9]{24,}/g, "…").slice(0, 1500);
   console.error(path.replace(/[A-Za-z0-9]{8,}/g, "…"), text);
 }
 
+const userStub = (env, id) => env.USER.get(env.USER.idFromName(id));
+const pairsStub = (env) => env.PAIRS.get(env.PAIRS.idFromName("pairs"));
+
+/** Nesneler arası çağrı (yalnızca sunucu içinde; dışarıdan /_/ yollarına erişilemez). */
 async function call(stub, path, body) {
   const r = await stub.fetch("https://do" + path, {
     method: "POST", body: JSON.stringify(body || {}), headers: { "content-type": "application/json" },
@@ -452,8 +452,10 @@ export class User extends DurableObject {
     if (post && p === "/ack") {
       const rec = await this.ctx.storage.get(`in:${msgId}`);
       if (!rec) return json({ ok: true });
-      await Promise.all([this.deleteMsg(msgId, rec),
-        call(userStub(this.env, rec.from), "/_/sent", { msgId, ok: !!body.ok })]);
+      // önce haber: gönderene ulaşılamadıysa kayıt dursun, istemci onayı yineler
+      const r = await call(userStub(this.env, rec.from), "/_/sent", { msgId, ok: !!body.ok });
+      if (r.status !== 200) return err("gönderene ulaşılamadı", 503);
+      await this.deleteMsg(msgId, rec);
       return json({ ok: true });
     }
 

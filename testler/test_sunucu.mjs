@@ -63,7 +63,12 @@ function sar(C) {
         for (const [k, v] of await st.list()) kayit[k] = v instanceof Uint8Array ? v.length : v;
         return Response.json({ kayit, soket: this.asilCtx.getWebSockets().length });
       }
-      if (u.pathname === "/_test/koy") { await st.put(await req.json()); return Response.json({}); }
+      if (u.pathname === "/_test/koy") {                    // {"$bayt": "metin"}: ikili değer
+        await st.put(JSON.parse(await req.text(), (k, v) => (v && v.$bayt !== undefined ? new TextEncoder().encode(v.$bayt) : v)));
+        return Response.json({});
+      }
+      if (/^\\/_test\\/(boz|duzelt)$/.test(u.pathname)) { this.bozuk = u.pathname.endsWith("boz"); return Response.json({}); }
+      if (this.bozuk) return new Response("{}", { status: 500 });       // nesneye ulaşılamıyor
       S.istek++;
       return super.fetch(req);
     }
@@ -78,7 +83,7 @@ export default { async fetch(req, env, ctx) {
     Object.assign(S, { istek: 0, okuma: 0, yazma: 0, bayt: 0 });
     return c;
   }
-  const m = u.pathname.match(/^\\/_test\\/(USER|PAIRS)\\/([^/]+)\\/(bak|koy)$/);
+  const m = u.pathname.match(/^\\/_test\\/(USER|PAIRS)\\/([^/]+)\\/(bak|koy|boz|duzelt)$/);
   if (!m) return asil.fetch(req, env, ctx);
   return env[m[1]].get(env[m[1]].idFromName(m[2])).fetch("https://do/_test/" + m[3],
     m[3] === "koy" ? { method: "POST", body: await req.text() } : {});
@@ -173,7 +178,7 @@ class Istemci {
         "Sec-WebSocket-Key": crypto.randomBytes(16).toString("base64"),
         "X-Name": encodeURIComponent(this.ad), "X-Lan": this.lan, ...ek }) });
       r.on("upgrade", (res, s, tampon) => {
-        const b = { kapandi: false };
+        const b = { kapandi: false, basliklar: res.headers };
         const oku = () => {
           while (tampon.length >= 2) {
             let n = tampon[1] & 127, o = 2;
@@ -627,11 +632,6 @@ test("Büyük: gerçek 95 MB gidiyor", async (sv) => {
   return `yükleme ${(t2 - t | 0)} ms, indirme ${(t3 - t2 | 0)} ms, onay ${(performance.now() - t3 | 0)} ms`;
 }, { tek: true, buyuk: true });
 
-// ------------------------------------------------------------------ çalıştır
-const t0 = performance.now();
-let gecti = 0, kaldi = 0, atlandi = 0;
-async function calistir(t, sv) {
-  try {
 test("SU-41 kod üç kelime ve sayı; eski iki kelimelik kod da geçerli", async (sv) => {
   const k = (await new Istemci(sv).post("/pair/create")).j.code;
   dogru(/^[a-z]+-[a-z]+-[a-z]+-[1-9]\d$/.test(k), k);
@@ -690,6 +690,11 @@ test("Onay: gönderene haber verilemezse kayıt silinmiyor, istemci yineleyebili
   esit(Object.keys((await bak(sv, b.id)).kayit).filter((k) => /^(c|in):/.test(k)), []);
 }, { depo: true });
 
+// ------------------------------------------------------------------ çalıştır
+const t0 = performance.now();
+let gecti = 0, kaldi = 0, atlandi = 0;
+async function calistir(t, sv) {
+  try {
     const ek = await t.fn(sv);
     gecti++;
     console.log(`GEÇTİ  ${t.ad}${ek ? `  [${ek}]` : ""}`);
