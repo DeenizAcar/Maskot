@@ -6,7 +6,7 @@ maddelerinin gerçekten düzeldiğini kanıtlamak, zayıf testleri güçlendirme
 ## Şu anki durum (23.12.2026)
 - PC: her düzeltme tek tek geri alınıp testin kaldığı görüldü; zayıf testler güçlendirildi. Aynı türden kalan
   hatalar düzeltildi: AG-30…39, UI-29…42 (testleri eski sürümde kalıyor, yenide geçiyor).
-- Android: AN-01…AN-22 düzeltildi, testleri `testler/test_uyum.py` (AndroidKural derlenmiş kodu telefonsuz çalıştırır,
+- Android: AN-01…AN-19 düzeltildi, testleri `testler/test_uyum.py` (AndroidKural derlenmiş kodu telefonsuz çalıştırır,
   AndroidEkran koda bakar). `gradlew assembleDebug` geçiyor.
 - `Cloud` sınıfı ve `Cloud.kt` sunucu oturumunun: oradaki bulgular o oturuma bildirildi, bu dalda dokunulmadı.
 
