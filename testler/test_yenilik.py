@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import tkinter as tk
+import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -21,6 +22,10 @@ import test_arayuz as ta      # noqa: E402
 import test_uyum as tu        # noqa: E402
 
 X0, olay = ta.X0, ta.olay
+
+
+def olay_xy(x, y):
+    return types.SimpleNamespace(x=x, y=y)
 
 
 class Temel(ta.Temel):
@@ -789,7 +794,7 @@ class Y11Simge(Temel):
         self.assertTrue(t.ready.wait(5) and t.hwnd)
         jobs = []
         menu = t.build(self.app.extras.tray_menu(), jobs)
-        self.assertEqual(self.M.U32.GetMenuItemCount(ctypes.c_void_p(menu)), 9)
+        self.assertEqual(self.M.U32.GetMenuItemCount(ctypes.c_void_p(menu)), 10)
         self.M.U32.DestroyMenu(menu)
         self.M.U32.PostMessageW(t.hwnd, t.CALLBACK, 1, t.CLICK)
         for _ in range(100):
@@ -1044,6 +1049,83 @@ class Y19OzelGunler(Temel):
         self.gelsin(hat="henuz_olmayan")
         self.ilerle(3)
         self.assertEqual(self.misafirler()[0].hat, "yok")
+
+
+class Y06EkranYedirme(Temel):
+    """Gerçek ekran okunmaz: capture_screen taklit edilir, yalnızca hangi alanın istendiğine bakılır."""
+    def ac(self, **k):
+        super().ac(**k)
+        self.istenen = []
+        self.M.virtual_screen = lambda: (X0, 0, 1920, 1080)          # karartma kullanıcının ekranında açılmasın
+        self.M.capture_screen = lambda *a: self.istenen.append((a, self.gorunen(self.own.win))) or (2, 2, b"\0" * 16)
+        self.ilerle(2)
+
+    def sec(self, x0, y0, x1, y1):
+        s = self.app.extras.snip
+        s.press(olay_xy(x0, y0))
+        s.drag(olay_xy(x1, y1))
+        s.release(olay_xy(x1, y1))
+
+    def test_secilen_alan_yutulur_maskot_resimde_yok(self):
+        self.ac()
+        self.app.extras.open_quick()
+        q = self.app.extras.quick
+        q.text.insert("1.0", "bak")
+        self.app.extras.feed_screen(q.say)
+        s = self.app.extras.snip
+        self.kok.update()
+        self.assertFalse(self.gorunen(self.own.win))
+        self.assertFalse(self.gorunen(q.win))
+        self.sec(300, 200, 100, 80)                          # ters yönde çizmek de olur
+        self.ilerle(1)
+        self.assertEqual(self.istenen, [((s.x + 100, s.y + 80, 200, 120), False)])
+        self.bekle(lambda: self.own.files)
+        self.assertRegex(os.path.basename(self.own.files[0]), r"^ekran-.*\.png$")
+        self.assertTrue(self.gorunen(self.own.win) and self.gorunen(q.win))
+        self.assertEqual(q.draft(), "bak")
+        self.assertFalse(self.app.extras.hidden)
+        self.assertEqual(self.hatalar, [])
+
+    def test_vazgecmek_ve_yanlislikla_tik(self):
+        self.ac()
+        self.app.extras.feed_screen()
+        self.sec(50, 50, 52, 51)
+        self.assertTrue(self.app.extras.snip, "küçük tık seçim sayılmaz")
+        self.app.extras.snip.cancel()
+        self.ilerle(1)
+        self.assertEqual((self.istenen, self.own.files, self.app.extras.snip), ([], [], None))
+        self.assertTrue(self.gorunen(self.own.win))
+
+    def test_mesgulken_acilmaz(self):
+        self.ac()
+        self.own.busy = True
+        self.app.extras.feed_screen()
+        self.assertIsNone(self.app.extras.snip)
+
+    def test_ekran_okunamazsa_maskot_geri_gelir(self):
+        self.ac()
+        self.M.capture_screen = lambda *a: (_ for _ in ()).throw(OSError("yok"))
+        self.app.extras.feed_screen()
+        self.sec(0, 0, 50, 50)
+        self.ilerle(1)
+        self.assertTrue(self.gorunen(self.own.win))
+        self.assertEqual((self.own.files, self.hatalar), ([], []))
+
+    def test_secerken_gelen_mesaj_bekler(self):
+        self.ac()
+        self.app.extras.feed_screen()
+        self.gelsin(say="selam")
+        self.ilerle(10)
+        self.assertFalse(any(m.say_bubble for m in self.app.mascots))
+        self.app.extras.snip.cancel()
+        self.ilerle(20, dek=lambda: any(m.say_bubble for m in self.app.mascots))
+        self.assertTrue(any(m.say_bubble for m in self.app.mascots))
+
+    def test_gercek_yakalama_calisir(self):
+        """Tek pikselden küçük bir köşe okunur; içeriğine bakılmaz, yalnızca boyu denetlenir."""
+        super().ac()
+        w, h, veri = self.M.capture_screen(0, 0, 4, 3)
+        self.assertEqual((w, h, len(veri)), (4, 3, 48))
 
 
 class Uyum(unittest.TestCase):

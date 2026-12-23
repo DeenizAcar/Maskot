@@ -3564,7 +3564,7 @@ class App:
         self.root.after(500, self.check_fullscreen)
 
     def update_hidden(self):
-        fs = self.extras.hidden or fullscreen_active() or screen_locked()   # kilitliyken gelen mesaj da kilit açılınca söylenir
+        fs = self.extras.hidden or bool(self.extras.snip) or fullscreen_active() or screen_locked()   # kilitliyken gelen mesaj da kilit açılınca söylenir
         if fs != self.fs_hidden:
             self.fs_hidden = fs
             for m in self.mascots:                    # pencere gizlenince bırakma olayı gelmez
@@ -5532,6 +5532,84 @@ def image_file(pixels, name):
     return path
 
 
+def capture_screen(x, y, w, h):
+    """Ekranın bir parçasının (genişlik, yükseklik, pikselleri). Yalnızca kullanıcı alan seçince çağrılır (Y-06)."""
+    dc, bmp, addr = new_bitmap(w, h, 32)
+    screen = U32.GetDC(None)
+    try:
+        if not G32.BitBlt(dc, 0, 0, w, h, screen, x, y, SRCCOPY):
+            raise OSError("ekran okunamadı")
+        return w, h, ctypes.string_at(addr, w * h * 4)
+    finally:
+        U32.ReleaseDC(None, screen)
+        G32.DeleteDC(dc)
+        G32.DeleteObject(bmp)
+
+
+def virtual_screen():
+    """Bütün monitörleri içine alan alan: (sol, üst, genişlik, yükseklik)."""
+    return tuple(U32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+
+
+class Snip:
+    """Ekrandan alan seçme (Y-06): karartılan ekranda fareyle çizilen kutu. Esc ya da sağ tık vazgeçer.
+    done(kutu ya da None) pencere kapandıktan sonra çağrılır."""
+    MIN = 8                                                # bundan küçüğü yanlışlıkla tıklamadır
+
+    def __init__(self, app, done):
+        self.app, self.done, self.start = app, done, None
+        self.x, self.y, sw, sh = self.screen = virtual_screen()
+        w = self.win = tk.Toplevel(app.root)
+        w.withdraw()
+        w.overrideredirect(True)
+        w.attributes("-topmost", True, "-alpha", 0.35)
+        w.geometry(f"{sw}x{sh}+{self.x}+{self.y}")
+        w.protocol("WM_DELETE_WINDOW", self.cancel)
+        c = self.canvas = tk.Canvas(w, bg="#101418", highlightthickness=0, cursor="crosshair")
+        c.pack(fill="both", expand=True)
+        l, t, r, _ = app.own.area()
+        c.create_text((l + r) // 2 - self.x, t + 60 - self.y, fill="#ffffff", font=UI_TITLE,
+                      text="Maskota verilecek alanı fareyle seç  ·  vazgeçmek için Esc")
+        self.box = c.create_rectangle(0, 0, 0, 0, outline="#ffffff", width=2, fill="#7fb2ff", state="hidden")
+        c.bind("<Button-1>", self.press)
+        c.bind("<B1-Motion>", self.drag)
+        c.bind("<ButtonRelease-1>", self.release)
+        c.bind("<Button-3>", lambda e: self.cancel())
+        w.bind("<Escape>", lambda e: self.cancel())
+        w.deiconify()
+        w.focus_force()
+
+    def press(self, e):
+        self.start = e.x, e.y
+
+    def rect(self, e):
+        (a, b), (_, _, c, d) = self.start, self.screen
+        ex, ey = max(0, min(c, e.x)), max(0, min(d, e.y))
+        return min(a, ex), min(b, ey), max(a, ex), max(b, ey)
+
+    def drag(self, e):
+        if self.start:
+            self.canvas.coords(self.box, *self.rect(e))
+            self.canvas.itemconfig(self.box, state="normal")
+
+    def release(self, e):
+        if not self.start:
+            return
+        l, t, r, b = self.rect(e)
+        self.start = None
+        if r - l < self.MIN or b - t < self.MIN:
+            self.canvas.itemconfig(self.box, state="hidden")
+            return
+        self.close((self.x + l, self.y + t, r - l, b - t))
+
+    def cancel(self):
+        self.close(None)
+
+    def close(self, area):
+        self.win.destroy()
+        self.app.root.after(120, lambda: self.done(area))      # karartma ekrandan silinsin
+
+
 class QuickBox:
     """Maskota tek tıklayınca başının üstünde açılan küçük mesaj kutusu (Y-03)."""
     BG = "#fffdf8"
@@ -5571,7 +5649,10 @@ class QuickBox:
         self.text.bind("<Return>", lambda e: None if e.state & 1 else (self.send(), "break")[1])    # Shift+Enter: alt satır
         self.text.bind("<Key>", lambda e: setattr(self, "touched", time.time()), add="+")
         app.extras.paste_feeds(self.text, self.say)
-        ui_button(self.tools, "Panodakini yedir", self.feed_clipboard).pack(side="right", padx=(0, 6))
+        feeds = tk.Frame(f, bg=self.BG)
+        feeds.pack(fill="x", pady=(6, 0))
+        ui_button(feeds, "Panodakini yedir", self.feed_clipboard).pack(side="left")
+        ui_button(feeds, "Ekrandan yedir…", lambda: app.extras.feed_screen(self.say)).pack(side="left", padx=6)
         w.bind("<Escape>", lambda e: self.close())
         w.bind("<FocusOut>", lambda e: app.root.after(200, self.left))
         if app.unsent:                             # geri seken mesaj kaybolmasın: kutuya geri konur
@@ -6064,6 +6145,7 @@ class Extras:
         self.app = app
         self.quick = None             # açık hızlı mesaj kutusu
         self.bar = None               # misafirin üstündeki tepki düğmeleri
+        self.snip = None              # ekrandan alan seçiliyor (Y-06)
         self.hidden = False           # görev çubuğundaki simgeden gizlendi (yeniden açılışta görünür)
         self.click_timer = None
         self.asleep = self.night = False
@@ -6234,7 +6316,8 @@ class Extras:
         quiet = ("Sessizliği bitir", self.quiet_end) if self.timed() else (
             "Rahatsız etme", [(label, lambda n=n: self.quiet_for(n)) for n, label in QUIET_CHOICES])
         return [("Maskotu gizle" if on else "Maskotu göster", lambda: self.set_hidden(on)), None,
-                ("Mesaj yaz…", self.write), ("Panodakini yedir", self.feed_clipboard if on else None), None,
+                ("Mesaj yaz…", self.write), ("Panodakini yedir", self.feed_clipboard if on else None),
+                ("Ekrandan bir parça yedir…", self.feed_screen if on else None), None,
                 quiet, None,
                 ("Ayarlar…", lambda: a.open_settings(a.own)), ("Çık", a.quit)]
 
@@ -6348,6 +6431,32 @@ class Extras:
             self.app.wake()
         say("Maskota verdim: fırlat ya da mesajla gönder", "muted")
         return True
+
+    # ---- ekran görüntüsü yedirme (Y-06): yalnız düğmeyle; resim geçici dosyadır, gönderilince ya da geri verilince silinir
+    def feed_screen(self, say=None):
+        say = say or (lambda text, kind="muted": self.app.toast(self.app.own, text, 4000))
+        if self.snip:
+            return
+        why = self.cant_feed()
+        if why:
+            say(why, "bad")
+            return
+
+        def done(area):
+            try:
+                pixels = capture_screen(*area) if area else None
+            except (OSError, MemoryError) as e:
+                pixels = None
+                say(f"Ekran okunamadı: {e}", "bad")
+            self.snip = None
+            self.app.update_hidden()                       # maskot ve kutular geri gelir
+            if self.quick:
+                self.quick.touched = time.time()
+                self.quick.focus()
+            if pixels:
+                self.feed_image(pixels, "ekran", say)
+        self.snip = Snip(self.app, done)
+        self.app.update_hidden()                           # maskot resimde çıkmasın
 
     def paste_feeds(self, box, say):
         """Yazı kutusunda Ctrl+V: panoda dosya ya da resim varsa maskota yedirir, yazı her zamanki gibi yapışır."""
