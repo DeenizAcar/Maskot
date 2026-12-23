@@ -31,6 +31,7 @@ import random
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,7 @@ import urllib.error
 import urllib.parse
 import uuid
 import zipfile
+import zlib
 from tkinter import messagebox, ttk
 
 
@@ -2223,6 +2225,11 @@ class Mascot:
         else:
             self.mouth_open = False
             return e.action
+        self.swallow(items, files, folders, e)
+        return e.action
+
+    def swallow(self, items, files, folders, e=None):
+        """items: bırakılanlar; files: yutulacak dosyalar; folders: önce zip'lenecek klasörler."""
         self.mouth_open = True
         mx, my = self.mouth_pos()
         start = (getattr(e, "x_root", mx), getattr(e, "y_root", my - 40))
@@ -2243,7 +2250,7 @@ class Mascot:
 
         if not folders:
             self.app.fly_doc(start, (mx, my), frames=12, arc=0, then=lambda: swallowed(files))
-            return e.action
+            return
 
         # klasör: arka planda zip'lenir (büyükse sürebilir), o sırada ağzı açık bekler
         self.busy = True
@@ -2266,7 +2273,6 @@ class Mascot:
             self.app.fly_doc(start, (mx, my), frames=12, arc=0,
                              then=lambda: swallowed(files + result["zips"]))
         threading.Thread(target=work, daemon=True).start()
-        return e.action
 
     # ---------------------------------------------------- senaryolu hareket (yeni proje sahnesi)
     def hop_to(self, x, y, done=None):
@@ -2720,6 +2726,7 @@ class Settings:
         self.msg_text.pack(fill="x")
         self.msg_text.bind("<KeyRelease>", lambda e: self.update_count())
         self.msg_text.bind("<Control-Return>", lambda e: (self.send_msg(), "break")[1])
+        self.app.extras.paste_feeds(self.msg_text, self.set_status)
         row = tk.Frame(p, bg=UI_BG)
         row.pack(fill="x", pady=(6, 0))
         self.count_label = tk.Label(row, text=f"0/{MSG_MAX}", bg=UI_BG, fg=UI_MUTED, font=UI_SMALL)
@@ -5280,6 +5287,97 @@ def extra_art(extra, px, art, mid):
         art(MOON, MOON_COLORS, AIR_X + 1, CANOPY_H - len(MOON) * 3 - 2, 3)
 
 
+# ---- pano (Y-07)
+CF_BITMAP, CF_UNICODETEXT, CF_HDROP = 2, 13, 15
+SHELL32 = ctypes.WinDLL("shell32")
+for _dll, _name, _res, _args in (
+        (U32, "OpenClipboard", _I, [_P]), (U32, "CloseClipboard", _I, []), (U32, "GetClipboardData", _P, [_U]),
+        (U32, "IsClipboardFormatAvailable", _I, [_U]),
+        (G32, "GetDIBits", _I, [_P, _P, _U, _U, _P, _P, _U]),
+        (K32, "GlobalLock", _P, [_P]), (K32, "GlobalUnlock", _I, [_P]), (K32, "GlobalSize", ctypes.c_size_t, [_P]),
+        (SHELL32, "DragQueryFileW", _U, [_P, _U, _P, _U])):
+    _fn = getattr(_dll, _name)
+    _fn.restype, _fn.argtypes = _res, _args
+
+
+def png_bytes(w, h, bgrx):
+    """32 bitlik (mavi, yeşil, kırmızı, boş) piksellerden PNG. Resim kitaplığı gerekmesin diye elle yazılır."""
+    rgb = bytearray(w * h * 3)
+    rgb[0::3], rgb[1::3], rgb[2::3] = bgrx[2::4], bgrx[1::4], bgrx[0::4]
+    rows = b"".join(b"\0" + rgb[i:i + w * 3] for i in range(0, len(rgb), w * 3))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
+
+
+def bitmap_pixels(bmp):
+    """HBITMAP'in (genişlik, yükseklik, 32 bitlik pikselleri)."""
+    head, dc = BITMAPINFOHEADER(40), U32.GetDC(None)
+    try:
+        if not G32.GetDIBits(dc, bmp, 0, 0, None, ctypes.byref(head), 0):
+            raise OSError("resim okunamadı")
+        w, h = head.biWidth, abs(head.biHeight)
+        info = (ctypes.c_uint32 * 16)()                    # başlık + renk tablosu payı
+        ctypes.memmove(info, ctypes.byref(BITMAPINFOHEADER(40, w, -h, 1, 32, 0, 0, 0, 0, 0, 0)), 40)
+        buf = ctypes.create_string_buffer(w * h * 4)
+        if G32.GetDIBits(dc, bmp, 0, h, buf, info, 0) != h:
+            raise OSError("resim okunamadı")
+        return w, h, buf.raw
+    finally:
+        U32.ReleaseDC(None, dc)
+
+
+def clipboard_has(*formats):
+    return any(U32.IsClipboardFormatAvailable(f) for f in formats)
+
+
+def read_clipboard():
+    """("files", yollar) / ("text", yazı) / ("image", (w, h, pikseller)) / None. Word, Excel gibi programlar yazının
+    yanına resmini de koyar: yazı varsa o alınır."""
+    for _ in range(10):
+        if U32.OpenClipboard(None):
+            break
+        time.sleep(0.02)                                   # başka program o an kullanıyor
+    else:
+        raise OSError("pano şu an meşgul")
+    try:
+        if clipboard_has(CF_HDROP):
+            drop, out = U32.GetClipboardData(CF_HDROP), []
+            for i in range(SHELL32.DragQueryFileW(drop, 0xFFFFFFFF, None, 0) if drop else 0):
+                name = ctypes.create_unicode_buffer(SHELL32.DragQueryFileW(drop, i, None, 0) + 1)
+                SHELL32.DragQueryFileW(drop, i, name, len(name))
+                out.append(name.value)
+            return ("files", out) if out else None
+        if clipboard_has(CF_UNICODETEXT):
+            mem = U32.GetClipboardData(CF_UNICODETEXT)
+            at = K32.GlobalLock(mem) if mem else None
+            if at:
+                try:
+                    raw = ctypes.string_at(at, K32.GlobalSize(mem) // 2 * 2)
+                finally:
+                    K32.GlobalUnlock(mem)
+                text = raw.decode("utf-16-le", "replace").split("\0")[0]
+                if text.strip():
+                    return "text", text
+        if clipboard_has(CF_BITMAP):
+            bmp = U32.GetClipboardData(CF_BITMAP)
+            return ("image", bitmap_pixels(bmp)) if bmp else None
+        return None
+    finally:
+        U32.CloseClipboard()
+
+
+def image_file(pixels, name):
+    """Pikselleri geçici bir PNG'ye yazar (gönderilince ya da geri verilince silinir)."""
+    path = os.path.join(tempfile.mkdtemp(prefix="maskot_out_"), name + time.strftime("-%Y%m%d-%H%M%S.png"))
+    with open(path, "wb") as f:
+        f.write(png_bytes(*pixels))
+    MADE_FILES.add(path)
+    return path
+
+
 class QuickBox:
     """Maskota tek tıklayınca başının üstünde açılan küçük mesaj kutusu (Y-03)."""
     BG = "#fffdf8"
@@ -5318,6 +5416,8 @@ class QuickBox:
         ui_button(self.tools, "Gönder  ➤", self.send, "accent").pack(side="right")
         self.text.bind("<Return>", lambda e: None if e.state & 1 else (self.send(), "break")[1])    # Shift+Enter: alt satır
         self.text.bind("<Key>", lambda e: setattr(self, "touched", time.time()), add="+")
+        app.extras.paste_feeds(self.text, self.say)
+        ui_button(self.tools, "Panodakini yedir", self.feed_clipboard).pack(side="right", padx=(0, 6))
         w.bind("<Escape>", lambda e: self.close())
         w.bind("<FocusOut>", lambda e: app.root.after(200, self.left))
         if app.unsent:                             # geri seken mesaj kaybolmasın: kutuya geri konur
@@ -5335,6 +5435,10 @@ class QuickBox:
 
     def draft(self):
         return self.text.get("1.0", "end").strip()
+
+    def feed_clipboard(self):
+        self.touched = time.time()
+        self.app.extras.feed_clipboard(self.say)
 
     def say(self, text, kind="muted"):
         self.status.config(text=text, fg={"muted": UI_MUTED, "bad": UI_DANGER}[kind])
@@ -5654,6 +5758,74 @@ class Extras:
         elif not (a.settings or a.bubble or a.project or a.own.away or a.own.dragging or a.own.say_to
                   or not a.cfg["contacts"]):
             self.quick = QuickBox(a)
+
+    # ---- panodan yedirme (Y-07)
+    def cant_feed(self):
+        """Maskot şu an bir şey yutamıyorsa nedeni, yoksa None."""
+        o = self.app.own
+        if o.away:
+            return "Maskotun şu an başka yerde; dönünce tekrar dene"
+        if o.busy or o.scripted or o.rocket or o.dragging or o.say_to or self.app.project:
+            return "Maskot şu an meşgul, birazdan tekrar dene"
+
+    def feed_image(self, pixels, name, say):
+        """Resmi arka planda PNG yapıp maskota yutturur."""
+        def work():
+            try:
+                return image_file(pixels, name), None
+            except (OSError, MemoryError) as e:
+                return None, e
+
+        def then(result):
+            path, error = result
+            if error:
+                say(f"Resim hazırlanamadı: {error}", "bad")
+                return
+            why = self.cant_feed()
+            if why:                                        # resim hazırlanırken maskot gitti
+                forget_made([path])
+                say(why, "bad")
+                return
+            self.app.own.swallow([path], [path], [])
+            self.app.wake()
+        self.app.in_background(work, then)
+
+    def feed_clipboard(self, say=None, text_too=True):
+        """Panodaki dosyayı, resmi ya da yazıyı maskota verir. Pano bununla ilgili değilse False.
+        text_too kapalıysa yazıya dokunmaz (kutuya yapıştırılacaktır)."""
+        say = say or (lambda text, kind="muted": self.app.toast(self.app.own, text, 4000))
+        try:
+            got = read_clipboard()
+        except OSError as e:
+            say(f"Pano okunamadı: {e}", "bad")
+            return True
+        if got and got[0] == "text" and not text_too:
+            return False
+        if got and got[0] == "files":
+            got = ("files", [p for p in got[1] if os.path.exists(p)])
+        if not got or not got[1]:
+            say("Panoda verilecek bir şey yok", "bad")
+            return text_too
+        why = self.cant_feed()
+        if why:
+            say(why, "bad")
+            return True
+        kind, data = got
+        if kind == "image":
+            self.feed_image(data, "resim", say)
+        else:
+            items = data if kind == "files" else [text_to_file(data)]
+            self.app.own.swallow(items, [p for p in items if os.path.isfile(p)], [p for p in items if os.path.isdir(p)])
+            self.app.wake()
+        say("Maskota verdim: fırlat ya da mesajla gönder", "muted")
+        return True
+
+    def paste_feeds(self, box, say):
+        """Yazı kutusunda Ctrl+V: panoda dosya ya da resim varsa maskota yedirir, yazı her zamanki gibi yapışır."""
+        def paste(e):
+            if clipboard_has(CF_HDROP, CF_BITMAP) and self.feed_clipboard(say, text_too=False):
+                return "break"
+        box.bind("<<Paste>>", paste)
 
     # ---- rahatsız etme: gelen misafir kapıda durdurulur, getirdiği saklanır, kendisi hemen evine yollanır
     def quiet(self):

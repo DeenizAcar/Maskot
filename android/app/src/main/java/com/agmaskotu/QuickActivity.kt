@@ -2,6 +2,7 @@ package com.agmaskotu
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipboardManager
 import android.os.Build
 import android.os.Bundle
 import android.text.InputFilter
@@ -19,6 +20,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.window.OnBackInvokedDispatcher
 import android.graphics.drawable.GradientDrawable
+import kotlin.concurrent.thread
 
 /** Maskota tek dokununca açılan küçük mesaj kutusu (Y-03): klavyenin hemen üstünde durur, arkası görünür. */
 class QuickActivity : Activity() {
@@ -71,6 +73,11 @@ class QuickActivity : Activity() {
             background = GradientDrawable().apply { setColor(0xFFD97757.toInt()); cornerRadius = 10 * dp }
             setOnClickListener { send() }
         }
+        val feed = TextView(this).apply {
+            text = "Panodakini yedir"; textSize = 14f; setTextColor(0xFF3D7FD9.toInt())
+            setPadding(0, (10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
+            setOnClickListener { feedClipboard() }
+        }
         val x = TextView(this).apply {
             text = "✕"; textSize = 18f; setPadding((14 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt())
             contentDescription = "Kapat"
@@ -88,7 +95,8 @@ class QuickActivity : Activity() {
             isClickable = true                                   // kutunun içine dokunmak kapatmasın
             addView(row(TextView(context).apply { text = "Kime " }, grow(to), x))
             addView(edit, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            addView(row(grow(status), send))
+            addView(status)
+            addView(row(grow(feed), send))
         }
         return FrameLayout(this).apply {
             setOnClickListener { close() }
@@ -135,6 +143,26 @@ class QuickActivity : Activity() {
         cfg.save()
         edit.setText("")
         finish()
+    }
+
+    /** Panodaki resmi, dosyayı ya da yazıyı maskota yedirir (Y-07). Android panoyu yalnızca öndeki ekrana okutur. */
+    private fun feedClipboard() {
+        val clip = getSystemService(ClipboardManager::class.java).primaryClip
+        val items = (0 until (clip?.itemCount ?: 0)).map { clip!!.getItemAt(it) }
+        val uris = items.mapNotNull { it.uri }
+        val text = items.firstNotNullOfOrNull { i -> i.text?.toString()?.takeIf { it.isNotBlank() } }
+        if (uris.isEmpty() && text == null) { say("Panoda verilecek bir şey yok", true); return }
+        say("Hazırlanıyor…", false)
+        val app = applicationContext
+        thread {                                                 // büyük dosya kopyalanırken ekran donmasın
+            val files = if (uris.isNotEmpty()) FileUtil.copyUris(app, uris) else listOfNotNull(FileUtil.textToFile(app, text!!))
+            runOnUiThread {
+                val svc = AppState.service
+                if (svc == null) { FileUtil.deleteAll(files); say("Maskot çalışmıyor", true); return@runOnUiThread }
+                say(if (files.isEmpty()) "Panodaki okunamadı" else "", files.isEmpty())
+                if (files.isNotEmpty()) svc.feed(files)          // sonucu maskot kendisi söyler
+            }
+        }
     }
 
     private fun ask(msg: String, yes: String, onYes: () -> Unit) {

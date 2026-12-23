@@ -6,11 +6,14 @@ Yenilik önerilerinin (docs/raporlar/yenilik-onerileri.md) testleri. Sınıf ad�
 Kurulum test_arayuz.py ile aynıdır: sahte ağ, sanal saat, ekranın dışında monitörler; ağa çıkmaz, gerçek ayarlara,
 İndirilenler'e ve ~/.claude klasörüne dokunmaz.
 """
+import ctypes
 import json
 import os
 import re
 import sys
 import tempfile
+import time
+import tkinter as tk
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -390,6 +393,97 @@ class Y22ClaudeHabercisi(Temel):
         self.gelsin_haber(hook_event_name="Stop", cwd="C:/a/b")
         self.M.ClaudeNews(self.app)
         self.assertFalse(os.path.exists(self.haber))
+
+
+class Y07PanodanYedirme(Temel):
+    def pano(self, deger):
+        self.M.read_clipboard = lambda: deger
+
+    def bekle_yutulsun(self, n=1):
+        self.gercek_bekle(lambda: len(self.own.files) >= n)
+        return self.own.files
+
+    def gercek_bekle(self, kosul):
+        """Arka plan iş parçacığının sonucu sanal saatte beklenemez."""
+        for _ in range(100):
+            self.ilerle(0.3)
+            if kosul():
+                return
+            time.sleep(0.02)
+        self.fail("olmadı")
+
+    def test_resim_png_olur_ve_gidince_silinir(self):
+        self.ac()
+        px = bytes([1, 2, 3, 0, 250, 251, 252, 0, 0, 0, 0, 0, 9, 8, 7, 0, 10, 20, 30, 0, 40, 50, 60, 0])
+        self.pano(("image", (3, 2, px)))
+        self.assertTrue(self.app.extras.feed_clipboard())
+        yol, = self.bekle_yutulsun()
+        self.assertTrue(yol.endswith(".png"))
+        img = tk.PhotoImage(file=yol, master=self.kok)
+        self.assertEqual((img.width(), img.height()), (3, 2))
+        self.assertEqual([tuple(img.get(x, y)) for y in range(2) for x in range(3)],
+                         [(3, 2, 1), (252, 251, 250), (0, 0, 0), (7, 8, 9), (30, 20, 10), (60, 50, 40)])
+        self.M.forget_made([yol])
+        self.assertFalse(os.path.exists(yol))
+
+    def test_yazi_dosya_olur(self):
+        self.ac()
+        self.pano(("text", "alınacaklar\nsüt"))
+        self.app.extras.feed_clipboard()
+        yol, = self.bekle_yutulsun()
+        with open(yol, encoding="utf-8-sig") as f:
+            self.assertEqual(f.read(), "alınacaklar\nsüt")
+
+    def test_dosya_yerinde_kalir(self):
+        self.ac()
+        asil = self.dosya("asil.txt")
+        self.pano(("files", [asil, os.path.join(self.klasor, "yok.txt")]))
+        self.app.extras.feed_clipboard()
+        self.assertEqual(self.bekle_yutulsun(), [asil])
+        self.M.forget_made([asil])
+        self.assertTrue(os.path.exists(asil))
+
+    def test_bos_pano_ve_mesgul_maskot(self):
+        self.ac()
+        soz = []
+        say = lambda t, k="muted": soz.append((t, k))
+        self.pano(None)
+        self.app.extras.feed_clipboard(say)
+        self.pano(("files", [os.path.join(self.klasor, "yok.txt")]))
+        self.app.extras.feed_clipboard(say)
+        self.pano(("text", "x"))
+        self.own.hide()
+        self.app.extras.feed_clipboard(say)
+        self.assertEqual([k for _, k in soz], ["bad"] * 3)
+        self.assertEqual(self.own.files, [])
+
+    def test_kutuda_ctrl_v(self):
+        """Resim ve dosya maskota gider, yazı kutuya yapışır."""
+        self.ac()
+        self.tikla(self.own)
+        kutu = self.app.extras.quick
+        asil = self.dosya("a.txt")
+        self.M.clipboard_has = lambda *f: True
+        self.pano(("files", [asil]))
+        kutu.text.event_generate("<<Paste>>")
+        self.assertEqual(self.bekle_yutulsun(), [asil])
+        self.assertEqual(kutu.draft(), "")
+        self.pano(("text", "yazı"))
+        self.assertFalse(self.app.extras.feed_clipboard(kutu.say, text_too=False))
+        self.assertEqual(self.own.files, [asil])
+        self.assertEqual(self.hatalar, [])
+
+    def test_gercek_bitmap(self):
+        """Windows'un kendi bitmap'inden pikseller doğru okunuyor mu (panoya dokunmadan)?"""
+        self.ac()
+        dc, bmp, adres = self.M.new_bitmap(5, 4, 32)
+        px = bytes(range(80))
+        ctypes.memmove(adres, px, 80)
+        w, h, son = self.M.bitmap_pixels(bmp)
+        self.M.G32.DeleteDC(dc)
+        self.M.G32.DeleteObject(bmp)
+        self.assertEqual((w, h), (5, 4))
+        self.assertEqual([son[i:i + 3] for i in range(0, 80, 4)], [px[i:i + 3] for i in range(0, 80, 4)])
 
 
 class Uyum(unittest.TestCase):
