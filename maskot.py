@@ -878,6 +878,7 @@ def load_config(path):
         cfg["name"] = ""                  # maskotun adı
     log = cfg.get("msg_log")              # son mesajlar: {"dir": "in"/"out", "who", "text", "t", "ok"}
     cfg["msg_log"] = [e for e in log if isinstance(e, dict)] if isinstance(log, list) else []
+    clean_extras(cfg)
     changed = False
     if not isinstance(cfg.get("id"), str) or not cfg["id"]:        # bu kurulumun maskotunu tanımak için
         cfg["id"] = uuid.uuid4().hex
@@ -2033,7 +2034,7 @@ class Mascot:
         return (SCALE, self.color, self.hat, legs, bool(self.walk_dir and grounded and step), now < self.blink_until,
                 self.look_dir(), bool(self.files or self.cargo), self.mouth_open, self.rocket,
                 self.rocket_lit and 1 + (self.frame // 3) % 2, min(self.chute_t, 6) if self.chute else None,
-                carry, bool(carry) and (self.frame // 10) % 2, air, round(sq * 96))
+                carry, bool(carry) and (self.frame // 10) % 2, air, round(sq * 96), self.app.extras.look(self))
 
     def draw(self):
         if self.app.fs_hidden:                                   # tam ekran var: kimse görmüyor
@@ -2062,7 +2063,8 @@ class Mascot:
     @staticmethod
     def pose_rects(pose):
         """Pozun dikdörtgenleri: (x0, y0, x1, y1, renk), alttan üste."""
-        (_, color, hat, legs, up, blinking, look, full, mouth_open, rocket, flame, chute, carry, tilt, air, sq) = pose
+        (_, color, hat, legs, up, blinking, look, full, mouth_open, rocket, flame, chute, carry, tilt, air, sq,
+         extra) = pose
         sq /= 96
         rows_total = len(SPRITE_BODY) + 2
         cw, chh = SCALE * (1 + sq * 0.6), SCALE * (1 - sq)        # basıkken yayvan, uzarken ince
@@ -2137,6 +2139,8 @@ class Mascot:
                 ew, eh = len(EXCL[0]) * DOC_SCALE, len(EXCL) * DOC_SCALE
                 art(EXCL, EXCL_COLORS, AIR_X + WIN_W - ew - 1 if hatted or "say" in carry else mid - ew / 2,
                     CANOPY_H - eh - 3 - 2 * tilt)
+        if extra:
+            extra_art(extra, px, art, mid)
         return out
 
     # ---------------------------------------------------- fare
@@ -2161,6 +2165,7 @@ class Mascot:
     def on_double(self, e):
         """Çift tık: ayarlar. İkinci basış sürükleme başlatmasın."""
         self.dragging = False
+        self.app.extras.unclick()
         self.app.open_settings(self)
 
     def on_drag(self, e):
@@ -2180,6 +2185,7 @@ class Mascot:
         if moved < 4:
             self.vy = -12
             self.blink_until = time.time() + 0.3
+            self.app.extras.clicked(self)
             return
         t0, x0, y0 = self.drag_hist[0]
         frames = max(time.time() - t0, 1e-3) * FPS
@@ -2526,7 +2532,7 @@ def paint_sprite(c, s, left, bottom, color, hat):
 
 class Settings:
     NOBODY = "(kimse)"
-    TABS = ("Kişiler", "Mesaj", "Görünüm", "Genel")
+    TABS = ("Kişiler", "Mesaj", "Görünüm", "Genel", "Ekstra")
     STATE_KEYS = ("right", "left", "color", "colors", "size", "hat", "name", "bubble", "claude_jump", "open_links", "sounds",
                   "autostart")
 
@@ -2583,6 +2589,7 @@ class Settings:
         self.build_message(self.pages["Mesaj"], to)
         self.build_look(self.pages["Görünüm"])
         self.build_general(self.pages["Genel"])
+        self.extra = ExtraPage(self, self.pages["Ekstra"])
 
         tk.Frame(w, bg=UI_LINE, height=1).pack(fill="x")
         foot = tk.Frame(w, bg=UI_BG, padx=16, pady=10)
@@ -3039,7 +3046,7 @@ class Settings:
                 "hat": self.hat_var.get(),
                 "name": self.name_var.get().strip()[:NAME_MAX], "bubble": self.bubble_var.get(),
                 "claude_jump": self.claude_var.get(), "open_links": self.links_var.get(),
-                "sounds": self.sounds_var.get(), "autostart": self.autostart_var.get()}
+                "sounds": self.sounds_var.get(), "autostart": self.autostart_var.get(), **self.extra.values()}
 
     def snapshot(self):
         return self.snapshot_of(self.current())
@@ -3401,6 +3408,8 @@ class App:
         self.folder = None
         self.folder_saved = []
 
+        self.extras = Extras(self)
+
         self.portals = {}
         self.portal_colors = {}
         self.progress_win = None      # gönderim yüzdesi yazısı: (pencere, etiket)
@@ -3511,7 +3520,7 @@ class App:
         if self.folder:
             wins.append(self.folder[0])
         self.popups = [w for w in self.popups if w.winfo_exists()]
-        return wins + self.popups
+        return wins + self.popups + self.extras.windows()
 
     def check_fullscreen(self):
         """Yarım saniyede bir: önde tam ekran bir şey (oyun, video, sunum) varsa her şeyi gizle."""
@@ -3597,7 +3606,7 @@ class App:
 
     def update_ready(self):
         """Maskot evde ve hiçbir sahne/gönderim yokken yeniden başlatmak güvenli."""
-        return (not self.own.away and not self.pending
+        return (not self.own.away and not self.pending and self.extras.idle()
                 and not any(m.busy or m.deliver_pending for m in self.mascots))
 
     def start_update(self, info):
@@ -3819,6 +3828,8 @@ class App:
         if ask(parent, "Çıkış", "Programdan çıkmak istiyor musunuz?", "Çık", "Vazgeç"):
             if self.settings and not self.settings.may_close():        # kaydedilmemiş ayar, gönderilmemiş mesaj
                 return
+            if not self.extras.may_quit():
+                return
             self.root.destroy()
 
     # ---------------------------------------------------- döngü
@@ -3889,6 +3900,7 @@ class App:
                 self.bubble.place()
         self.watch_away()
         self.show_progress()
+        self.extras.step()
 
     def watch_away(self):
         """Maskotum arkadaştayken onun programı kapanırsa (ya da çok uzarsa) eve döner. Sonradan yine de
@@ -5211,6 +5223,233 @@ class ProjectRun:
                 self.hop_press(new)
         os.startfile("claude://code/new?folder=" + urllib.parse.quote(path, safe=""))
         self.finish(f"Hazır! \"{name}\" Claude Code'da açılıyor ({path})", 7000)
+
+
+# ---------------------------------------------------------------- yenilikler
+# Sonradan eklenen özellikler (docs/raporlar/yenilik-onerileri.md). Hepsi bu bölümde durur; programın geri
+# kalanı buraya yalnızca kısa çağrılarla bağlanır (App.extras). Ayarlar: ad → varsayılan.
+EXTRA_DEFAULTS = {
+    "quick_msg": True,        # maskota tıklayınca mesaj kutusu açılsın (Y-03)
+}
+EXTRA_KEYS = tuple(EXTRA_DEFAULTS)
+QUICK_IDLE = 30               # dokunulmayan, boş mesaj kutusu bu kadar sn sonra kapanır
+
+
+def clean_extras(cfg):
+    """Yeni özelliklerin eksik ya da bozuk ayarlarını varsayılanla doldurur."""
+    for key, value in EXTRA_DEFAULTS.items():
+        if type(cfg.get(key)) is not type(value):
+            cfg[key] = value
+
+
+def double_click_ms():
+    return U32.GetDoubleClickTime() or 500
+
+
+def extra_art(extra, px, art, mid):
+    """Maskotun üstüne eklenen küçük çizimler. extra: Extras.look'un döndürdüğü özet."""
+
+
+class QuickBox:
+    """Maskota tek tıklayınca başının üstünde açılan küçük mesaj kutusu (Y-03)."""
+    BG = "#fffdf8"
+
+    def __init__(self, app):
+        self.app, self.at, self.touched = app, None, time.time()
+        w = self.win = tk.Toplevel(app.root)
+        w.withdraw()
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        w.protocol("WM_DELETE_WINDOW", self.close)
+        f = tk.Frame(w, bg=self.BG, padx=10, pady=8, highlightthickness=2, highlightbackground="#2b2b2b",
+                     highlightcolor="#2b2b2b")
+        f.pack()
+        row = tk.Frame(f, bg=self.BG)
+        row.pack(fill="x")
+        tk.Label(row, text="Kime", bg=self.BG, fg=UI_MUTED, font=UI_SMALL).pack(side="left")
+        names = [c["name"] for c in app.cfg["contacts"]]
+        cfg = app.cfg
+        pick = next((n for n in (cfg.get("quick_to"), cfg["right"], cfg["left"]) if n in names), names[0])
+        self.to_var = tk.StringVar(value=pick)
+        ttk.Combobox(row, textvariable=self.to_var, values=names, state="readonly", width=20,
+                     font=UI_SMALL).pack(side="left", padx=8)
+        close = tk.Label(row, text="✕", bg=self.BG, fg="#888", font=UI_FONT, cursor="hand2", padx=4)
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda e: self.close())
+        self.text = tk.Text(f, width=34, height=2, wrap="word", font=UI_FONT, relief="flat", bg="#ffffff", undo=True,
+                            fg=UI_TEXT, highlightthickness=1, highlightbackground=UI_LINE, highlightcolor=UI_ACCENT,
+                            padx=6, pady=4)
+        self.text.pack(fill="x", pady=(6, 4))
+        self.tools = tk.Frame(f, bg=self.BG)
+        self.tools.pack(fill="x")
+        self.status = tk.Label(self.tools, text="Enter: gönder", bg=self.BG, fg=UI_MUTED, font=UI_SMALL, anchor="w",
+                               justify="left", wraplength=170)
+        self.status.pack(side="left")
+        ui_button(self.tools, "Gönder  ➤", self.send, "accent").pack(side="right")
+        self.text.bind("<Return>", lambda e: None if e.state & 1 else (self.send(), "break")[1])    # Shift+Enter: alt satır
+        self.text.bind("<Key>", lambda e: setattr(self, "touched", time.time()), add="+")
+        w.bind("<Escape>", lambda e: self.close())
+        w.bind("<FocusOut>", lambda e: app.root.after(200, self.left))
+        if app.unsent:                             # geri seken mesaj kaybolmasın: kutuya geri konur
+            (name, text), app.unsent = app.unsent, None
+            self.text.insert("1.0", text)
+            if name in names:
+                self.to_var.set(name)
+            self.say("Bu mesaj gitmemişti, yeniden gönderebilirsin", "bad")
+        w.update_idletasks()
+        self.w, self.h = w.winfo_reqwidth(), w.winfo_reqheight()
+        self.place()
+        if not app.fs_hidden:
+            w.deiconify()
+        self.focus()
+
+    def draft(self):
+        return self.text.get("1.0", "end").strip()
+
+    def say(self, text, kind="muted"):
+        self.status.config(text=text, fg={"muted": UI_MUTED, "bad": UI_DANGER}[kind])
+        self.win.update_idletasks()
+        self.w, self.h, self.at = self.win.winfo_reqwidth(), self.win.winfo_reqheight(), None
+
+    def focus(self):
+        self.win.lift()
+        self.win.focus_force()
+        self.text.focus_set()
+
+    def left(self):
+        """Başka yere tıklandı: içinde yazı yoksa kapanır."""
+        if self.app.extras.quick is not self or self.draft():
+            return
+        try:
+            inside = str(self.app.root.tk.call("focus")).startswith(str(self.win))
+        except tk.TclError:
+            inside = False
+        if not inside:
+            self.close()
+
+    def place(self):
+        m = self.app.own
+        if time.time() - self.touched > QUICK_IDLE and not self.draft():
+            self.close()
+            return
+        if m.away:                                 # maskot gitti: yazı varsa kutu olduğu yerde kalır
+            if not self.draft():
+                self.close()
+            return
+        if m.on_ground() and not m.busy:           # yazarken altından yürüyüp gitmesin
+            m.next_idle = max(m.next_idle, time.time() + 1)
+            if m.target_x is None:
+                m.walk_dir = 0
+        l, t, r, _ = m.area()
+        x = max(l, min(r - self.w, int(m.x + SPRITE_W / 2 - self.w / 2)))
+        y = max(t, int(m.y - CANOPY_H + 10 - self.h))
+        if self.at is None or abs(x - self.at[0]) > 2 or abs(y - self.at[1]) > 60:      # küçük zıplamada oynamaz
+            self.at = x, y
+            self.win.geometry(f"+{x}+{y}")
+
+    def send(self):
+        text, name, m = self.draft(), self.to_var.get(), self.app.own
+        if not text:
+            self.say("Önce bir şey yaz", "bad")
+            return
+        if len(text) > MSG_MAX:
+            self.say(f"Mesaj çok uzun ({len(text)}/{MSG_MAX})", "bad")
+            return
+        if m.files and not m.away and not ask(
+                self.win, "Mesaj", f"Maskotunun ağzında {len(m.files)} dosya var; mesajla birlikte onlar da "
+                                   f"{name} kişisine gidecek. Gönderilsin mi?", "Birlikte gönder", "Vazgeç"):
+            self.focus()
+            return
+        err = self.app.send_message(name, text)
+        if err:
+            self.say(err, "bad")
+            return
+        self.app.cfg["quick_to"] = name            # bir dahaki sefere aynı kişi seçili gelsin
+        save_config(self.app.cfg_path, self.app.cfg)
+        self.close(force=True)
+
+    def close(self, force=False):
+        """Kapandıysa True. Yazılmış ama gönderilmemiş mesaj varsa önce sorar."""
+        if not force and self.draft() and not ask(
+                self.win, "Mesaj", "Yazdığın mesaj gönderilmedi. Yine de kapatılsın mı?", "Kapat", "Vazgeç"):
+            self.focus()
+            return False
+        if self.app.extras.quick is self:
+            self.app.extras.quick = None
+            self.win.destroy()
+        return True
+
+
+class Extras:
+    """App'in yeni özellikleri: tıklama, döngüdeki küçük işler, çıkış denetimi."""
+
+    def __init__(self, app):
+        self.app = app
+        self.quick = None             # açık hızlı mesaj kutusu
+        self.click_timer = None
+
+    # ---- App'ten gelen çağrılar
+    def windows(self):
+        """Tam ekranda gizlenecek pencereler."""
+        return [self.quick.win] if self.quick else []
+
+    def step(self):
+        if self.quick and not self.app.fs_hidden:
+            self.quick.place()
+
+    def idle(self):
+        """Program yeniden başlayabilir mi (yarım kalan bir şey yok)?"""
+        return not (self.quick and self.quick.draft())
+
+    def may_quit(self):
+        return not self.quick or self.quick.close()
+
+    def look(self, m):
+        """Maskotun ek görünümü (aynı değer aynı resim demektir); yoksa None."""
+        return None
+
+    # ---- tıklama
+    def clicked(self, m):
+        """Tek tık. Çift tık ayarları açtığı için ikinci tık gelmeyecek kadar beklenir."""
+        self.unclick()
+        self.click_timer = self.app.root.after(double_click_ms() + 30, lambda: self.single_click(m))
+
+    def unclick(self):
+        if self.click_timer:
+            self.app.root.after_cancel(self.click_timer)
+            self.click_timer = None
+
+    def single_click(self, m):
+        self.click_timer = None
+        if m.is_own and self.app.cfg["quick_msg"]:
+            self.open_quick()
+
+    def open_quick(self):
+        a = self.app
+        if self.quick:
+            self.quick.focus()
+        elif not (a.settings or a.bubble or a.project or a.own.away or a.own.dragging or a.own.say_to
+                  or not a.cfg["contacts"]):
+            self.quick = QuickBox(a)
+
+
+class ExtraPage:
+    """Ayarlardaki "Ekstra" sekmesi."""
+
+    def __init__(self, settings, p):
+        self.s, self.app = settings, settings.app
+        cfg, self.vars = self.app.cfg, {}
+        settings.section(p, "Ekstralar", top=0)
+
+        def check(key, text, hint=None, state="normal"):
+            self.vars[key] = tk.BooleanVar(value=cfg[key])
+            settings.check(p, self.vars[key], text, hint, state)
+        check("quick_msg", "Maskota tıklayınca mesaj kutusu açılsın", "Yazıp Enter'a bas; çift tık yine ayarları açar.")
+
+    def values(self):
+        return {k: self.vars[k].get() if k in self.vars else self.app.cfg[k] for k in EXTRA_KEYS}
+
+Settings.STATE_KEYS += EXTRA_KEYS
 
 
 # ---------------------------------------------------------------- başlat
