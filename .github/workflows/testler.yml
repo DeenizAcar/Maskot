@@ -1,0 +1,66 @@
+# Her push'ta bütün testler (Y-24). Canlı sunucuya, gerçek ayarlara ve yayına dokunmaz; anahtar istemez.
+name: Testler
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:                      # aynı dala art arda push: yalnızca sonuncusu koşar
+  group: testler-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pc:
+    name: PC (${{ matrix.test }})
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [test_uyum, test_arayuz, test_yenilik, test_ag, test_cekirdek]
+    env:
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install --disable-pip-version-check tkinterdnd2 websocket-client pillow
+      - name: Testi çalıştır
+        shell: bash
+        run: |
+          case ${{ matrix.test }} in
+            # ölçümler makinenin hızına bağlı: kalırsa bir kez daha dener
+            test_cekirdek) python testler/test_cekirdek.py || python testler/test_cekirdek.py ;;
+            test_ag) python testler/test_ag.py ;;
+            *) python -m unittest testler.${{ matrix.test }} ;;
+          esac
+
+  sunucu:
+    name: Sunucu (yerel wrangler)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node testler/test_sunucu.mjs
+        env:
+          WRANGLER_SEND_METRICS: "false"
+
+  android:
+    name: Android derlemesi
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: bash gradlew assembleDebug --no-daemon
+        working-directory: android
