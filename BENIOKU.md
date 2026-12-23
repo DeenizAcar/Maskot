@@ -8,7 +8,9 @@ Görev çubuğunda gezen küçük bir yaratık. Dosyayı yutar, arkadaşının e
 - **Dosyayı maskotun üstüne sürükle**: ağzını açar, yutar, yanakları şişer (birden çok dosya da olur).
 - **Sağ ya da sol kenardan fırlat**: ayarlarda o tarafa kim seçiliyse ona gider.
   Kenardaki şerit: **yeşil** = ulaşılıyor, **gri** = ulaşılamıyor (geri seker), **koyu** = kimse seçilmemiş.
-- **Sağ tık**: ayarlar penceresi.
+- **Sağ tık**: ayarlar penceresi. Ağzında dosya varken **"kime gitsin?"** menüsü açılır: sağa ya da sola atanmamış
+  bir arkadaşına da ayar değiştirmeden gönderirsin (telefonda: maskota **basılı tut**). Fareyle uğraşmadan
+  Ayarlar → Genel'deki **Dosya ver…** ve **Gönder…** düğmeleri de aynı işi yapar.
 
 ## Karşı tarafta ne oluyor
 1. Senin maskotun ekranına girer (yüksekten gelirse paraşütle iner).
@@ -106,13 +108,22 @@ Mesajdaki bağlantılar (baloncukta ve **Son mesajlar**'da) mavi ve tıklanabili
 - **Aksesuar**: silindir şapka, kep, taç, parti şapkası, fiyonk, güneş gözlüğü.
 - **Kendi aksesuarın** (PC): Ayarlar → Görünüm → "Kendi aksesuarlarım…" klasörüne şeffaf PNG koy, maskotu kapatıp aç.
   Ölçü 12x16 ya da 16x16 (veya tam 2-4 katı): üst 7 satır başın üstü, alt 9 satır gövde ve bacaklar. `#d97757` maskotun kendi
-  rengi, `#1a1a1a` göz olur. Sadece o bilgisayarda görünür; arkadaşının ekranına aksesuarsız gider.
+  rengi, `#1a1a1a` göz olur. Arkadaşın görmez; görmesini istersen aynı yerdeki **Kendi çizdiğim aksesuar arkadaşımda da
+  görünsün** kutusunu işaretle (varsayılan kapalı; çizim yalnızca maskotunla birlikte gider, telefonda da görünür).
+  62'den çok rengi olan çizimde birbirine yakın renkler arkadaşında birleşir.
 - **Ad**: maskotunun adı (en çok 20 harf), mesaj baloncuğunda görünür.
 - Renk, aksesuar ve ad arkadaşının ekranında da görünür (eski sürümler görmezden gelir).
 - **Sesler**: yutma, fırlatma, gelme, mesaj ve zıplamada kısa, kısık 8-bit sesler (ayardan kapatılır).
 - Havada uçarken ya da paraşütle inerken çevresinde görünmez bir yakalama payı olur: tam üstüne basmasan da tutarsın.
 - Teslimatta iki maskot birbirine koşarak buluşur.
 - Hareketler: yere inince basıklaşır, zıplarken uzar, sert inişte toz kalkar, dururken nefes alır, etrafına bakınır.
+
+## Klavye ve ekran okuyucu
+- **Ayarları klavyeyle açmak** (PC): programı bir kez daha çalıştır; açık olan maskot ayarlarını öne getirir.
+- **Ctrl+Tab** sekme değiştirir, **Tab** denetimler arasında gezer, **oklar** renk, boyut, aksesuar ve sekmelerde seçim yapar,
+  **Enter** / **Boşluk** basar, **Delete** seçili kişiyi (onayla) siler, **Esc** vazgeçer.
+- Düğmeler, kutular, renkler ve uyarılar Windows ekran okuyucularına (Ekran Okuyucusu, NVDA) ve TalkBack'e adıyla bildirilir.
+  Telefonda maskota çift dokunmak ayarları, çift dokunup basılı tutmak dosya göndermeyi açar.
 
 ## Ayarlar (sağ tık / çift dokun)
 PC'de sekmeli pencere (**Kişiler, Mesaj, Görünüm, Genel**), telefonda kartlar halinde tek ekran:
@@ -158,6 +169,9 @@ py testler\test_ag.py
 ```
 ```powershell
 py -m unittest testler.test_arayuz
+```
+```powershell
+py -m unittest testler.test_eksikler testler.test_yeni_proje
 ```
 exe (sürüm numarasını değiştir):
 ```powershell
