@@ -1636,13 +1636,14 @@ class Cloud:
                 lan = f"{local_ip()}:{self.port}"
                 ws = websocket.create_connection(
                     self.url.replace("http", "ws", 1) + "/ws", timeout=15,
-                    header=[f"{k}: {v}" for k, v in self.headers().items()]
-                    + [f"X-Name: {urllib.parse.quote(self.name)}", f"X-Lan: {lan}"])
                 asked = time.time()
-                status, r = self.request("GET", "/friends")
-                if status == 200:
-                    self.inbox.put({"type": "_cloud", "ev": {"type": "friends", "friends": r.get("friends"),
-                                                             "at": asked}})
+                    header=[f"{k}: {v}" for k, v in self.headers().items()]
+                    + [f"X-Name: {urllib.parse.quote(self.name)}", f"X-Lan: {lan}", "X-Proto: 2"],
+                    redirect_limit=0)            # gizli anahtar başka adrese gitmesin
+                if int((ws.getheaders() or {}).get("x-server") or 1) < 2:      # 2'den beri liste ilk olay olarak gelir
+                    status, r = self.request("GET", "/friends")
+                    if status == 200:
+                        self._event({"type": "friends", "friends": r.get("friends")}, asked)
                 self.connected = True
                 self.inbox.put({"type": "_cloud", "ev": {"type": "connected"}})
                 ws.settimeout(10)
@@ -1663,7 +1664,7 @@ class Cloud:
                     last_rx = time.time()
                     if text and text != "pong":
                         try:
-                            self._event(clean(json.loads(text)))
+                            self._event(clean(json.loads(text)), asked)
                         except Exception as e:       # bozuk tek bir olay bağlantıyı koparmasın
                             print("olay işlenemedi:", repr(e), file=sys.stderr)
             except Exception:
@@ -1690,7 +1691,7 @@ class Cloud:
                     delay = 2
                     break
 
-    def _event(self, ev):
+    def _event(self, ev, asked=0):
         t = ev.get("type")
         if t == "presence":
             fid = ev.get("id")
@@ -1719,6 +1720,8 @@ class Cloud:
             self.inbox.put({"type": "_cloud", "ev": ev})
 
     # --- alma
+        elif t == "friends":                     # asked: liste en erken bu anın hâli (sonra eklenen silinmesin)
+            self.inbox.put({"type": "_cloud", "ev": dict(ev, at=asked)})
     def _download(self, ev):
         tmp, paths, folders = None, [], []
         try:

@@ -15,6 +15,8 @@
  *   (Ayşe) GET /file/<msgId>/<i>      dosyaları indirir
  *   (Ayşe) POST /ack {msgId, ok}      parçalar silinir, Ali'ye "sent" olayı gider
  *
+ * İstemci /ws'e "X-Proto: 2" ile bağlanırsa arkadaş listesi ilk olay ("friends") olarak gelir, GET /friends gerekmez.
+ *
  * Bağlantı kopukken kaçan "mascot" ve "sent" olayları yeniden bağlanınca bir kez daha gönderilir.
  *
  * Aynı ağ: iki arkadaş aynı genel IP'den bağlıysa birbirlerinin yerel adresini (lan) alırlar;
@@ -340,10 +342,12 @@ export class User extends DurableObject {
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1]);
       const phone = (req.headers.get("User-Agent") || "").includes("Android");
+      const proto = Number(req.headers.get("X-Proto")) || 1;
       pair[1].serializeAttachment({ at: Date.now(), dead: phone ? PHONE_DEAD : PING_DEAD });
+      if (proto >= 2) pair[1].send(JSON.stringify({ type: "friends", friends: await this.friends() }));
       await this.resend(pair[1]);
       this.ctx.waitUntil(this.broadcastPresence());
-      return new Response(null, { status: 101, webSocket: pair[0] });
+      return new Response(null, { status: 101, webSocket: pair[0], headers: { "X-Server": String(SERVER) } });
     }
 
     if (p === "/friends") return json({ friends: await this.friends() });

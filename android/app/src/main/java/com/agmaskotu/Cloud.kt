@@ -145,6 +145,7 @@ class Cloud(
 
     private fun session() {
         val url = URL(base)
+        val asked = System.currentTimeMillis()    // arkadaş listesi en erken bu anın hâli (sonra eklenen silinmesin)
         val port = if (url.port > 0) url.port else 443
         val s = if (url.protocol == "http") Socket(url.host, port)      // yalnızca testte: adres derlemeye gömülü ve https
                 else SSLSocketFactory.getDefault().createSocket(url.host, port)
@@ -158,18 +159,19 @@ class Cloud(
         val req = "GET /ws HTTP/1.1\r\nHost: ${url.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
             "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n" +
             "X-Id: ${cfg.id}\r\nX-Token: ${cfg.token}\r\nUser-Agent: AgMaskotu/${Ver.APP} (Android)\r\n" +
-            "X-Name: ${URLEncoder.encode(name, "UTF-8").replace("+", "%20")}\r\nX-Lan: ${lanAddr()}\r\n\r\n"
+            "X-Name: ${URLEncoder.encode(name, "UTF-8").replace("+", "%20")}\r\nX-Lan: ${lanAddr()}\r\nX-Proto: 2\r\n\r\n"
         out.write(req.toByteArray()); out.flush()
         val status = Net.readLine(inp)?.trim() ?: throw EOFException()
         if (!status.contains(" 101")) throw IOException("el sıkışma reddedildi: $status")
-        while (true) { val l = Net.readLine(inp) ?: throw EOFException(); if (l.trim().isEmpty()) break }
-
-        val asked = System.currentTimeMillis()
-        val fr = request("GET", "/friends")
-        if (fr.ok) {
-            val ev = JSONObject().put("type", "friends").put("friends", fr.json.optJSONObject("friends") ?: JSONObject())
-                .put("at", asked)
-            main.post { onEvent(ev) }
+        var server = 1
+        while (true) {
+            val l = Net.readLine(inp)?.trim() ?: throw EOFException()
+            if (l.isEmpty()) break
+            if (l.startsWith("x-server:", ignoreCase = true)) server = l.substringAfter(':').trim().toIntOrNull() ?: 1
+        }
+        if (server < 2) {                         // 2'den beri liste ilk olay olarak gelir
+            val fr = request("GET", "/friends")
+            if (fr.ok) handle(JSONObject().put("type", "friends").put("friends", fr.json.optJSONObject("friends")), asked)
         }
         connected = true
         main.post { onEvent(JSONObject().put("type", "connected")) }
@@ -203,7 +205,8 @@ class Cloud(
                         msg.write(data)
                         if (b0 and 0x80 != 0) {
                             val text = msg.toString("UTF-8"); msg.reset()
-                            if (text != "pong") handle(JSONObject(text))
+                            if (text != "pong") try { handle(JSONObject(text), asked) }
+                            catch (_: Throwable) {}         // bozuk tek bir olay bağlantıyı koparmasın
                         }
                     }
                     8 -> { try { send(out, 8, ByteArray(0)) } catch (_: Exception) {}; return }
@@ -237,7 +240,7 @@ class Cloud(
         synchronized(writeLock) { out.write(f.toByteArray()); out.flush() }
     }
 
-    private fun handle(ev: JSONObject) {
+    private fun handle(ev: JSONObject, asked: Long) {
         when (ev.optString("type")) {
             "presence" -> {
                 val id = ev.optString("id")
@@ -250,6 +253,9 @@ class Cloud(
             "mascot" -> thread(isDaemon = true) { download(ev) }
             "paired", "unpaired" -> main.post { onEvent(ev) }
         }
+            "friends" -> if (ev.optJSONObject("friends") != null) {      // bozuk yanıt "hiç arkadaşın yok" sayılmasın
+                ev.put("at", asked); main.post { onEvent(ev) }
+            }
     }
 
     // ---------------------------------------------------- alma
