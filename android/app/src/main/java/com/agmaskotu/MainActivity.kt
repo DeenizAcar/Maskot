@@ -214,8 +214,15 @@ class MainActivity : Activity(), AppState.CloudListener {
                 .show()
             return
         }
-        Updater.downloadAndInstall(this, info) { err ->
-            Toast.makeText(this, "Güncellenemedi: $err", Toast.LENGTH_LONG).show()
+        val go = {
+            Updater.downloadAndInstall(this, info) { err ->
+                Toast.makeText(this, "Güncellenemedi: $err", Toast.LENGTH_LONG).show()
+            }
+        }
+        draftGuard {                                       // kurulunca uygulama yeniden başlar: yazılanlar sorulmadan gitmesin
+            if (dirty()) confirm("Kaydetmeden çıkılsın mı?\nUygulama güncellenirken yeniden başlar.", "Kaydetmeden güncelle", "Vazgeç") {
+                discard(); go()
+            } else go()
         }
     }
 
@@ -228,7 +235,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         refreshAddr()
         renderContacts()
         refreshFiles()
-        AppState.bouncedDraft?.let { (who, text) -> replyTo = who; messageBounced(who, text) }
+        AppState.bouncedDraft?.let { (who, text) -> messageBounced(who, text) }
         refreshTo()
         renderMessages()
         if (intent?.getStringExtra("reply_to") != null) { intent.removeExtra("reply_to"); focusMessage() }
@@ -249,7 +256,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         if (contacts.any { it.cloud == c.cloud }) return
         c.name = cfg.uniqueName(c.name, contacts)
         contacts.add(c)
-        savedContacts = savedContacts + c.copy()
+        savedContacts = savedContacts.filter { it.cloud != c.cloud } + c.copy()
         if (side == "right") { if (right == null) right = c.name; savedRight = c.name }
         if (side == "left") { if (left == null) left = c.name; savedLeft = c.name }
         refreshSpinners(); refreshTo(); renderContacts(); changed()
@@ -562,7 +569,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         ec.addView(tv("Dosya", 14f, true))
         filesText = tv("", 14f)
         ec.addView(filesText)
-        giveBackBtn = btn("Geri ver") { AppState.service?.giveBack(); refreshFiles() }
+        giveBackBtn = btn("Geri ver") { giveBack() }
         ec.addView(row(btn("Dosya ver…") { pickFiles() }, giveBackBtn))
         ec.addView(tv("Başka uygulamada Paylaş > \"Maskota yedir\" ile dosya, yazı ya da bağlantı verebilirsin.", 12f).apply {
             setTextColor(0xFF8A8178.toInt()) })
@@ -730,8 +737,8 @@ class MainActivity : Activity(), AppState.CloudListener {
             svc == null -> status("Maskot çalışmıyor", true)
             cfg.contactByName(name) == null -> status("Önce bir kişi ekle (ve kaydet).", true)
             text.isEmpty() -> status("Önce bir şey yaz.", true)
-            svc.own.files.isNotEmpty() && !svc.own.away -> confirm(
-                "Maskotunun ağzında ${svc.own.files.size} dosya var; mesajla birlikte onlar da $name kişisine gidecek. " +
+            svc.own.mine().isNotEmpty() && !svc.own.away -> confirm(
+                "Maskotunun ağzında ${svc.own.mine().size} dosya var; mesajla birlikte onlar da $name kişisine gidecek. " +
                     "Gönderilsin mi?", "Birlikte gönder", "Vazgeç") { doSend(svc, name!!, text) }
             else -> doSend(svc, name!!, text)
         }
@@ -777,10 +784,11 @@ class MainActivity : Activity(), AppState.CloudListener {
     }
 
     private fun clearLog() {
-        val n = cfg.msgLog.size
-        if (n == 0) return
-        confirm("$n mesajlık geçmiş silinsin mi?\nBu geri alınamaz.", "Sil", "Vazgeç") {
-            cfg.msgLog.clear(); cfg.save(); renderMessages()
+        val old = cfg.msgLog.toList()
+        if (old.isEmpty()) return
+        confirm("${old.size} mesajlık geçmiş silinsin mi?\nBu geri alınamaz.", "Sil", "Vazgeç") {
+            cfg.msgLog.removeAll { e -> old.any { it === e } }        // soru açıkken gelen mesaj kalır: silinmesi sorulmadı
+            cfg.save(); renderMessages()
         }
     }
 
@@ -788,7 +796,12 @@ class MainActivity : Activity(), AppState.CloudListener {
 
     override fun messageBounced(name: String, text: String) {
         AppState.bouncedDraft = null
-        if (msgEdit.text.isBlank()) msgEdit.setText(text)       // mesaj kaybolmasın
+        if (msgEdit.text.isNotBlank()) {                        // kutuda başka yazı var: üstüne yazma
+            status("$name kişisine mesaj gitmedi; metni aşağıdaki geçmişte.", true)
+            return
+        }
+        msgEdit.setText(text)                                   // mesaj kaybolmasın
+        replyTo = name; refreshTo()
         status("Mesaj $name kişisine gitmedi; yazdığın kutuda duruyor.", true)
     }
 
@@ -869,6 +882,16 @@ class MainActivity : Activity(), AppState.CloudListener {
         filesText.text = if (files.isEmpty()) "Maskotun ağzında dosya yok."
                          else "Ağzındaki dosyalar: " + files.joinToString(", ")
         giveBackBtn.isEnabled = files.isNotEmpty()
+    }
+
+    private fun giveBack() {
+        val svc = service() ?: return
+        val n = svc.own.mine().size
+        if (n == 0) { Toast.makeText(this, "Arkadaşından gelen dosyalar birazdan teslim edilecek", Toast.LENGTH_SHORT).show(); return }
+        confirm("Maskotun ağzındaki $n dosya çıkarılsın mı?\nAsıl dosyaların yerinde kalır; paylaştığın yazılar silinir.", "Çıkar", "Vazgeç") {
+            if (!svc.giveBack()) Toast.makeText(this, "Maskotun yolda; dosyalar şu an gönderiliyor", Toast.LENGTH_SHORT).show()
+            refreshFiles()
+        }
     }
 
     // ---------------------------------------------------- kişiler
@@ -975,7 +998,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         cfg.size = size
         cfg.sounds = sounds
         cfg.autostart = autostart
-        cfg.save()
+        val written = cfg.save()
         AppState.service?.applyConfig()
         if (removed.isNotEmpty()) {
             val svc = service()
@@ -984,7 +1007,8 @@ class MainActivity : Activity(), AppState.CloudListener {
         }
         markSaved()
         changed()
-        Toast.makeText(this, "Kaydedildi", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, if (written) "Kaydedildi" else "Ayarlar yazılamadı, telefonda yer kalmamış olabilir; yeniden denenecek",
+            if (written) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
         finish()
     }
 

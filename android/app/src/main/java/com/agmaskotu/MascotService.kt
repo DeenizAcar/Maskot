@@ -79,6 +79,7 @@ class MascotService : Service() {
 
     private val edges = HashMap<String, Pair<View, WindowManager.LayoutParams>>()
     private val edgeColor = HashMap<String, Int>()
+    private val flying = mutableSetOf<View>()            // uçan dosya simgeleri
     private var folderView: View? = null
     private var folderLp: WindowManager.LayoutParams? = null
     private var folderToken = 0
@@ -123,6 +124,7 @@ class MascotService : Service() {
     private val screenWatch = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             screenOn = i.action == Intent.ACTION_SCREEN_ON
+            if (cfg.unsaved) cfg.save()                  // yer açıldıysa yazılamayan ayar yazılsın
             net.setPaused(!screenOn)
             wake()
         }
@@ -183,6 +185,7 @@ class MascotService : Service() {
         main.removeCallbacksAndMessages(null)      // bekleyen sahne adımları kapandıktan sonra pencere açmasın
         if (AppState.service === this) AppState.service = null
         if (was) {
+            if (cfg.unsaved) cfg.save()
             try { unregisterReceiver(screenWatch) } catch (_: Exception) {}
             try { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(netWatch) } catch (_: Exception) {}
         }
@@ -310,6 +313,7 @@ class MascotService : Service() {
         fsHidden = fs
         val vis = if (fs) View.INVISIBLE else View.VISIBLE
         edges.values.forEach { (v, _) -> v.visibility = vis }
+        flying.forEach { it.visibility = vis }
         if (fs) hideFolder()
         mascots.toList().forEach { it.render() }      // tam ekranda pencereler kaldırılır, sonra geri gelir
         wake()
@@ -394,10 +398,10 @@ class MascotService : Service() {
             m.step()
             m.animate()
             m.sayBubble?.place()
-            if (m.deliverPending && !m.away && m.onGround() && !m.dragging) {
+            if (m.deliverPending && !m.away && m.onGround() && !m.dragging && !m.busy) {
                 m.deliverPending = false
                 startDelivery(m)
-            } else if (m.sayText != null && m.sayBubble == null && !fsHidden && !m.away && m.onGround() && !m.dragging &&
+            } else if (m.sayText != null && mascots.none { it.sayBubble != null } && !fsHidden && !m.away && m.onGround() && !m.dragging &&
                        !m.busy && !m.deliverPending) {
                 startSay(m)
             } else if (m.idleGuest()) {
@@ -427,7 +431,7 @@ class MascotService : Service() {
     /** Doğrudan gelen bağlantı tanıdık birinden mi? IP'li kişiler, sonra aynı ağdaki internet arkadaşları. */
     private fun acceptFrom(ip: String, port: Int?): String? {
         cfg.contactFor(ip, port)?.let { return it }
-        return cfg.contacts.firstOrNull { c -> c.cloud != null && cloud.lan[c.cloud]?.first == ip }?.name
+        return cfg.contacts.firstOrNull { c -> c.cloud != null && cloud.lan[c.cloud]?.first == ip }?.name ?: cfg.contactByHost(ip)
     }
 
     fun deviceName(): String =
@@ -444,8 +448,11 @@ class MascotService : Service() {
     // ---------------------------------------------------- internetten eşleşme
     /** Eşleşme olunca kişi hemen kaydedilir (sunucuda zaten oldu). Boş kenar varsa oraya konur. */
     fun addCloudContact(id: String, name: String?): String {
-        cfg.contactByCloud(id)?.let { return it.name }
         cfg.unpairTodo.remove(id)
+        cfg.contactByCloud(id)?.let {                // zaten kayıtlı; ayarlarda silinip kaydedilmeden yeniden eşleşildiyse geri gelsin
+            AppState.ui?.cloudAdded(it.copy(), if (cfg.right == it.name) "right" else if (cfg.left == it.name) "left" else null)
+            return it.name
+        }
         val c = Contact(cfg.uniqueName(name), "", id)
         cloudAddedAt[id] = System.currentTimeMillis()
         cfg.contacts = cfg.contacts + c
@@ -485,14 +492,14 @@ class MascotService : Service() {
             "paired" -> toast("${addCloudContact(ev.optString("id"), ev.optString("name"))} ile eşleştik!")
             "unpaired" -> removeCloudContact(ev.optString("id"))?.let { toast("$it eşleşmeyi kaldırdı") }
             "friends" -> {                        // bağlanınca: kapalıyken olanları eşitle
-                val server = ev.optJSONObject("friends") ?: JSONObject()
+                val server = ev.optJSONObject("friends") ?: return      // bozuk yanıt "hiç arkadaşın yok" sayılmasın
                 val at = ev.optLong("at")
                 for (c in cfg.contacts.toList()) {
                     val id = c.cloud ?: continue
                     if (!server.has(id) && (cloudAddedAt[id] ?: 0L) < at) removeCloudContact(id)
                 }
                 for (id in server.keys()) {
-                    if (id !in cfg.unpairTodo && cfg.contactByCloud(id) == null) addCloudContact(id, server.optString(id))
+                    if (id !in cfg.unpairTodo && cfg.contactByCloud(id) == null) addCloudContact(id, server.optNullString(id))
                 }
                 if (cfg.unpairTodo.isNotEmpty()) unpair(emptyList())
             }
@@ -562,9 +569,14 @@ class MascotService : Service() {
         }
     }
 
-    fun giveBack() {
-        FileUtil.deleteAll(own.files)
-        own.files.clear()
+    /** Yalnız kullanıcının yedirdikleri: arkadaşın getirdiği dosyalar teslim edilecek. Yoldayken false. */
+    fun giveBack(): Boolean {
+        if (own.away) return false                       // şu an gönderiliyor: elinden alınamaz
+        val mine = own.mine()
+        FileUtil.deleteAll(mine)
+        own.files.removeAll(mine)
+        own.render()
+        return true
     }
 
     // ---------------------------------------------------- gönderme / alma
@@ -612,6 +624,12 @@ class MascotService : Service() {
     private fun launch(m: Mascot, addr: Pair<String, Int>?, cloudId: String?, side: String, yr: Float, vx: Float,
                        vy: Float, returning: Boolean, say: SayTo? = null) {
         m.hide()
+        val gifts = m.gifts() + m.held                   // daha teslim edilmemiş hediyeler burada kalsın
+        if (gifts.isNotEmpty()) {
+            m.files.removeAll(gifts); m.held.clear(); m.deliverPending = false
+            saveQuietly(gifts.map { it.first })
+        }
+        m.sent = m.files.toList()
         // eski alanlar aynen (0.2 bunları bekliyor); yeniler isteğe bağlı. Hızlar PC ölçeğinde.
         val msg = JSONObject().put("type", "mascot").put("owner", m.owner).put("port", cfg.port)
             .put("y", yr.toDouble()).put("vx", (vx / k).toDouble()).put("vy", (vy / k).toDouble())
@@ -631,17 +649,20 @@ class MascotService : Service() {
             progress?.close()
             if (m.flight != sid) return@done             // onay yolda kayboldu ama maskot çoktan geri döndü
             m.flight = ""
-            val why = if (cloudId != null) cloud.lastError else ""
+            val lost = m.sent.firstOrNull { !it.first.exists() }     // önbelleği telefon temizlemiş olabilir
+            val why = if (!ok && lost != null) "${lost.second} artık yok" else if (cloudId != null) cloud.lastError else ""
             val st = m.sayTo
             if (st != null) {                           // mesaj götürüyordu
                 m.sayTo = null
                 setMessageOk(st.mid, ok)
             }
             if (ok) {
-                FileUtil.deleteAll(m.files)          // bizim kopyalarımızdı, karşıya ulaştı
-                m.files.clear()
+                dropSent(m)                          // bizim kopyalarımızdı, karşıya ulaştı
                 if (!m.isOwn) { m.detach(); mascots.remove(m) }   // misafir gitti
-            } else if (st != null) {
+                return@done
+            }
+            m.files.removeAll { !it.first.exists() }     // gidemeyecek dosya her denemeyi boşa çıkarmasın
+            if (st != null) {
                 m.arrive(side, yr, vx, vy)           // mesaj gitmedi: geri seker
                 toast("${st.name}: ${why.ifEmpty { "ulaşamadım" }}, mesaj gitmedi")
                 AppState.bouncedDraft = st.name to st.text; AppState.ui?.messageBounced(st.name, st.text)
@@ -654,9 +675,24 @@ class MascotService : Service() {
             }
         }
         when {
-            cloudId != null -> cloud.send(cloudId, msg, m.files.toList(), progress?.let { it::add }, done)
-            addr != null -> net.send(addr, msg, m.files.toList(), progress?.let { it::add }, done)
+            cloudId != null -> cloud.send(cloudId, msg, m.sent, progress?.let { it::add }, done)
+            addr != null -> net.send(addr, msg, m.sent, progress?.let { it::add }, done)
             else -> done(false)
+        }
+    }
+
+    /** Giden dosyaların bizdeki kopyaları silinir; bu arada yedirilen dosya ağzında kalır. */
+    private fun dropSent(m: Mascot) {
+        FileUtil.deleteAll(m.sent)
+        m.files.removeAll(m.sent)
+        m.sent = emptyList()
+    }
+
+    /** Sahnesiz, doğrudan İndirilenler'e. */
+    private fun saveQuietly(files: List<File>) {
+        thread {
+            val n = files.count { saveToDownloads(it, it.name) != null }
+            main.post { toast(if (n == files.size) "$n dosya → İndirilenler" else "Bazı dosyalar kaydedilemedi") }
         }
     }
 
@@ -679,14 +715,10 @@ class MascotService : Service() {
             own.flight = ""                          // döndüğüne göre varmıştı; onayı yolda kaybolmuş
             own.sayTo?.let { setMessageOk(it.mid, true) }
             own.sayTo = null
-            FileUtil.deleteAll(own.files)
-            own.files.clear()
+            dropSent(own)
         } else if (owner == cfg.id && (!own.away || own.flight.isNotEmpty())) {
             // maskotum zaten evde (ya da başka yolda): dönen, ikizi olmasın; getirdiği doğrudan kaydedilir
-            if (files.isNotEmpty()) thread {
-                val n = files.count { saveToDownloads(it, it.name) != null }
-                main.post { toast(if (n == files.size) "$n dosya → İndirilenler" else "Bazı dosyalar kaydedilemedi") }
-            }
+            if (files.isNotEmpty()) saveQuietly(files)
             sound("geldi")
             return
         }
@@ -710,16 +742,16 @@ class MascotService : Service() {
         m.home = if (m.homeCloud != null) null
                  else ip to msg.optInt("port", Ver.DEFAULT_PORT).let { if (it in 1..65535) it else Ver.DEFAULT_PORT }
         m.cameFrom = side
-        m.files.clear()
-        m.files.addAll(files.map { it to it.name })
+        m.files.addAll(files.map { it to it.name })              // ağzında kullanıcının verdiği dosya da olabilir: silinmez
         m.arrive(side, num("y", 0.5).toFloat().coerceIn(0f, 1f), num("vx", 8.0).toFloat() * k,
                  num("vy", 0.0).toFloat() * k)
-        if (m.files.isNotEmpty()) m.deliverPending = true
+        if (files.isNotEmpty()) m.deliverPending = true
         sound("geldi")
     }
 
     // ---------------------------------------------------- teslimat sahnesi
     private fun startDelivery(c: Mascot) {
+        if (c.gifts().isEmpty()) return
         c.busy = true
         val host = own.takeIf { it !== c && !it.away && !it.dragging && !it.busy }
         if (host == null) { spitToSelf(c); return }          // karşılayan yok: kendisi klasöre koyar
@@ -741,13 +773,19 @@ class MascotService : Service() {
         host.walkTo(ht, one)
     }
 
+    /** Yalnız gelen dosyalar teslim edilir; kullanıcının ağzına verdikleri yerinde kalır. */
+    private fun handOver(from: Mascot, to: Mascot) {
+        val g = from.gifts()
+        from.files.removeAll(g)
+        to.held.addAll(g)
+    }
+
     private fun spit(c: Mascot, host: Mascot) {
         c.mouthOpen = true
         host.blinkUntil = now() + 300
         main.postDelayed({
             flyDoc(c.mouthPos(), host.headPos(), 28, 70 * k) {
-                host.held.addAll(c.files)
-                c.files.clear()
+                handOver(c, host)
                 host.vy = -7 * k                              // yakalarken zıplar
                 main.postDelayed({ c.mouthOpen = false }, 150)
                 main.postDelayed({
@@ -760,8 +798,7 @@ class MascotService : Service() {
     private fun spitToSelf(c: Mascot) {
         c.mouthOpen = true
         main.postDelayed({
-            c.held.addAll(c.files)
-            c.files.clear()
+            handOver(c, c)
             c.mouthOpen = false
             toFolder(c) { afterDelivery(c) }
         }, 400)
@@ -782,14 +819,17 @@ class MascotService : Service() {
         return id
     }
 
-    /** Maskotum mesajdan döndü: arkadaşım baloncuğa dokunduysa mesaj "görüldü" olur. */
+    /** Maskotum mesajdan döndü: mesaj iletilmiştir; arkadaşım baloncuğa dokunduysa "görüldü" de olur. */
     private fun messageSaid(msg: JSONObject) {
         val id = msg.optString("said")
-        if (id.isEmpty() || !msg.optBoolean("seen")) return
+        if (id.isEmpty()) return
         val e = cfg.msgLog.firstOrNull { it.optString("id") == id && it.optString("dir") == "out" } ?: return
-        e.put("ok", true).put("seen", true)
+        val seen = msg.optBoolean("seen")
+        e.put("ok", true)                                // söyleyip döndüyse gitmiştir ("gitmedi" denmiş olsa da)
+        if (seen) e.put("seen", true)
         cfg.save()
         AppState.ui?.messagesChanged()
+        if (!seen) return
         main.postDelayed({ toast("${e.optString("who")} mesajını gördü ✓✓") }, 1500)
     }
 
@@ -811,7 +851,7 @@ class MascotService : Service() {
         val c = cfg.contactByName(name) ?: return "Bu kişi kayıtlı değil (önce Kaydet'e bas)"
         val m = own
         if (m.away) return "Maskotun şu an başka yerde; dönünce tekrar dene"
-        if (m.busy || m.dragging || m.rocket != 0 || m.sayTo != null) return "Maskot şu an meşgul, birazdan tekrar dene"
+        if (m.busy || m.dragging || m.rocket != 0 || m.sayTo != null || m.deliverPending || m.held.isNotEmpty()) return "Maskot şu an meşgul, birazdan tekrar dene"
         val addr = if (c.cloud == null) parseAddr(c.addr) ?: return "Kişinin adresi geçersiz" else null
         val side = cfg.sideOf(name)
         val mid = logMessage("out", name, text, null)
@@ -1074,6 +1114,7 @@ class MascotService : Service() {
         val w = DOC[0].length * ds
         val h = DOC.size * ds
         val v = SpriteView(this, DOC_RUNS, ds)
+        if (fsHidden) v.visibility = View.INVISIBLE            // tam ekranda uçan dosya da görünmez, sahne sürer
         val lp = overlayParams(w, h, touchable = false)
         fun place(t: Float) {
             lp.x = (start.first + (end.first - start.first) * t - w / 2f).toInt()
@@ -1081,6 +1122,7 @@ class MascotService : Service() {
         }
         place(0f)
         try { wm.addView(v, lp) } catch (_: Exception) { then(); return }
+        flying.add(v)
         ValueAnimator.ofFloat(0f, 1f).apply {
             duration = frames * 16L
             interpolator = LinearInterpolator()
@@ -1090,6 +1132,7 @@ class MascotService : Service() {
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
+                    flying.remove(v)
                     try { wm.removeView(v) } catch (_: Exception) {}
                     if (running) then()                     // uçarken kapatıldıysa sahne sürmesin
                 }

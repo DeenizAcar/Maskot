@@ -4,13 +4,14 @@ Dal: `claude/rapor-hata-listesi-9bf74d` (taban `main` = 9413bff). Görev: `docs/
 maddelerinin gerçekten düzeldiğini kanıtlamak, zayıf testleri güçlendirmek, aynı türden kalan hataları bulup düzeltmek.
 
 ## Şu anki durum (23.12.2026)
-- Başlangıçta bütün testler geçiyordu (uyum 18, ağ hepsi, arayüz 70, çekirdek 13).
-- Her düzeltme tek tek geri alınıp ilgili testin kalıp kalmadığı deneniyor.
-- Kod okunarak bulunan aday hatalar önce kalan testle gösterilecek, sonra düzeltilecek.
-- `Cloud` sınıfı ve `Cloud.kt` sunucu oturumunun: oradaki 5 bulgu o oturuma bildirildi, bu dalda dokunulmuyor.
+- PC: her düzeltme tek tek geri alınıp testin kaldığı görüldü; zayıf testler güçlendirildi. Aynı türden kalan
+  hatalar düzeltildi: AG-30…39, UI-29…42 (testleri eski sürümde kalıyor, yenide geçiyor).
+- Android: AN-01…AN-22 düzeltildi, testleri `testler/test_uyum.py` (AndroidKural derlenmiş kodu telefonsuz çalıştırır,
+  AndroidEkran koda bakar). `gradlew assembleDebug` geçiyor.
+- `Cloud` sınıfı ve `Cloud.kt` sunucu oturumunun: oradaki bulgular o oturuma bildirildi, bu dalda dokunulmadı.
 
 ## Sıradaki
-PC düzeltmeleri + testler → Android düzeltmeleri → derleme/emülatör → rapor → iki alt ajan denetimi.
+Emülatörde deneme → `docs/raporlar/hata-listesi.md` güncellemesi → iki alt ajan denetimi → son testler, commit, push.
 
 ## Dikkat
 - `main`e birleştirme, PR, sürüm ve `wrangler deploy` yapılmadı; kullanıcının açık onayını ister.

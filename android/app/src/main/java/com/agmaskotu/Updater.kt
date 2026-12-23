@@ -33,9 +33,9 @@ object Updater {
     @Volatile var installing = false
     val declined = mutableSetOf<String>()      // bu oturumda "Sonra" denen sürümler
 
-    /** "v0.10" → [0, 10] */
-    private fun parts(v: String) = v.trim().trimStart('v', 'V').split('.')
-        .map { p -> p.filter { it.isDigit() }.toIntOrNull() ?: 0 }
+    /** "v0.10" → [0, 10]; "0.8.8-1", 0.8.8 sayılır (PC ile aynı) */
+    private fun parts(v: String) = (Regex("^\\s*[vV]?(\\d+(?:\\.\\d+)*)").find(v)?.groupValues?.get(1) ?: "0").split('.')
+        .map { it.toIntOrNull() ?: 0 }
 
     fun isNewer(v: String, than: String = Ver.APP): Boolean {
         val a = parts(v); val b = parts(than)
