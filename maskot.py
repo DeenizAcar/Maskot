@@ -73,7 +73,7 @@ except ImportError:                       # sürükle-bırak olmadan da çalış
 #  3. Bilinmeyen alanlar ve bilinmeyen mesaj türleri sessizce yok sayılır, program çökmez.
 #  4. Ping'e "pong" + sürüm döneriz; cevap gelmezse karşı taraf 0.2 ya da öncesidir.
 #  5. Ayar dosyasına da yalnızca yeni alan eklenir; eksik alan varsayılanla doldurulur.
-APP_VERSION = "0.8.9"
+APP_VERSION = "0.8.10"
 PROTOCOL_VERSION = 3          # 1: ilk deneme, 2: dosya + ok yanıtı, 3: renk + sürüm + pong (0.4, 0.5: aynı protokol)
 
 # Otomatik güncelleme: GitHub'daki son sürüm (Releases) denetlenir; "Maskot.exe" eki indirilir.

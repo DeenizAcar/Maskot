@@ -26,7 +26,7 @@ import java.util.UUID
  * Telefonda ekran ölçeği farklı olduğu için gönderirken k'ya bölünür, alırken k ile çarpılır.
  */
 object Ver {
-    const val APP = "0.8.9"
+    const val APP = "0.8.10"
     const val PROTOCOL = 3
     const val DEFAULT_PORT = 5050
     const val CLOUD_URL = "https://maskot-bulut.debateastranger.workers.dev"   // server/ klasöründeki sunucu

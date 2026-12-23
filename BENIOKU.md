@@ -177,7 +177,7 @@ py -m unittest testler.test_eksikler testler.test_yeni_proje
 ```
 exe (sürüm numarasını değiştir):
 ```powershell
-py -m PyInstaller --noconfirm --clean --distpath dist/0.8.9 araclar/Maskot.spec
+py -m PyInstaller --noconfirm --clean --distpath dist/0.8.10 araclar/Maskot.spec
 ```
 
 ## Nasıl çalışıyor
