@@ -74,10 +74,15 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
 
     val files = mutableListOf<Pair<File, String>>()   // yuttuğu dosyalar (yanakları şişer)
     val held = mutableListOf<Pair<File, String>>()    // başının üstünde taşıdığı dosyalar
+    var sent = listOf<Pair<File, String>>()           // yoldaysa bu gidişte götürdükleri
+    /** Arkadaşın getirdiği, daha İndirilenler'e konmamış dosyalar / kullanıcının yedirdikleri. */
+    fun gifts() = files.filter { Net.isReceived(it.first) }
+    fun mine() = files.filter { !Net.isReceived(it.first) }
     var mouthOpen = false
     var busy = false                                  // sahne oynuyor: dokunma ve boşta gezme kapalı
     var targetX: Float? = null
     private var onArrive: (() -> Unit)? = null
+    private var walkUntil = 0L                        // yürüyüş bu ana dek varamazsa varmış sayılır
     var exitingSide: String? = null
     var deliverPending = false
     var rocket = 0                                    // roket yönü: 0 yok, 1 sağa, -1 sola (eve dönüş)
@@ -211,6 +216,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     fun walkTo(tx: Float, then: (() -> Unit)? = null) {
         targetX = if (exitingSide == null) tx.coerceIn(s.L.toFloat(), (s.R - s.spriteW).toFloat()) else tx
         onArrive = then
+        walkUntil = now() + 4000 + (abs(tx - x) / s.k * 5).toLong()        // yol kapalıysa sahne sonsuza dek kilitlenmesin (PC ile aynı)
     }
 
     // ---------------------------------------------------- dokunma
@@ -287,9 +293,10 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         }
 
         targetX?.let { tx ->                        // sahne yürüyüşü
-            if (onGround) {
+            val late = onArrive != null && now() > walkUntil
+            if (onGround || late) {
                 val d = tx - x
-                if (abs(d) <= 3f * k) {
+                if (abs(d) <= 3f * k || late) {
                     walkDir = 0; vx = 0f; targetX = null
                     val cb = onArrive
                     onArrive = null

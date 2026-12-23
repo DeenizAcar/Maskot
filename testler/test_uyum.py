@@ -1,12 +1,17 @@
 """PC (maskot.py) ile Android (android/**/*.kt) ve sunucunun ortak tanımları aynı kaldı mı?   py testler/test_uyum.py
 
-Pencere açmaz, ağa çıkmaz, ek paket istemez. Kotlin dosyaları yazı olarak okunur.
+Pencere açmaz, ağa çıkmaz, ek paket istemez. Kotlin dosyaları yazı olarak okunur. AndroidKural sınıfı derlenmiş kodu
+telefonsuz çalıştırır: önce "cd android; gradlew assembleDebug" gerekir (JAVA_HOME = Android Studio'nun jbr klasörü), yoksa atlanır.
 MASKOT_KAYNAK: başka bir maskot.py; Android ve sunucu kodu onun klasöründen, orada yoksa repodan okunur."""
+import glob
 import importlib.util
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 KOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -262,6 +267,249 @@ class Protokol(unittest.TestCase):
         self.assertTrue(kurulan, "dosya listesinin kurulduğu yer bulunamadı (kod değişmiş: testi güncelle)")
         for degisken, govde in kurulan:
             self.assertTrue(f"...{degisken}" in govde or "folder" in govde, "sunucu \"folder\" alanını atıyor: " + govde.strip())
+
+
+def govde(dosya, ad):
+    """Kotlin işlevinin tamamı (kapanışı, başladığı satırla aynı girintide)."""
+    s = KT[dosya]
+    e = re.search(rf"^( *)[\w ]*fun {ad}\(", s, re.M)
+    if not e:
+        raise AssertionError(f"{dosya} içinde {ad} yok")
+    return s[e.start():s.index(f"\n{e[1]}}}", e.start())]
+
+
+class AndroidKural(unittest.TestCase):
+    """Derlenmiş Kotlin'in arayüzsüz kuralları, telefonsuz (android_kurallar/Kurallar.java)."""
+    ADLAR = ["foto\u202egpj.exe", "a\u200eb.txt", "x\u2066y\u2069.pdf", "ekran 12:30.png", "../../gizli.txt", "normal.txt"]
+    UZUN = ["ş" * 200 + ".pdf", "😀" * 120 + ".png"]
+    SURUMLER = [("0.8.8-1", "0.8.9"), ("0.8.10", "0.8.9"), ("v0.9", "0.8.9"), ("0.8.9.0", "0.8.9"), ("0.8.9-beta2", "0.8.9"), ("bozuk", "0.8.9")]
+    AYARLAR = [{"port": 70000}, {"port": -1}, {"port": 6000}, {"contacts": [{"name": "", "addr": "1.2.3.4"}, {"name": "X"}, 5,
+               {"name": "Ali", "addr": "1.2.3.4"}, {"name": "Ece", "cloud": "ece12345"}]}]
+
+    @classmethod
+    def setUpClass(cls):
+        jbr = r"C:\Program Files\Android\Android Studio\jbr\bin"
+        sdk = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk")
+        sinif = os.path.join(TABAN, "android", "app", "build", "tmp", "kotlin-classes", "debug")
+        kaynak = sorted(glob.glob(os.path.join(sdk, "sources", "android-*", "org", "json")))
+        jar = sorted(glob.glob(os.path.join(sdk, "platforms", "android-*", "android.jar")))
+        std = glob.glob(os.path.expanduser(
+            r"~\.gradle\caches\modules-2\files-2.1\org.jetbrains.kotlin\kotlin-stdlib\2.2.20\*\kotlin-stdlib-2.2.20.jar"))
+        derli = glob.glob(os.path.join(sinif, "com", "agmaskotu", "*.class"))
+        if not (os.path.exists(os.path.join(jbr, "javac.exe")) and kaynak and jar and std and derli):
+            raise unittest.SkipTest("derlenmiş Android kodu ya da Android Studio yok")
+        if max(map(os.path.getmtime, glob.glob(os.path.join(TABAN, AND_ALT, "*.kt")))) > max(map(os.path.getmtime, derli)):
+            raise unittest.SkipTest("Android sınıfları kaynaktan eski: önce gradlew assembleDebug")
+        d = tempfile.mkdtemp(prefix="maskot_uyum_")
+        cls.addClassCleanup(shutil.rmtree, d, True)
+        src, out = os.path.join(d, "src"), os.path.join(d, "out")
+        shutil.copytree(os.path.join(KOK, "testler", "android_kurallar"), src)
+        os.makedirs(os.path.join(src, "org", "json"))
+        for p in glob.glob(os.path.join(kaynak[-1], "*.java")):          # Android'in kendi JSON kodu, işaretlemeleri çıkarılmış
+            with open(p, encoding="utf-8") as f:
+                j = re.sub(r"^import (android|libcore|static android)[^\n]*\n", "", f.read(), flags=re.M)
+            with open(os.path.join(src, "org", "json", os.path.basename(p)), "w", encoding="utf-8") as f:
+                f.write(re.sub(r"@(UnsupportedAppUsage|NonNull|Nullable|SystemApi)(\([^)]*\))?", "", j))
+        cp = os.pathsep.join([out, sinif, *std, jar[-1]])
+        r = subprocess.run([os.path.join(jbr, "javac.exe"), "-nowarn", "-encoding", "utf-8", "-d", out, "-cp", cp,
+                            *glob.glob(os.path.join(src, "**", "*.java"), recursive=True)], capture_output=True)
+        if r.returncode:
+            raise RuntimeError(r.stderr.decode("utf-8", "replace"))
+        gir, cik = os.path.join(d, "gir.json"), os.path.join(d, "cik.json")
+        with open(gir, "w", encoding="utf-8") as f:
+            json.dump({"adlar": cls.ADLAR + cls.UZUN, "surumler": cls.SURUMLER,
+                       "ayarlar": [json.dumps(x) for x in cls.AYARLAR] + ["[" * 200_000, '{"x":' * 200_000]}, f)
+        r = subprocess.run([os.path.join(jbr, "java.exe"), "-cp", cp, "Kurallar", gir, cik], capture_output=True, timeout=60)
+        if r.returncode:
+            raise RuntimeError(r.stderr.decode("utf-8", "replace"))
+        with open(cik, encoding="utf-8") as f:
+            cls.r = json.load(f)
+
+    def test_dosya_adlari_pc_ile_ayni(self):
+        """AN-10: adı ters gösterip .exe'yi resim sandıran görünmez harfler Android'de temizlenmiyordu."""
+        self.assertEqual(self.r["adlar"][:len(self.ADLAR)], [m.safe_name(x) for x in self.ADLAR])
+
+    def test_uzun_ad(self):
+        """Android'de dosya adı en çok 255 bayt: uzun Türkçe ya da emojili ad kısalır, uzantısı kalır."""
+        for ad, asil in zip(self.r["adlar"][len(self.ADLAR):], self.UZUN):
+            self.assertLessEqual(len(ad.encode()), 200)          # yarım emoji kalsaydı encode hata verirdi
+            self.assertGreater(len(ad.encode()), 150)
+            self.assertEqual(ad[-4:], asil[-4:])
+
+    def test_surum_karsilastirma_pc_ile_ayni(self):
+        """AN-11: "0.8.8-1" 81 sayılıp 0.8.9'dan yeni görünüyordu."""
+        self.assertEqual(self.r["surumler"], [m.version_tuple(a) > m.version_tuple(b) for a, b in self.SURUMLER])
+
+    def test_bozuk_ayar(self):
+        """AN-12: geçersiz port, adsız kişi ve iç içe bozuk dosya açılışta sorun çıkarmamalı."""
+        self.assertEqual([x["port"] for x in self.r["ayarlar"][:3]], [5050, 5050, 6000])
+        self.assertEqual(self.r["ayarlar"][3]["kisiler"], ["Ali", "Ece"])
+        for x in self.r["ayarlar"][4:]:
+            self.assertEqual(x, {"port": 5050, "kisiler": []})
+
+    def test_yazilamayan_ayar(self):
+        """AN-12: telefonda yer kalmayınca ayar kaydı uygulamayı kapatıyordu; yer açılınca yazılmalı."""
+        self.assertEqual(self.r["kayit"], "false true true false")
+
+    def test_makine_adi(self):
+        """AN-07: makine adıyla eklenen kişiden gelen maskot tanınmıyordu."""
+        self.assertEqual(self.r["makine"], "Ali null")
+
+    def test_damla_damla_satir(self):
+        """AN-09: satırı damla damla yollayan bağlantı, iş parçacığını sınırsız tutabiliyordu."""
+        self.assertIn("IOException", str(self.r["damla"]))
+        self.assertLess(self.r["sure"], 1.5)
+
+
+class AndroidEski(unittest.TestCase):
+    """0.8.9'da düzelen Android hataları (docs/raporlar/hata-listesi.md, Android tablosu): düzeltme koddan silinmesin."""
+    S = "MascotService.kt"
+
+    def var(self, dosya, ad, *desenler):
+        g = govde(dosya, ad) if ad else KT[dosya]
+        for x in desenler:
+            self.assertRegex(g, x, f"{ad}: {x}")
+
+    def test_teslim_edilmemis_dosya_kurtarilir(self):
+        g = govde(self.S, "cleanCache")
+        self.assertIn("rescueReceived()", g)
+        self.assertNotRegex(g[:g.index("deleteRecursively")], r'startsWith\("got_|Net\.GOT')
+        self.var(self.S, "rescueReceived", r"startsWith\(Net\.GOT\)", r"saveToDownloads\(")
+        self.var(self.S, "onDestroy", r"!Net\.isReceived\(it\.first\)", r"rescueReceived\(\)")
+        self.var("Net.kt", "handle", r"tmp = received\(")
+
+    def test_arkadas_kapaninca_eve_doner(self):
+        self.var(self.S, None, r"t - seenOn >= AWAY_OFFLINE", r"t - awaySince >= AWAY_MAX", r"postDelayed\(awayWatch")
+        self.assertEqual((sayi("AWAY_OFFLINE"), 45), (m.AWAY_OFFLINE * 1000, m.AWAY_MAX / 60))
+
+    def test_ic_ice_bozuk_veri(self):
+        """StackOverflowError bir Exception değildir: Throwable yakalanmalı."""
+        self.var("Net.kt", "handle", r"JSONObject\(line\) \} catch \(_: Throwable\)")
+        self.var("Net.kt", "pingLoop", r"catch \(_: Throwable\)")
+
+    def test_zip_bombasi(self):
+        self.var(self.S, "saveFolderZip", r"room -= n\s+if \(room < 0\) throw", r"usableSpace - DISK_SPARE", r"made\.forEach .*delete")
+
+    def test_kendi_dosyasi_yedirilemez(self):
+        self.var("Common.kt", "copyUris", r'u\.scheme != "content"\) throw')
+
+    def test_ayni_maskot_iki_kez(self):
+        self.var(self.S, "receive", r"if \(sid in receivedSids\) \{.*return \}", r"receivedSids\.addLast\(sid\)")
+
+    def test_yarim_yazilan_silinir(self):
+        self.var(self.S, "insertDownload", r"IS_PENDING, 1", r"catch \(_: Exception\) \{\s+uri\?\.let \{.*contentResolver\.delete")
+
+    def test_ekran_yeniden_kurulunca_taslak(self):
+        g = govde("MainActivity.kt", "onSaveInstanceState")
+        for alan in ("contacts", "right", "left", "color", "colors", "links", "hat", "name", "size", "sounds", "autostart", "msg"):
+            self.assertIn(f'put("{alan}"', g)
+            self.assertRegex(govde("MainActivity.kt", "restoreDraft") + govde("MainActivity.kt", "onCreate"), rf'opt\w+\("{alan}"', alan)
+
+    def test_ekran_kapaliyken_durur(self):
+        self.var(self.S, None, r"net\.setPaused\(!screenOn\)", r"val hidden get\(\) = fsHidden \|\| !screenOn", r"private fun render\(\) \{ if \(screenOn\)")
+        self.var(self.S, "rest", r"!hidden &&", r"else -> return")
+        self.var("Net.kt", "pingLoop", r"if \(paused\) pingNow\.acquire\(\)")
+
+    def test_ag_degisince_baglanir(self):
+        self.var(self.S, None, r"registerDefaultNetworkCallback\(netWatch\)", r"cloud\.networkChanged\(")
+
+    def test_yavas_acilan_servis(self):
+        g = govde("ShareActivity.kt", "feed")
+        n, ms = re.search(r"attempt\((\d+)\)", g)[1], re.search(r"attempt\(left - 1\) \}, (\d+)\)", g)[1]
+        self.assertGreaterEqual(int(n) * int(ms), 6000)
+
+    def test_yarim_inen_dosya(self):
+        self.var("Cloud.kt", None, r'throw IOException\("yarım indi"\)')
+        self.var("Cloud.kt", "ack", r"for \(wait in longArrayOf\(\d+, \d+")
+
+    def test_cubuklarin_altina_girmez(self):
+        self.var("MainActivity.kt", "buildUi", r"systemBars\(\) or WindowInsets\.Type\.displayCutout\(\) or WindowInsets\.Type\.ime\(\)", r"v\.setPadding\(b\.left, b\.top")
+
+
+class AndroidEkran(unittest.TestCase):
+    """Telefon ister diye yalnızca koddan denetlenen kurallar (emülatörde denenenler raporda yazar)."""
+    S, A = "MascotService.kt", "MainActivity.kt"
+
+    def var(self, dosya, ad, *desenler):
+        g = govde(dosya, ad)
+        for x in desenler:
+            self.assertRegex(g, x, f"{ad}: {x}")
+
+    def yok(self, dosya, ad, *desenler):
+        g = govde(dosya, ad)
+        for x in desenler:
+            self.assertNotRegex(g, x, f"{ad}: {x}")
+
+    def test_geri_ver_sorar(self):
+        """AN-02: "Geri ver" sormadan siliyor, arkadaştan gelen dosyayı da götürüyordu."""
+        self.var(self.A, "giveBack", r"confirm\(")
+        self.assertEqual(len(re.findall(r"\.giveBack\(\)", KT[self.A])), 1)
+        self.var(self.S, "giveBack", r"own\.mine\(\)", r"if \(own\.away\) return false")
+
+    def test_yalniz_gidenler_silinir(self):
+        """AN-03: yoldayken yedirilen dosya, önceki gönderim bitince ya da maskot dönünce siliniyordu."""
+        for ad in ("launch", "receive"):
+            self.var(self.S, ad, r"dropSent\(")
+            self.yok(self.S, ad, r"files\.clear\(\)", r"deleteAll\((own|m)\.files\)")
+
+    def test_yalniz_gelenler_teslim_edilir(self):
+        """AN-04: ağzındaki kendi dosyam da teslimatla birlikte İndirilenler'e gidiyordu."""
+        self.var(self.S, "handOver", r"from\.gifts\(\)")
+        for ad in ("spit", "spitToSelf"):
+            self.yok(self.S, ad, r"\.files\)")
+
+    def test_teslim_edilmemis_hediye_gonderilmez(self):
+        """AN-05: daha teslim edilmemiş dosya, maskot yeniden gönderilince geri gidip siliniyordu."""
+        self.var(self.S, "launch", r"m\.gifts\(\) \+ m\.held", r"saveQuietly\(")
+        self.var(self.S, "sendMessage", r"m\.deliverPending", r"m\.held\.isNotEmpty\(\)")
+
+    def test_iletilen_mesaj(self):
+        """AN-06: "gitmedi" denen mesaj söylenip dönünce, dokunulmadıysa "gitmedi" kalıyordu."""
+        self.yok(self.S, "messageSaid", r'isEmpty\(\) \|\| !msg\.optBoolean\("seen"\)')
+
+    def test_bozuk_arkadas_listesi(self):
+        """AN-08: nesne olmayan liste "hiç arkadaşın yok" sayılıp bütün internet kişilerini siliyordu."""
+        self.var(self.S, "onCloudEvent", r'optJSONObject\("friends"\) \?: return')
+
+    def test_tam_ekranda_ucan_dosya(self):
+        """AN-13: tam ekran videonun üstünde dosya simgesi uçuyordu."""
+        self.var(self.S, "flyDoc", r"if \(fsHidden\) v\.visibility = View\.INVISIBLE", r"flying\.add", r"flying\.remove")
+        self.var(self.S, "setFullscreen", r"flying\.forEach")
+
+    def test_gecmis_silinirken_gelen(self):
+        """AN-14: silme sorusu açıkken gelen mesaj da siliniyordu."""
+        self.yok(self.A, "clearLog", r"msgLog\.clear\(\)")
+
+    def test_tek_baloncuk_ve_uzun_mesaj(self):
+        """AN-15: baloncuklar üst üste biniyor, uzun mesajın sonu okunamıyordu."""
+        self.var(self.S, "tick", r"mascots\.none \{ it\.sayBubble != null \}")
+        ms = KT["Messages.kt"]
+        self.assertIn("ScrollView(s)", ms)
+        self.assertNotIn("maxLines = 8", ms)
+
+    def test_yeniden_eslesen_kisi(self):
+        """AN-16: silinip kaydedilmeden yeniden eşleşen kişi listeye geri gelmiyordu."""
+        g = govde(self.S, "addCloudContact")
+        self.assertIn("cloudAdded", g[:g.index("return it.name")])
+
+    def test_geri_seken_mesaj(self):
+        """AN-01: kutuda başka yazı varken "yazdığın kutuda duruyor" deniyordu; kime alanı da değişmiyordu."""
+        self.var(self.A, "messageBounced", r"msgEdit\.text\.isNotBlank\(\)", r"geçmişte", r"replyTo = name")
+
+    def test_kaybolan_dosya(self):
+        """AN-17: önbellekten silinmiş dosya yüzünden gidemeyince "kişilerinde ekli mi?" deniyordu."""
+        self.var(self.S, "launch", r"first\.exists\(\)", r"artık yok")
+
+    def test_sahne_yuruyusu_bitmek_zorunda(self):
+        """AN-18: hedefe varamayan maskot sahneyi sonsuza dek kilitleyebiliyordu."""
+        self.var("Mascot.kt", "walkTo", r"walkUntil = now\(\)")
+        self.var("Mascot.kt", "step", r"now\(\) > walkUntil")
+
+    def test_guncelleme_kaydedilmemisi_sorar(self):
+        """AN-19: güncelleme, kaydedilmemiş ayar ve yazılmış mesaj varken sormadan uygulamayı yeniden başlatıyordu."""
+        self.var(self.A, "startUpdate", r"if \(dirty\(\) \|\| msgEdit\.text\.isNotBlank\(\)\)\s+confirm\(")
+        self.var(self.S, "updateBlocker", r"it\.sayText != null")        # sırada bekleyen mesaj söylenmeden kurulmaz
+        self.var(self.A, "discard", r"refreshTo\(\)")
 
 
 if __name__ == "__main__":

@@ -104,7 +104,7 @@ class Net(
             sock.use { s ->
                 s.soTimeout = 30000
                 val inp = BufferedInputStream(s.getInputStream())
-                val line = readLine(inp) ?: return
+                val line = readLine(inp, 30_000) ?: return
                 // Throwable: iç içe binlerce "[" JSON okuyucuyu taşırır (StackOverflowError) ve uygulamayı kapatırdı
                 val msg = try { JSONObject(line) } catch (_: Throwable) { return }
                 when (msg.optString("type")) {
@@ -178,7 +178,7 @@ class Net(
                         s.getOutputStream().write("{\"type\": \"ping\"}\n".toByteArray())
                         setOnline(side, true)
                         // yeni sürümler pong döner, eskiler (≤0.2) bağlantıyı kapatır
-                        val reply = try { readLine(s.getInputStream()) } catch (_: Exception) { null }
+                        val reply = try { readLine(s.getInputStream(), 3000) } catch (_: Exception) { null }
                         peerVersion[a] = try {
                             JSONObject(reply ?: "{}").optString("app").ifEmpty { "≤0.2" }
                         } catch (_: Throwable) {
@@ -225,7 +225,7 @@ class Net(
                     out.write((msg.toString() + "\n").toByteArray())
                     files.forEach { (f, _) -> f.inputStream().use { copyCounted(it, out, progress) } }
                     out.flush()
-                    readLine(s.getInputStream())?.trim() == "ok"
+                    readLine(s.getInputStream(), 30_000)?.trim() == "ok"
                 }
             } catch (_: Exception) {
                 false
@@ -242,9 +242,12 @@ class Net(
             }
         }
 
-        fun readLine(inp: InputStream): String? {
+        /** ms: satırın tamamı için süre (0: sınırsız). Damla damla yollayan karşı taraf bizi saatlerce bekletmesin. */
+        fun readLine(inp: InputStream, ms: Long = 0): String? {
             val buf = ByteArrayOutputStream()
+            val start = System.nanoTime()
             while (true) {
+                if (ms > 0 && System.nanoTime() - start > ms * 1_000_000) throw IOException("satır çok yavaş geliyor")
                 val b = inp.read()
                 if (b < 0) return if (buf.size() == 0) null else buf.toString("UTF-8")
                 if (b == '\n'.code) return buf.toString("UTF-8")

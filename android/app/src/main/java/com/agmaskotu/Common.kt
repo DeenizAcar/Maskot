@@ -75,16 +75,18 @@ class Config(private val file: File) {
     var token = ""                          // sunucuda bu kurulumun gizli anahtarı (paylaşılmaz)
     val unpairTodo = mutableListOf<String>()   // silinmiş ama sunucuya henüz bildirilememiş eşleşmeler
     private var raw = JSONObject()          // bilmediğimiz (gelecek sürüm) alanları korumak için
+    var unsaved = false                     // son kayıt yazılamadı (yer yok): servis yeniden dener
+        private set
 
     fun load() {
         raw = try {
             JSONObject(file.readText().removePrefix("\uFEFF"))
-        } catch (e: Exception) {
+        } catch (e: Throwable) {                // iç içe binlerce "[": StackOverflowError
             // bozuk dosya: varsayılanla açıl ama eskisi kenarda dursun
             if (file.exists()) try { file.copyTo(File(file.path + ".bozuk"), overwrite = true) } catch (_: Exception) {}
             JSONObject()
         }
-        port = raw.optInt("port", Ver.DEFAULT_PORT)
+        port = raw.optInt("port", Ver.DEFAULT_PORT).let { if (it in 1..65535) it else Ver.DEFAULT_PORT }
         id = raw.optString("id", "")
         token = raw.optString("token", "")
         openLinks = raw.optBoolean("open_links", true)
@@ -107,6 +109,7 @@ class Config(private val file: File) {
         raw.optJSONArray("contacts")?.let { a ->
             for (i in 0 until a.length()) {
                 val o = a.optJSONObject(i) ?: continue
+                if (o.optString("name").isEmpty() || !o.has("addr") && !o.has("cloud")) continue      // PC ile aynı
                 list.add(Contact(o.optString("name"), o.optString("addr"), o.optNullString("cloud")))
             }
         }
@@ -125,7 +128,8 @@ class Config(private val file: File) {
         if (changed) save()
     }
 
-    fun save() {
+    /** false: yazılamadı (telefonda yer yok). Uygulama kapanmaz, ayar bellekte kalır. */
+    fun save(): Boolean {
         raw.put("port", port).put("id", id).put("token", token).put("color", color)
             .put("colors", JSONArray(colors)).put("open_links", openLinks)
         raw.put("right", right ?: JSONObject.NULL).put("left", left ?: JSONObject.NULL)
@@ -142,11 +146,13 @@ class Config(private val file: File) {
         raw.put("msg_log", JSONArray().apply { msgLog.forEach { put(it) } })
         // önce geçici dosyaya yaz, sonra tek hamlede değiştir: yarıda kalırsa eski ayar bozulmaz
         val tmp = File(file.path + ".tmp")
-        tmp.writeText(raw.toString(2))
+        try { tmp.writeText(raw.toString(2)) } catch (_: java.io.IOException) { tmp.delete(); unsaved = true; return false }
         if (!tmp.renameTo(file)) {
             file.delete()
             tmp.renameTo(file)
         }
+        unsaved = false
+        return true
     }
 
     fun contactByName(n: String?) = if (n == null) null else contacts.firstOrNull { it.name == n }
@@ -165,6 +171,27 @@ class Config(private val file: File) {
         val list = contacts.filter { it.cloud == null }
         list.firstOrNull { parseAddr(it.addr) == (ip to port) }?.let { return it.name }
         return list.firstOrNull { parseAddr(it.addr)?.first == ip }?.name
+    }
+
+    /** Makine adıyla eklenmiş kişi: adı çözüp bakar (PC ile aynı). Ağ iş parçacığında çağrılmalı.
+     *  Kapalı bilgisayarın adı uzun sürebilir: hepsi birden sorulur, en çok 6 sn beklenir (gönderen 30 sn'de vazgeçer). */
+    fun contactByHost(ip: String): String? {
+        val named = contacts.filter { c ->
+            val host = if (c.cloud == null) parseAddr(c.addr)?.first else null
+            host != null && !host.all { it.isDigit() || it == '.' }
+        }
+        val found = java.util.concurrent.LinkedBlockingQueue<String>()
+        for (c in named) kotlin.concurrent.thread(isDaemon = true) {
+            val ok = try { java.net.InetAddress.getAllByName(parseAddr(c.addr)!!.first).any { Net.cleanIp(it.hostAddress ?: "") == ip } }
+                     catch (_: Exception) { false }
+            found.put(if (ok) c.name else "")
+        }
+        val end = System.nanoTime() + 6_000_000_000L
+        repeat(named.size) {
+            val n = found.poll(maxOf(0L, end - System.nanoTime()), java.util.concurrent.TimeUnit.NANOSECONDS) ?: return null
+            if (n.isNotEmpty()) return n
+        }
+        return null
     }
 
     fun uniqueName(name: String?, among: List<Contact> = contacts): String {
@@ -358,7 +385,7 @@ val FOLDER = listOf(
 val FOLDER_COLORS = mapOf('Y' to 0xFFD99A1E.toInt(), 'L' to 0xFFF5C94A.toInt())
 
 // ------------------------------------------------------------------ dosya yardımcıları
-private val BAD_CHARS = Regex("[\\u0000-\\u001f:*?\"<>|]")
+private val BAD_CHARS = Regex("[\\u0000-\\u001f:*?\"<>|\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]")   // son bölüm: "gpj.exe"yi ters gösterenler
 private const val NAME_BYTES = 200        // Android'de dosya adı en çok 255 BAYT (Türkçe harf 2 bayt); " (1)" payı kalsın
 
 fun safeName(n: String): String {

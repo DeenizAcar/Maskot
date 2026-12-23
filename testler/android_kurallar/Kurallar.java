@@ -1,0 +1,75 @@
+import com.agmaskotu.*;
+import java.io.*;
+import java.util.*;
+import org.json.*;
+
+/** Android'in arayüzsüz kurallarını telefonsuz çalıştırır: test_uyum.py'nin verdiği JSON dosyasını okur, sonuçları JSON yazar. */
+public class Kurallar {
+    /** Damla damla akan bağlantı: her 50 ms'de bir harf, satır hiç bitmez (en çok 3 sn sürer). */
+    static class Damla extends InputStream {
+        int n = 0;
+        public int read() throws IOException {
+            try { Thread.sleep(50); } catch (InterruptedException e) { throw new IOException(e); }
+            return ++n > 60 ? -1 : 'x';
+        }
+    }
+
+    static JSONObject ayar(File f, String icerik) throws Exception {
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(f), "UTF-8")) { w.write(icerik); }
+        Config c = new Config(f);
+        c.load();
+        JSONArray k = new JSONArray();
+        for (Contact x : c.getContacts()) k.put(x.getName());
+        return new JSONObject().put("port", c.getPort()).put("kisiler", k);
+    }
+
+    static Object dene(java.util.concurrent.Callable<Object> f) {
+        try { Object o = f.call(); return o == null ? JSONObject.NULL : o; }
+        catch (java.lang.reflect.InvocationTargetException e) { return "HATA " + e.getCause(); }
+        catch (Throwable e) { return "HATA " + e; }
+    }
+
+    public static void main(String[] a) throws Exception {
+        JSONObject g = new JSONObject(new String(java.nio.file.Files.readAllBytes(new File(a[0]).toPath()), "UTF-8"));
+        File is = new File(a[0]).getParentFile();
+        JSONObject r = new JSONObject();
+        JSONArray adlar = new JSONArray();
+        for (int i = 0; i < g.getJSONArray("adlar").length(); i++) adlar.put(CommonKt.safeName(g.getJSONArray("adlar").getString(i)));
+        r.put("adlar", adlar);
+        JSONArray surum = new JSONArray();
+        for (int i = 0; i < g.getJSONArray("surumler").length(); i++) {
+            JSONArray s = g.getJSONArray("surumler").getJSONArray(i);
+            surum.put(Updater.INSTANCE.isNewer(s.getString(0), s.getString(1)));
+        }
+        r.put("surumler", surum);
+        JSONArray ayarlar = new JSONArray();
+        for (int i = 0; i < g.getJSONArray("ayarlar").length(); i++) {
+            String s = g.getJSONArray("ayarlar").getString(i);
+            ayarlar.put(dene(() -> ayar(new File(is, "config.json"), s)));
+        }
+        r.put("ayarlar", ayarlar);
+        // yazılamayan yer: ayar klasörü yok (telefonda disk dolunca da writeText aynı türden hata verir)
+        r.put("kayit", dene(() -> {
+            Config c = new Config(new File(new File(is, "olmayan"), "config.json"));
+            Object o = Config.class.getMethod("save").invoke(c);
+            boolean once = (boolean) Config.class.getMethod("getUnsaved").invoke(c);
+            new File(is, "olmayan").mkdirs();
+            Object s = Config.class.getMethod("save").invoke(c);
+            return o + " " + once + " " + s + " " + Config.class.getMethod("getUnsaved").invoke(c);
+        }));
+        r.put("makine", dene(() -> {
+            Config c = new Config(new File(is, "k.json"));
+            c.setContacts(List.of(new Contact("Yok", "olmayan-makine.invalid", null), new Contact("Ali", "localhost:5050", null)));
+            var f = Config.class.getMethod("contactByHost", String.class);
+            return f.invoke(c, "127.0.0.1") + " " + f.invoke(c, "10.9.8.7");
+        }));
+        long t = System.nanoTime();
+        Object satir = dene(() -> {
+            Net.Companion n = Net.Companion;
+            return n.getClass().getMethod("readLine", InputStream.class, long.class).invoke(n, new Damla(), 300L);
+        });
+        r.put("damla", satir).put("sure", (System.nanoTime() - t) / 1e9);
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(a[1]), "UTF-8")) { w.write(r.toString()); }
+        System.exit(0);
+    }
+}

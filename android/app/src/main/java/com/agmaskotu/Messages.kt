@@ -12,6 +12,7 @@ import android.text.method.LinkMovementMethod
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.concurrent.thread
 import kotlin.math.PI
@@ -119,14 +120,19 @@ class SayBubble(private val s: MascotService, private val m: Mascot, sender: Str
             setTextColor(0xFFA0522D.toInt()); textSize = 12f; setTypeface(typeface, Typeface.BOLD)
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END
         })
-        addView(TextView(s).apply {
+        val body = TextView(s).apply {
             // bağlantılar tıklanabilir (tarayıcıda açılır; baloncuk açık kalır), yazının geri kalanı kapatır
-            this.text = linkify(text) { linkHit = true; m.saySeen = true; s.openLink(it) }; setTextColor(0xFF1F1F1F.toInt()); textSize = 15f; maxLines = 8
-            ellipsize = TextUtils.TruncateAt.END; setPadding(0, (2 * d).toInt(), 0, (4 * d).toInt())
+            this.text = linkify(text) { linkHit = true; m.saySeen = true; s.openLink(it) }; setTextColor(0xFF1F1F1F.toInt()); textSize = 15f
+            setPadding(0, (2 * d).toInt(), 0, (4 * d).toInt())
             movementMethod = LinkMovementMethod.getInstance(); highlightColor = Color.TRANSPARENT
             // bağlantı dokunuşu önce işlenir (tıklama sonradan kuyruktan gelir): bağlantıysa kapatma
             setOnClickListener { if (!linkHit) tapped(); linkHit = false }
-        })
+        }
+        // uzun mesaj kesilmez: 8 satırdan sonrası parmakla kaydırılır
+        addView(object : ScrollView(s) {
+            override fun onMeasure(w: Int, h: Int) =
+                super.onMeasure(w, MeasureSpec.makeMeasureSpec(body.lineHeight * 8 + body.paddingTop + body.paddingBottom, MeasureSpec.AT_MOST))
+        }.apply { isScrollbarFadingEnabled = false; addView(body) })
         addView(LinearLayout(s).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(TextView(s).apply {
