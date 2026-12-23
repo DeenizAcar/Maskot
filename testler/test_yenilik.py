@@ -8,12 +8,14 @@ Kurulum test_arayuz.py ile aynıdır: sahte ağ, sanal saat, ekranın dışında
 """
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_arayuz as ta      # noqa: E402
+import test_uyum as tu        # noqa: E402
 
 X0, olay = ta.X0, ta.olay
 
@@ -388,6 +390,28 @@ class Y22ClaudeHabercisi(Temel):
         self.gelsin_haber(hook_event_name="Stop", cwd="C:/a/b")
         self.M.ClaudeNews(self.app)
         self.assertFalse(os.path.exists(self.haber))
+
+
+class Uyum(unittest.TestCase):
+    """Android'deki karşılıklar (Extras.kt) PC ile aynı mı? Kotlin yazı olarak okunur."""
+    with open(os.path.join(ta.KOK, "android", "app", "src", "main", "java", "com", "agmaskotu", "Extras.kt"), encoding="utf-8") as _f:
+        KT = _f.read()
+
+    def cizim(self, ad):
+        govde = re.search(rf"val {ad} = listOf\((.*?)\)", self.KT, re.S)[1]
+        return re.findall(r'"([^"]*)"', govde)
+
+    def test_ayar_adlari(self):
+        bayrak = re.search(r"val flags = linkedMapOf\((.*?)\n    \)", self.KT, re.S)[1]
+        for ad, deger in re.findall(r'"(\w+)" to (true|false)', bayrak):
+            self.assertEqual(tu.m.EXTRA_DEFAULTS[ad], deger == "true", ad)
+
+    def test_sureler(self):
+        kt = re.findall(r'(\d+) to "([^"]+)"', re.search(r"val QUIET_CHOICES = listOf\((.*)\)", self.KT)[1])
+        self.assertEqual([(int(a), b) for a, b in kt], list(tu.m.QUIET_CHOICES))
+
+    def test_rozetler(self):
+        self.assertEqual(self.cizim("MOON"), tu.m.MOON)
 
 
 if __name__ == "__main__":

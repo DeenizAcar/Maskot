@@ -1,0 +1,235 @@
+package com.agmaskotu
+
+import android.content.Intent
+import android.graphics.Typeface
+import android.view.View
+import android.widget.CheckBox
+import android.widget.LinearLayout
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/*
+ * Yenilikler (PC'deki Extras / ExtraPage ile aynı düzen ve aynı ayar adları). Geri kalan koda yalnızca
+ * küçük `extras....` çağrıları eklenir; yeni özellik bu dosyada yaşar.
+ */
+
+/** Yeni özelliklerin ayarları (config.json'da PC ile aynı alanlar). */
+class ExtraCfg {
+    /** Ayarlar ekranındaki açık/kapalı seçenekler. */
+    val flags = linkedMapOf(
+        "quick_msg" to true,            // maskota dokununca mesaj kutusu açılsın (Y-03)
+    )
+    var quickTo = ""                    // hızlı mesajda son seçilen kişi
+    var quietUntil = 0.0                // bu ana kadar sessiz (saniye) (Y-05)
+    val quietHeld = mutableListOf<JSONObject>()    // sessizken gelen, daha gösterilmemiş mesajlar
+
+    fun load(raw: JSONObject) {
+        for (k in flags.keys) flags[k] = raw.optBoolean(k, flags.getValue(k))
+        quickTo = raw.optString("quick_to")
+        val nowS = System.currentTimeMillis() / 1000.0
+        quietUntil = raw.optDouble("quiet_until", 0.0).takeIf { it > nowS && it < nowS + QUIET_MAX } ?: 0.0
+        quietHeld.clear()
+        raw.optJSONArray("quiet_held")?.let { a ->
+            for (i in 0 until a.length()) a.optJSONObject(i)?.takeIf { it.has("who") && it.optString("text").isNotEmpty() }
+                ?.let { quietHeld.add(it) }
+        }
+    }
+
+    fun save(raw: JSONObject) {
+        flags.forEach { (k, v) -> raw.put(k, v) }
+        raw.put("quick_to", quickTo).put("quiet_until", quietUntil).put("quiet_held", JSONArray(quietHeld))
+    }
+}
+
+val QUIET_CHOICES = listOf(30 to "30 dakika", 60 to "1 saat", 180 to "3 saat")     // PC ile aynı
+const val QUIET_MAX = 24 * 3600         // saat değişse bile sessizlik bundan uzun sürmez
+
+/** Maskotun üstüne eklenen rozetler: Extras.look() bitleri. */
+const val LOOK_MOON = 1
+val MOON = listOf("..MMM..", ".MMM...", "MMM....", "MMM....", "MMMM..M", ".MMMMM.", "..MMM..")
+val MOON_RUNS = runsOf(MOON, mapOf('M' to 0xFFF2C230.toInt()))
+
+/** Servisin yeni özellikleri: dokunma, döngüdeki küçük işler, sessizlik. */
+class Extras(private val s: MascotService) {
+    private val cfg get() = s.cfg.extra
+
+    // ---- servisten gelen çağrılar
+    /** Döngünün her adımında (kare başına): nesne üretme. */
+    fun step() {
+        if (cfg.quietUntil != 0.0 && !quiet()) quietEnd()
+        if (held.isNotEmpty()) showHeld()
+    }
+
+    /** Maskotun ek görünümü (LOOK_... bitleri). */
+    fun look(m: Mascot): Int = if (m.isOwn && quiet()) LOOK_MOON else 0
+
+    /** Rozet pencerenin yukarı uzamasını gerektiriyor mu? */
+    fun tall(m: Mascot) = look(m) and LOOK_MOON != 0
+
+    fun draw(m: Mascot, c: android.graphics.Canvas, p: android.graphics.Paint, top: Int) {
+        val look = look(m)
+        if (look == 0 || top == 0) return
+        val ds = s.S * 0.6f
+        if (look and LOOK_MOON != 0) drawRuns(c, p, MOON_RUNS, 0f, top - MOON.size * ds - s.S * 0.4f, ds)   // başın sol üstü
+    }
+
+    // ---- hızlı mesaj (Y-03)
+    private val quick = Runnable { openQuick() }
+
+    /** Tek dokunma. İkincisi ayarları açtığı için o gelmeyecek kadar beklenir. */
+    fun tapped(m: Mascot) {
+        s.main.removeCallbacks(quick)
+        if (m.isOwn && cfg.flags["quick_msg"] == true) s.main.postDelayed(quick, 380)
+    }
+
+    fun untap() = s.main.removeCallbacks(quick)
+
+    private fun openQuick() {
+        val o = s.own
+        if (o.away || o.dragging || o.sayTo != null || s.fsHidden || s.cfg.contacts.isEmpty() || AppState.ui != null) return
+        s.startActivity(Intent(s, QuickActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    // ---- rahatsız etme (Y-05): gelen misafir kapıda durdurulur, getirdiği saklanır, kendisi hemen evine yollanır
+    private class Held(val who: String, val mname: String, val text: String, val files: List<Pair<File, String>>, val t: Long)
+
+    private val held = cfg.quietHeld.map {
+        Held(it.optString("who"), it.optString("mname"), it.optString("text"), emptyList(), it.optLong("t"))
+    }.toMutableList()
+
+    fun quiet() = cfg.quietUntil != 0.0 && System.currentTimeMillis() / 1000.0 < cfg.quietUntil
+
+    fun quietFor(minutes: Int) {
+        cfg.quietUntil = System.currentTimeMillis() / 1000.0 + minutes * 60
+        s.cfg.save()
+        s.toast("Saat ${quietText()} olana kadar sessizim; gelenleri sonra gösteririm")
+        s.wake()
+    }
+
+    fun quietText(): String = java.text.SimpleDateFormat("HH:mm", java.util.Locale.ROOT)
+        .format(java.util.Date((cfg.quietUntil * 1000).toLong()))
+
+    fun quietEnd() {
+        cfg.quietUntil = 0.0
+        s.cfg.save()
+        if (held.isNotEmpty()) s.toast("Sessizken gelenler var: " + held.map { it.who }.distinct().joinToString(", "))
+        s.wake()
+    }
+
+    private fun saveHeld() {
+        cfg.quietHeld.clear()
+        held.filter { it.text.isNotEmpty() }.forEach {
+            cfg.quietHeld.add(JSONObject().put("who", it.who).put("mname", it.mname).put("text", it.text).put("t", it.t))
+        }
+        s.cfg.save()
+    }
+
+    /** Yeni gelen maskot (daha görünmedi). Sessizse yükü saklanır; misafirse true döner ve hiç görünmez.
+     *  Dosyalar got_* klasöründe bekler: servis kapanırsa sonraki açılışta İndirilenler'e konur. */
+    fun hold(m: Mascot, who: String): Boolean {
+        if (!quiet()) return false
+        val t = System.currentTimeMillis() / 1000
+        if (m.files.isNotEmpty()) { held.add(Held(who, "", "", m.files.toList(), t)); m.files.clear() }
+        if (m.isOwn) return false                              // kendi maskotum evine sessizce girer
+        m.sayText?.let { held.add(Held(who, m.mname, it, emptyList(), t)); m.sayText = null; saveHeld() }
+        m.away = true
+        m.sentBack = true
+        s.main.postDelayed({ s.returnHome(m) }, 3000)          // gönderen önce "vardı" onayını alsın
+        return true
+    }
+
+    /** Eve dönen misafirin sahibine götürdüğü isteğe bağlı bilgiler (eski sürümler yok sayar). */
+    fun homeExtra(m: Mascot, msg: JSONObject) { if (m.sentBack) msg.put("quiet", true) }
+
+    /** Kapıdan döndürülen misafir evine ulaşamadı: sessizlik sürerken görünmeden bekler. */
+    fun retryHome(m: Mascot): Boolean {
+        if (!m.sentBack || !quiet()) return false
+        s.main.postDelayed({ s.returnHome(m) }, RETRY_HOME_AFTER_MS)
+        return true
+    }
+
+    /** Maskotum eve döndü: karşıdan getirdiği isteğe bağlı haberler. */
+    fun cameHome(msg: JSONObject, who: String) {
+        if (msg.opt("quiet") == true) s.main.postDelayed({
+            s.toast("$who şu an rahatsız edilmek istemiyor; götürdüklerimi sonra görecek") }, 1500)
+    }
+
+    /** Sessizlik bitti: önce dosyalar (hepsi birden), sonra mesajlar (kişi kişi) kendi maskotumla gösterilir. */
+    private fun showHeld() {
+        val o = s.own
+        if (quiet() || s.hidden || o.away || o.busy || o.dragging || o.rocket != 0 || o.sayTo != null || o.sayText != null ||
+            o.deliverPending || o.held.isNotEmpty() || !o.onGround()) return
+        val files = held.flatMap { it.files }
+        if (files.isNotEmpty()) {
+            held.removeAll { it.files.isNotEmpty() }
+            o.busy = true
+            o.walkDir = 0
+            o.held.addAll(files)
+            s.toFolder(o) { o.busy = false }
+            return
+        }
+        val first = held[0]
+        val same = held.takeWhile { it.who == first.who }
+        held.subList(0, same.size).clear()
+        o.sayFrom = first.who
+        o.sayMname = first.mname
+        o.sayText = same.joinToString("\n") { it.text }
+        saveHeld()
+    }
+}
+
+/** Ayarlardaki "Ekstra" kartı. Seçenekler Kaydet'le, sessizlik hemen uygulanır. */
+class ExtraCard(private val a: MainActivity, private val cfg: Config) {
+    private val work = LinkedHashMap(cfg.extra.flags)
+    private lateinit var quietRow: LinearLayout
+
+    /** Kaydedilmemiş değişiklik denetimi ve ekran yeniden kurulunca saklanan taslak. */
+    fun draft(): String = JSONObject(work as Map<*, *>).toString()
+
+    fun restore(text: String) {
+        val o = try { JSONObject(text) } catch (_: Exception) { return }
+        for (k in work.keys) work[k] = o.optBoolean(k, work.getValue(k))
+    }
+
+    fun reset() { work.putAll(cfg.extra.flags) }
+
+    fun save() { cfg.extra.flags.putAll(work) }
+
+    private fun hint(text: String) = a.tv(text, 12f).apply { setTextColor(0xFF8A8178.toInt()); setPadding(0, 0, 0, 0) }
+
+    private fun check(c: LinearLayout, key: String, label: String, sub: String? = null) {
+        c.addView(CheckBox(a).apply {
+            text = label
+            isChecked = work[key] == true
+            setOnCheckedChangeListener { _, v -> work[key] = v; a.changed() }
+        })
+        if (sub != null) c.addView(hint(sub))
+    }
+
+    fun build(): View {
+        val c = a.card("Ekstra")
+        check(c, "quick_msg", "Maskota dokununca mesaj kutusu açılsın", "Çift dokunma yine ayarları açar.")
+        c.addView(a.tv("Rahatsız etme", 14f, true))
+        c.addView(hint("Gelen dosya ve mesajlar sessizce bekler, süre bitince gösterilir. Hemen başlar, Kaydet gerekmez."))
+        quietRow = LinearLayout(a)
+        c.addView(quietRow)
+        refresh()
+        return c
+    }
+
+    fun refresh() {
+        if (!::quietRow.isInitialized) return
+        quietRow.removeAllViews()
+        val x = AppState.service?.takeIf { it.isNetReady() }?.extras
+        when {
+            x == null -> quietRow.addView(hint("Maskot çalışmıyor."))
+            x.quiet() -> {
+                quietRow.addView(a.grow(a.tv("Saat ${x.quietText()} olana kadar sessiz", 14f).apply {
+                    setTextColor(0xFFB85C3E.toInt()); setTypeface(typeface, Typeface.BOLD) }))
+                quietRow.addView(a.btn("Şimdi bitir") { x.quietEnd(); refresh() })
+            }
+            else -> for ((min, label) in QUIET_CHOICES) quietRow.addView(a.grow(a.btn(label) { x.quietFor(min); refresh() }))
+        }
+    }
+}

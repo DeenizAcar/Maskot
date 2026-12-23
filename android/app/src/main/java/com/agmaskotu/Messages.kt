@@ -115,7 +115,7 @@ class SayBubble(private val s: MascotService, private val m: Mascot, sender: Str
             setColor(0xFFFFFDF8.toInt()); cornerRadius = 16 * d; setStroke((2 * d).toInt(), 0xFF2B2B2B.toInt())
         }
         addView(TextView(s).apply {
-            this.text = sender + if (m.mname.isNotEmpty()) "  ·  ${m.mname}" else ""
+            this.text = sender + (if (m.isOwn) m.sayMname else m.mname).let { if (it.isNotEmpty()) "  ·  $it" else "" }
             setTextColor(0xFFA0522D.toInt()); textSize = 12f; setTypeface(typeface, Typeface.BOLD)
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END
         })

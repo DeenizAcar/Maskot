@@ -87,6 +87,7 @@ class MainActivity : Activity(), AppState.CloudListener {
     private lateinit var filesText: TextView
     private lateinit var giveBackBtn: Button
     private lateinit var saveBtn: Button
+    private lateinit var extraCard: ExtraCard
     private var askedNotif = false
     private val dp get() = resources.displayMetrics.density
 
@@ -147,7 +148,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         outState.putString("taslak", JSONObject().put("contacts", cs).put("right", right ?: JSONObject.NULL)
             .put("left", left ?: JSONObject.NULL).put("color", color).put("colors", JSONArray(colors)).put("links", openLinks)
             .put("hat", hat).put("name", mname).put("size", size).put("sounds", sounds).put("autostart", autostart)
-            .put("msg", msgEdit.text.toString()).toString())
+            .put("msg", msgEdit.text.toString()).put("extra", extraCard.draft()).toString())
     }
 
     private fun restoreDraft(o: JSONObject) {
@@ -160,6 +161,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         colors = o.optJSONArray("colors")?.let { a -> List(a.length()) { a.optString(it) } } ?: colors
         openLinks = o.optBoolean("links", openLinks); hat = o.optString("hat", hat); mname = o.optString("name", mname)
         size = o.optString("size", size); sounds = o.optBoolean("sounds", sounds); autostart = o.optBoolean("autostart", autostart)
+        extraCard.restore(o.optString("extra"))
     }
 
     @SuppressLint("GestureBackNavigation")                     // Android 13+ yukarıdaki geri çağrısını kullanır
@@ -231,6 +233,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         AppState.bouncedDraft?.let { (who, text) -> replyTo = who; messageBounced(who, text) }
         refreshTo()
         renderMessages()
+        extraCard.refresh()
         if (intent?.getStringExtra("reply_to") != null) { intent.removeExtra("reply_to"); focusMessage() }
     }
 
@@ -340,6 +343,7 @@ class MainActivity : Activity(), AppState.CloudListener {
 
     // ---------------------------------------------------- çalışma kopyası
     private fun loadWorking() {
+        if (::extraCard.isInitialized) extraCard.reset() else extraCard = ExtraCard(this, cfg)
         contacts = cfg.contacts.map { it.copy() }.toMutableList()
         right = cfg.right
         left = cfg.left
@@ -360,7 +364,8 @@ class MainActivity : Activity(), AppState.CloudListener {
         saved = extras()
     }
 
-    private fun extras() = JSONArray().put(hat).put(mname).put(sounds).put(autostart).put(JSONArray(colors)).put(size).toString()
+    private fun extras() = JSONArray().put(hat).put(mname).put(sounds).put(autostart).put(JSONArray(colors)).put(size)
+        .put(extraCard.draft()).toString()
 
     private fun snapshotOf(cs: List<Contact>, r: String?, l: String?, col: String, links: Boolean): String = JSONArray()
         .put(JSONArray().apply { cs.forEach { put(it.name + "\u0000" + it.addr + "\u0000" + (it.cloud ?: "")) } })
@@ -369,19 +374,19 @@ class MainActivity : Activity(), AppState.CloudListener {
     private fun dirty() = snapshotOf(contacts, right, left, color, openLinks) != snapshotOf(savedContacts, savedRight, savedLeft, savedColor, savedOpenLinks) ||
         extras() != saved
 
-    private fun changed() {
+    fun changed() {
         if (::saveBtn.isInitialized) saveBtn.isEnabled = dirty()
     }
 
     // ---------------------------------------------------- arayüz
-    private fun tv(text: String, size: Float = 15f, bold: Boolean = false) = TextView(this).apply {
+    fun tv(text: String, size: Float = 15f, bold: Boolean = false) = TextView(this).apply {
         this.text = text
         textSize = size
         if (bold) setTypeface(typeface, Typeface.BOLD)
         setPadding(0, (8 * dp).toInt(), 0, (2 * dp).toInt())
     }
 
-    private fun btn(text: String, onClick: () -> Unit) = Button(this).apply {
+    fun btn(text: String, onClick: () -> Unit) = Button(this).apply {
         this.text = text
         isAllCaps = false
         setOnClickListener { onClick() }
@@ -393,11 +398,11 @@ class MainActivity : Activity(), AppState.CloudListener {
         views.forEach { addView(it) }
     }
 
-    private fun grow(v: View) = v.apply {
+    fun grow(v: View) = v.apply {
         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     }
 
-    private fun card(title: String, sub: String? = null): LinearLayout {
+    fun card(title: String, sub: String? = null): LinearLayout {
         val c = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = (14 * dp).toInt()
@@ -568,6 +573,7 @@ class MainActivity : Activity(), AppState.CloudListener {
             setTextColor(0xFF8A8178.toInt()) })
         ec.addView(btn("Güncellemeleri denetle") { checkUpdate(manual = true) })
         addCard(col, ec)
+        addCard(col, extraCard.build())
 
         saveBtn = accentBtn("Kaydet") { save() }
         val closeBtn = btn("Maskotu kapat") { exitFlow() }.apply { setTextColor(0xFFB00020.toInt()) }
@@ -975,6 +981,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         cfg.size = size
         cfg.sounds = sounds
         cfg.autostart = autostart
+        extraCard.save()
         cfg.save()
         AppState.service?.applyConfig()
         if (removed.isNotEmpty()) {

@@ -74,6 +74,7 @@ class Config(private val file: File) {
     val msgLog = mutableListOf<JSONObject>()   // son mesajlar: {"id", "dir": in/out, "who", "text", "t", "ok"}
     var token = ""                          // sunucuda bu kurulumun gizli anahtarı (paylaşılmaz)
     val unpairTodo = mutableListOf<String>()   // silinmiş ama sunucuya henüz bildirilememiş eşleşmeler
+    val extra = ExtraCfg()                  // yeni özelliklerin ayarları (Extras.kt)
     private var raw = JSONObject()          // bilmediğimiz (gelecek sürüm) alanları korumak için
 
     fun load() {
@@ -113,6 +114,7 @@ class Config(private val file: File) {
         contacts = list
         unpairTodo.clear()
         raw.optJSONArray("unpair_todo")?.let { a -> for (i in 0 until a.length()) unpairTodo.add(a.optString(i)) }
+        extra.load(raw)
         var changed = false
         if (id.isEmpty()) {
             id = UUID.randomUUID().toString().replace("-", "")
@@ -140,6 +142,7 @@ class Config(private val file: File) {
         raw.put("hat", hat).put("size", size).put("name", name).put("sounds", sounds).put("autostart", autostart)
         while (msgLog.size > MSG_LOG_MAX) msgLog.removeAt(0)
         raw.put("msg_log", JSONArray().apply { msgLog.forEach { put(it) } })
+        extra.save(raw)
         // önce geçici dosyaya yaz, sonra tek hamlede değiştir: yarıda kalırsa eski ayar bozulmaz
         val tmp = File(file.path + ".tmp")
         tmp.writeText(raw.toString(2))

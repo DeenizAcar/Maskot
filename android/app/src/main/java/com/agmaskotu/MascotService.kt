@@ -52,6 +52,7 @@ class MascotService : Service() {
     lateinit var cfg: Config
     lateinit var net: Net
     lateinit var cloud: Cloud
+    lateinit var extras: Extras
     private val cloudAddedAt = HashMap<String, Long>()   // bu oturumda eklenen internet kişileri → zaman
     lateinit var own: Mascot
     val main = Handler(Looper.getMainLooper())
@@ -95,6 +96,7 @@ class MascotService : Service() {
         if (!Settings.canDrawOverlays(this)) { stopSelf(); return }
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         cfg = AppState.config(this)
+        extras = Extras(this)
         density = resources.displayMetrics.density
         k = max(5, (3.06f * density).roundToInt()) / 5f   // fizik hızı: boyut ayarından bağımsız
         sizeName = cfg.size
@@ -390,6 +392,7 @@ class MascotService : Service() {
     private fun render() { if (screenOn) each { it.render() } }
 
     private fun tick() {
+        extras.step()
         each { m ->
             m.step()
             m.animate()
@@ -536,7 +539,7 @@ class MascotService : Service() {
         startActivity(i)
     }
 
-    fun sound(name: String) { if (cfg.sounds && !fsHidden) Sounds.play(name) }
+    fun sound(name: String) { if (cfg.sounds && !fsHidden && !extras.quiet()) Sounds.play(name) }
 
     fun toast(t: String) {
         if (!fsHidden) Toast.makeText(this, t, Toast.LENGTH_SHORT).show()   // tam ekranda yazı da çıkmaz
@@ -622,6 +625,7 @@ class MascotService : Service() {
         msg.put("sid", sid)                        // 0.8.9: bu gidişin kimliği (iki kez gelirse karşısı anlasın)
         if (say != null) msg.put("say", say.text).put("say_id", say.mid)
         if (returning && m.sayId.isNotEmpty()) msg.put("said", m.sayId).put("seen", m.saySeen)   // 0.8.7: görüldü mü
+        if (returning) extras.homeExtra(m, msg)
         val who = (if (cloudId != null) cfg.contactByCloud(cloudId)?.name else cfg.contactBySide(side)?.name) ?: "Arkadaşın"
         m.flight = sid
         m.trip = say?.name ?: who
@@ -645,7 +649,7 @@ class MascotService : Service() {
                 m.arrive(side, yr, vx, vy)           // mesaj gitmedi: geri seker
                 toast("${st.name}: ${why.ifEmpty { "ulaşamadım" }}, mesaj gitmedi")
                 AppState.bouncedDraft = st.name to st.text; AppState.ui?.messageBounced(st.name, st.text)
-            } else {
+            } else if (!returning || !extras.retryHome(m)) {
                 m.arrive(side, yr, vx, vy)           // ulaşılamadı: geri sek, dosyalar ağzında kalır
                 if (returning) m.lastTouch = now() + RETRY_HOME_AFTER_MS   // sonra tekrar dener
                 toast(if (returning) "Evime dönemedim, burada bekliyorum"
@@ -673,7 +677,7 @@ class MascotService : Service() {
         }
         val side = cfg.sideOf(sender)
         val owner = msg.optString("owner").ifEmpty { UUID.randomUUID().toString() }  // çok eski sürüm
-        if (owner == cfg.id) messageSaid(msg)
+        if (owner == cfg.id) { messageSaid(msg); extras.cameHome(msg, sender) }
         wake()
         if (owner == cfg.id && own.away && own.flight.isNotEmpty() && own.trip == sender) {
             own.flight = ""                          // döndüğüne göre varmıştı; onayı yolda kaybolmuş
@@ -712,6 +716,7 @@ class MascotService : Service() {
         m.cameFrom = side
         m.files.clear()
         m.files.addAll(files.map { it to it.name })
+        if (extras.hold(m, sender)) return
         m.arrive(side, num("y", 0.5).toFloat().coerceIn(0f, 1f), num("vx", 8.0).toFloat() * k,
                  num("vy", 0.0).toFloat() * k)
         if (m.files.isNotEmpty()) m.deliverPending = true
@@ -882,7 +887,7 @@ class MascotService : Service() {
         }, 800)
     }
 
-    private fun toFolder(m: Mascot, after: () -> Unit) {
+    fun toFolder(m: Mascot, after: () -> Unit) {
         val fw = FOLDER[0].length * S
         val fh = FOLDER.size * S
         val towardCenter = if (m.x < (L + R) / 2f) 1 else -1

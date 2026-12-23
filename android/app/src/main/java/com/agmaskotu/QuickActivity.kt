@@ -1,0 +1,165 @@
+package com.agmaskotu
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.os.Build
+import android.os.Bundle
+import android.text.InputFilter
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.Spinner
+import android.widget.TextView
+import android.window.OnBackInvokedDispatcher
+import android.graphics.drawable.GradientDrawable
+
+/** Maskota tek dokununca açılan küçük mesaj kutusu (Y-03): klavyenin hemen üstünde durur, arkası görünür. */
+class QuickActivity : Activity() {
+    private lateinit var cfg: Config
+    private lateinit var to: Spinner
+    private lateinit var edit: EditText
+    private lateinit var status: TextView
+    private val dp get() = resources.displayMetrics.density
+
+    companion object {
+        /** Kutu açıkken başka uygulamaya geçildi: yazılan (kime, yazı) kaybolmasın, sonraki açılışta geri gelsin. */
+        private var left: Pair<String, String>? = null
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        cfg = AppState.config(this)
+        if (AppState.service == null || cfg.contacts.isEmpty()) { finish(); return }
+        window.setDecorFitsSystemWindows(false)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        setContentView(buildUi())
+        if (Build.VERSION.SDK_INT >= 33)
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { close() }
+        if (savedInstanceState != null) {
+            edit.setText(savedInstanceState.getString("yazi"))
+            pick(savedInstanceState.getString("kime"))
+        } else (AppState.bouncedDraft ?: left)?.let { (who, text) ->
+            if (AppState.bouncedDraft != null) say("Bu mesaj gitmemişti, yeniden gönderebilirsin", true)
+            AppState.bouncedDraft = null
+            left = null
+            edit.setText(text)
+            pick(who)
+        }
+        edit.setSelection(edit.text.length)
+        edit.requestFocus()
+    }
+
+    private fun buildUi(): View {
+        val names = cfg.contacts.map { it.name }
+        to = Spinner(this).apply { adapter = ArrayAdapter(this@QuickActivity, android.R.layout.simple_spinner_dropdown_item, names) }
+        pick(listOf(cfg.extra.quickTo, cfg.right, cfg.left).firstOrNull { it in names })
+        edit = EditText(this).apply {
+            hint = "Mesajın…"; maxLines = 5
+            filters = arrayOf(InputFilter.LengthFilter(MSG_MAX))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        }
+        status = TextView(this).apply { textSize = 12f; setTextColor(0xFF8A8178.toInt()) }
+        val send = Button(this).apply {
+            text = "Gönder ➤"; isAllCaps = false; setTextColor(0xFFFFFFFF.toInt())
+            background = GradientDrawable().apply { setColor(0xFFD97757.toInt()); cornerRadius = 10 * dp }
+            setOnClickListener { send() }
+        }
+        val x = TextView(this).apply {
+            text = "✕"; textSize = 18f; setPadding((14 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt())
+            contentDescription = "Kapat"
+            setOnClickListener { close() }
+        }
+        fun row(vararg v: View) = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; v.forEach { addView(it) } }
+        fun grow(v: View) = v.apply { layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (14 * dp).toInt()
+            setPadding(p, (8 * dp).toInt(), p, (12 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(0xFFFFFDF8.toInt()); cornerRadius = 16 * dp; setStroke((2 * dp).toInt(), 0xFF2B2B2B.toInt())
+            }
+            isClickable = true                                   // kutunun içine dokunmak kapatmasın
+            addView(row(TextView(context).apply { text = "Kime " }, grow(to), x))
+            addView(edit, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(row(grow(status), send))
+        }
+        return FrameLayout(this).apply {
+            setOnClickListener { close() }
+            val m = (10 * dp).toInt()
+            addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM).apply { setMargins(m, m, m, m) })
+            setOnApplyWindowInsetsListener { v, ins ->
+                val b = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                // klavye yokken maskot kutunun altında kalsın, düğmelerin üstüne binmesin
+                val room = if (ins.isVisible(WindowInsets.Type.ime())) 0 else AppState.service?.spriteH ?: 0
+                v.setPadding(b.left, b.top, b.right, b.bottom + room)
+                WindowInsets.CONSUMED
+            }
+        }
+    }
+
+    private fun pick(name: String?) {
+        val i = cfg.contacts.indexOfFirst { it.name == name }
+        if (i >= 0) to.setSelection(i, false)
+    }
+
+    private fun say(t: String, bad: Boolean) {
+        status.text = t
+        status.setTextColor(if (bad) 0xFFB00020.toInt() else 0xFF8A8178.toInt())
+    }
+
+    private fun send() {
+        val text = edit.text.toString().trim()
+        val name = to.selectedItem as? String
+        val svc = AppState.service?.takeIf { it.isNetReady() }
+        when {
+            svc == null -> say("Maskot çalışmıyor", true)
+            name == null || cfg.contactByName(name) == null -> say("Önce bir kişi ekle", true)
+            text.isEmpty() -> say("Önce bir şey yaz", true)
+            svc.own.files.isNotEmpty() && !svc.own.away -> ask("Maskotunun ağzında ${svc.own.files.size} dosya var; mesajla " +
+                "birlikte onlar da $name kişisine gidecek. Gönderilsin mi?", "Birlikte gönder") { doSend(svc, name, text) }
+            else -> doSend(svc, name, text)
+        }
+    }
+
+    private fun doSend(svc: MascotService, name: String, text: String) {
+        svc.sendMessage(name, text)?.let { say(it, true); return }
+        cfg.extra.quickTo = name                                 // bir dahaki sefere aynı kişi seçili gelsin
+        cfg.save()
+        edit.setText("")
+        finish()
+    }
+
+    private fun ask(msg: String, yes: String, onYes: () -> Unit) {
+        AlertDialog.Builder(this).setMessage(msg).setPositiveButton(yes) { _, _ -> onYes() }.setNegativeButton("Vazgeç", null).show()
+    }
+
+    /** Geri tuşu, ✕ ve dışarı dokunma: yazılmış mesaj varsa önce sorar. */
+    private fun close() {
+        if (edit.text.isBlank()) finish()
+        else ask("Yazdığın mesaj gönderilmedi. Yine de kapatılsın mı?", "Kapat") { edit.setText(""); finish() }
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    @android.annotation.SuppressLint("GestureBackNavigation")     // Android 13+ yukarıdaki geri çağrısını kullanır
+    override fun onBackPressed() = close()
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::edit.isInitialized) { outState.putString("yazi", edit.text.toString()); outState.putString("kime", to.selectedItem as? String) }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (isChangingConfigurations || isFinishing || !::edit.isInitialized) return
+        if (edit.text.isNotBlank()) left = (to.selectedItem as? String ?: "") to edit.text.toString()
+        finish()                                                 // arkada açık kalmasın
+    }
+}

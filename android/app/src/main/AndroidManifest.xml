@@ -30,6 +30,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Maskota dokununca açılan küçük mesaj kutusu -->
+        <activity
+            android:name=".QuickActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:theme="@style/Saydam" />
+
         <!-- Başka uygulamada Paylaş > "Maskota yedir" -->
         <activity
             android:name=".ShareActivity"
