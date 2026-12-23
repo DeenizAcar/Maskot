@@ -247,6 +247,20 @@ class Protokol(unittest.TestCase):
                 self.assertTrue(re.search(rf'''\.get\("{a}"|\["{a}"\]''', PY), "PC okumuyor")
                 self.assertTrue(re.search(rf'opt\w+\("{a}"', HEPSI), "Android okumuyor")
 
+    def test_kendi_aksesuar_alani(self):
+        """own_hat: yalnızca PC yazar (ayardan açılınca), iki taraf da aynı sınırlarla okur."""
+        self.assertTrue(re.search(r'msg\["own_hat"\] = ', PY), "PC yazmıyor")
+        self.assertIn('msg.get("own_hat")', PY)
+        self.assertIn('OwnHat.parse(msg.optJSONObject("own_hat"))', HEPSI)
+        kt = lambda ad: re.search(rf"const val {ad} = (.+)", C).group(1).split("//")[0].strip()
+        self.assertEqual(kt("CHARS"), f'"{m.HAT_CHARS}"')
+        self.assertEqual((int(kt("OWN_ROWS_ABOVE")), int(kt("OWN_ROWS"))), (m.OWN_ROWS_ABOVE, m.OWN_ROWS))
+        self.assertEqual(re.search(r'val HEX_COLOR = Regex\("(.+)"\)', HEPSI).group(1), m.HEX_COLOR_RE.pattern)
+        self.assertIn(f'c == "{m.BODY_MARK}" -> BODY_MARK', C)
+        self.assertIn(f'c == "{m.EYE_MARK}" -> EYE_MARK', C)
+        self.assertIn("k !in 1..4 ||", C)
+        self.assertIn("w != 12 * k && w != 16 * k", C)
+
     def test_pong_surum_bildirir(self):
         self.assertTrue(re.search(r'"type": "pong",\s*"v": PROTOCOL_VERSION,\s*"app": APP_VERSION', PY), "PC")
         self.assertTrue(re.search(r'"type", "pong"\)\s*\.put\("v", Ver\.PROTOCOL\)\s*\.put\("app", Ver\.APP\)', KT["Net.kt"]), "Android")
