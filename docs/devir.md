@@ -5,8 +5,8 @@
 - **0.8.9** derlendi: `dist/0.8.9/Maskot.exe` (16 MB, tarif `araclar/Maskot.spec`) ve `AgMaskotu-0.8.9.apk`. **GitHub'da yayınlanmadı.**
 - Testler: çekirdek 13, ağ 50, arayüz 70, uyum 18, sunucu 42; hepsi geçiyor (`test_cekirdek.py` makine yükteyken düşebilir, tek başına çalıştır).
 - Android derlemesi: `JAVA_HOME` = Android Studio `jbr` (Java 25 ile derlenmiyor), `gradlew assembleRelease`.
-- **Bekleyen onaylar:** (1) sunucu yayını: 28 düzeltme `server/src/index.js` içinde hazır, canlıda değil (`cd server`, `npx wrangler deploy`);
-  (2) 0.8.9 GitHub Release; (3) `docs/raporlar/yenilik-onerileri.md` içinden kullanıcının seçeceği yenilikler.
+- **Sunucu 23.12.2026'da yayınlandı** (sürüm `9f956efb`; sorun çıkarsa `cd server`, `npx wrangler rollback 510ee92b-a8ce-453f-ac84-1fbe1f3153fc`).
+- **Bekleyen onaylar:** (1) 0.8.9 GitHub Release; (2) `docs/raporlar/yenilik-onerileri.md` içinden kullanıcının seçeceği yenilikler.
 - Denenmeyenler: gerçek telefon, telefonda internet üzerinden gidiş, "Yeni proje" sahnesi (`docs/raporlar/eksikler.md`).
 
 ### Önceki durum (22.12.2026)

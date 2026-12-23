@@ -10,7 +10,7 @@ Satır numaraları: "eski" = 0.8.8'deki dosya, "yeni" = düzeltilmiş dosya. `ma
 - Aynı test dosyası: **düzeltmeden önce 12 geçti / 30 kaldı, düzeltmeden sonra 42 geçti / 0 kaldı** (yaklaşık 30 sn).
 - Gerçek PC istemcileri (0.7, 0.8, 0.8.5, 0.8.6, 0.8.8'in `Cloud` sınıfı) yeni sunucuya karşı çalıştırıldı: hepsi sorunsuz.
   Eski sunucuda 0.8 ve sonrasında bir adım kalıyordu: klasör gönderme (SU-01).
-- Düzeltmeler **yayınlanınca** işe yarar (`cd server`, `npx wrangler deploy`). İstemci güncellemesi gerekmez.
+- Düzeltmeler **23.12.2026'da canlıya alındı**. İstemci güncellemesi gerekmez.
 
 ## Yayınlanınca eski istemcilerde ne değişir
 

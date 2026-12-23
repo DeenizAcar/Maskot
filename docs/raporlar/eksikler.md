@@ -5,7 +5,7 @@
 ## Senin kararını bekleyenler
 | No | Ne | Neden önemli |
 |---|---|---|
-| E-01 | **Sunucu yayını** (`wrangler deploy`) | 28 sunucu düzeltmesi hazır ama canlıda değil. En önemlisi: eşleşme kodları şu an sınırsız denenebiliyor, yabancı biri arkadaş listesine girebilir. Yayınlanınca eski sürümler de çalışmaya devam eder; bağlantılar bir kez kopup 1 dakika içinde geri gelir |
+| E-01 | ~~Sunucu yayını~~ | 23.12.2026'da yayınlandı |
 | E-02 | **0.8.9'u yayınlamak** (GitHub Release) | exe ve APK `dist/0.8.9/` içinde hazır |
 | E-03 | Otomatik güncelleme çalışmıyor | Repo gizli olduğu için program yeni sürümü göremiyor. Çözüm: yenilik önerileri Y-01 |
 | E-04 | İmza anahtarının yedeği | `android/maskot-release.jks` kaybolursa telefondaki uygulama bir daha güncellenemez. Yedeğin var mı bilmiyorum |

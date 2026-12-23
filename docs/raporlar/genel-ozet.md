@@ -8,7 +8,7 @@
 - **Hafifledi:** boşta işlemci 3,4 kat, "Claude" taramasıyla 5,4 kat azaldı. exe 35 MB'tan 16 MB'a indi. **100 kat olmadı**, tarama
   açıkken bellek arttı; sayılar [performans.md](performans.md) içinde.
 - **Artık test var:** PC, uyum ve sunucu için 193 test.
-- **Sunucu düzeltmeleri canlıda değil**, onayını bekliyor.
+- **Sunucu düzeltmeleri 23.12.2026'da canlıya alındı.**
 
 ## Test durumu
 | Ne | Sonuç | Komut |

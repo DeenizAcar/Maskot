@@ -1,7 +1,7 @@
 # Bulunan hatalar ve durumları (0.8.8 → 0.8.9)
 
 23.12.2026. Kaynak: dört alt ajanın zorlama denemeleri ve onlardan çıkan testler. Her satırın kanıtı bir test: 0.8.8'de kalıyor, 0.8.9'da geçiyor.
-Sunucunun 28 maddesi (SU-01…28) ayrı: [ham-sunucu.md](ham-sunucu.md). Onlar kodda düzeltildi ama **sunucu henüz yayınlanmadı**.
+Sunucunun 28 maddesi (SU-01…28) ayrı: [ham-sunucu.md](ham-sunucu.md). Hepsi düzeltildi ve 23.12.2026'da canlıya alındı.
 
 Önem: **yüksek** = dosya kaybı, donma ya da maskotun ölmesi · **orta** = yanlış davranış · **düşük** = pürüz.
 
