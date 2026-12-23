@@ -4240,7 +4240,7 @@ class App:
             return
         m, side, y, vx, vy, returning = self.pending.pop(token)
         if ok:
-            forget_made(m.sent)                  # bizim yaptığımız zip/.txt/.url kopyaları
+            forget_made([p for p in m.sent if not self.extras.tour or p not in self.extras.tour.files])   # bizim yaptığımız zip/.txt/.url kopyaları
             m.files, m.sent = [f for f in m.files if f not in m.sent], []
             if m.say_to:                         # mesaj teslim edildi
                 self.set_message_ok(m.say_to["mid"], True)
@@ -4453,7 +4453,7 @@ class App:
         except (ValueError, KeyError):
             return "Kişinin adresi geçersiz"
         side = self.side_of(name)
-        mid = self.log_message("out", name, text)
+        mid = self.log_message("out", name, text) if text else ""      # yalnız dosya götürüyor (birkaç kişiye)
         m.say_to = {"addr": addr, "side": side, "name": name, "text": text, "mid": mid}
         m.walk_dir, m.target_x, m.on_arrive = 0, None, None
         self.rocket_off(m, side)
@@ -4484,12 +4484,15 @@ class App:
             m.hide()
             self.root.after(900, lambda: self.message_failed(m, "çevrimdışı"))
             return
-        self._launch(m, st["addr"], st["side"], 0.3, 12, 0, False, extra={"say": st["text"], "say_id": st["mid"]})
+        self._launch(m, st["addr"], st["side"], 0.3, 12, 0, False,
+                     extra={"say": st["text"], "say_id": st["mid"]} if st["text"] else None)
 
     def message_failed(self, m, why):
         st, m.say_to = m.say_to, None
         m.arrive(st["side"], 0.3, 10, -4)               # geri sekip döner
         self.set_message_ok(st["mid"], False)
+        if self.extras.tour and self.extras.tour.failed(st["name"], why):
+            return
         self.toast(m, f"{st['name']}: {why}, mesaj gitmedi", 4000)
         if self.settings:
             self.settings.message_bounced(st["name"], st["text"])
@@ -5551,6 +5554,110 @@ def virtual_screen():
     return tuple(U32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
 
 
+class Tour:
+    """Aynı mesajı ve ağızdaki dosyaları birkaç kişiye götürme (Y-08): maskot sırayla uğrar, her seferinde eve döner.
+    Çevrimdışı olan atlanır; sonunda kime gidip kime gitmediği söylenir."""
+
+    def __init__(self, app, names, text):
+        self.app, self.todo, self.text = app, list(names), text
+        self.files = list(app.own.files)                   # turun sonuna kadar silinmez
+        self.now, self.ok, self.bad = None, [], []
+        self.rest = 0                                      # eve inince kısa bir soluk: tıklayıp durdurulabilsin
+
+    def step(self):
+        a, o = self.app, self.app.own
+        if (a.fs_hidden or a.settings or o.away or o.busy or o.dragging or o.scripted or o.rocket or o.say_to or o.held
+                or o.say_bubble or o.deliver_pending or a.project or not o.on_ground()):
+            self.rest = time.time() + (2 if self.now or self.ok or self.bad else 0)
+            return
+        if self.now:                                       # gidemese failed derdi: vardı ve döndü
+            self.ok.append(self.now)
+            self.now, self.rest = None, time.time() + 2
+        if time.time() < self.rest:
+            return
+        if not self.todo:
+            self.finish()
+            return
+        name = self.todo.pop(0)
+        o.files = [p for p in self.files if os.path.exists(p)] + [p for p in o.files if p not in self.files]
+        if not self.text and not o.files:
+            self.bad.append((name, "dosya artık yok"))
+            return
+        err = a.send_message(name, self.text)
+        if err:
+            self.bad.append((name, err))
+        else:
+            self.now = name
+            a.toast(o, f"{name} kişisine gidiyorum" + (f", sonra {len(self.todo)} kişi daha" if self.todo else ""), 2500)
+
+    def failed(self, name, why):
+        """Gidemedi; True: tur sürüyor, mesaj kutuya geri konmasın."""
+        if name != self.now:
+            return False
+        self.now = None
+        self.bad.append((name, why))
+        return True
+
+    def stop(self):
+        """Kullanıcı turu bitirdi: gidilmeyenlere gidilmez."""
+        self.bad += [(n, "gidilmedi") for n in self.todo]
+        self.todo = []
+
+    def finish(self):
+        a, o = self.app, self.app.own
+        a.extras.tour = None
+        if self.bad:                                       # dosyalar ağzında, yazı kutuda kalsın: yeniden denenebilsin
+            o.files = [p for p in self.files if os.path.exists(p)] + [p for p in o.files if p not in self.files]
+            if self.text and not a.unsent:
+                a.unsent = (self.bad[0][0], self.text)
+        else:
+            o.files = [p for p in o.files if p not in self.files]
+            forget_made(self.files)
+        parts = [f"{', '.join(self.ok)}: gitti ✓"] if self.ok else []
+        parts += [f"{n}: {why} ✗" for n, why in self.bad]
+        a.toast(o, "  ·  ".join(parts), 7000)
+
+
+def pick_people(parent, app, chosen):
+    """Kişi listesinden birkaç kişi seçtirir; Vazgeç → None."""
+    d = tk.Toplevel(parent)
+    d.title("Kimlere gitsin?")
+    d.attributes("-topmost", True)
+    d.resizable(False, False)
+    d.configure(bg=UI_BG, padx=18, pady=14)
+    result = {"v": None}
+    tk.Label(d, text="Maskotun sırayla hepsine uğrar. Çevrimdışı olanı atlar.", bg=UI_BG, fg=UI_MUTED, font=UI_SMALL).pack(anchor="w")
+    names = [c["name"] for c in app.cfg["contacts"]]
+    box = tk.Listbox(d, selectmode="multiple", height=min(10, len(names)), width=34, activestyle="none", relief="flat", bd=0,
+                     highlightthickness=1, highlightbackground=UI_LINE, highlightcolor=UI_ACCENT, exportselection=False,
+                     selectbackground=UI_ACCENT, selectforeground="#ffffff", font=UI_FONT)
+    for i, n in enumerate(names):
+        box.insert("end", n)
+        if n in chosen:
+            box.selection_set(i)
+    box.pack(fill="x", pady=10)
+
+    def done(ok):
+        if ok:
+            result["v"] = [names[i] for i in box.curselection()]
+        d.destroy()
+    row = tk.Frame(d, bg=UI_BG)
+    row.pack(fill="x")
+    ui_button(row, "Tamam", lambda: done(True), "accent", width=8).pack(side="right")
+    ui_button(row, "Vazgeç", lambda: done(False), width=8).pack(side="right", padx=8)
+    d.box, d.done = box, done
+    d.bind("<Escape>", lambda e: done(False))
+    d.bind("<Return>", lambda e: done(True))
+    d.protocol("WM_DELETE_WINDOW", lambda: done(False))
+    d.update_idletasks()
+    x = max(0, parent.winfo_rootx() + parent.winfo_width() // 2 - d.winfo_reqwidth() // 2)
+    d.geometry(f"+{x}+{max(0, parent.winfo_rooty() - 60)}")
+    d.grab_set()
+    box.focus_force()
+    parent.wait_window(d)
+    return result["v"]
+
+
 class Snip:
     """Ekrandan alan seçme (Y-06): karartılan ekranda fareyle çizilen kutu. Esc ya da sağ tık vazgeçer.
     done(kutu ya da None) pencere kapandıktan sonra çağrılır."""
@@ -5631,8 +5738,12 @@ class QuickBox:
         cfg = app.cfg
         pick = next((n for n in (cfg.get("quick_to"), cfg["right"], cfg["left"]) if n in names), names[0])
         self.to_var = tk.StringVar(value=pick)
-        ttk.Combobox(row, textvariable=self.to_var, values=names, state="readonly", width=20,
-                     font=UI_SMALL).pack(side="left", padx=8)
+        self.many = []                             # birkaç kişi seçildiyse adları (Y-08)
+        to = ttk.Combobox(row, textvariable=self.to_var, values=names, state="readonly", width=20, font=UI_SMALL)
+        to.pack(side="left", padx=8)
+        to.bind("<<ComboboxSelected>>", lambda e: self.many.clear())
+        if len(names) > 1:
+            ui_button(row, "Birkaç kişi…", self.pick_many).pack(side="left")
         close = tk.Label(row, text="✕", bg=self.BG, fg="#888", font=UI_FONT, cursor="hand2", padx=4)
         close.pack(side="right")
         close.bind("<Button-1>", lambda e: self.close())
@@ -5670,6 +5781,16 @@ class QuickBox:
 
     def draft(self):
         return self.text.get("1.0", "end").strip()
+
+    def pick_many(self):
+        got = pick_people(self.win, self.app, self.many or [self.to_var.get()])
+        self.touched = time.time()
+        if got:
+            self.many = got if len(got) > 1 else []
+            self.to_var.set(f"{len(got)} kişi" if self.many else got[0])
+            if self.many:
+                self.say(", ".join(got))
+        self.focus()
 
     def feed_clipboard(self):
         self.touched = time.time()
@@ -5718,6 +5839,14 @@ class QuickBox:
 
     def send(self):
         text, name, m = self.draft(), self.to_var.get(), self.app.own
+        many = [n for n in self.many if self.app.contact_by_name(n)]
+        if many and len(text) <= MSG_MAX:
+            err = self.app.extras.start_tour(many, text)
+            if err:
+                self.say(err, "bad")
+            else:
+                self.close(force=True)
+            return
         if not text:
             self.say("Önce bir şey yaz", "bad")
             return
@@ -6145,6 +6274,7 @@ class Extras:
         self.app = app
         self.quick = None             # açık hızlı mesaj kutusu
         self.bar = None               # misafirin üstündeki tepki düğmeleri
+        self.tour = None              # birkaç kişiye uğruyor (Y-08)
         self.snip = None              # ekrandan alan seçiliyor (Y-06)
         self.hidden = False           # görev çubuğundaki simgeden gizlendi (yeniden açılışta görünür)
         self.click_timer = None
@@ -6169,16 +6299,21 @@ class Extras:
             self.quiet_end()
         if self.held:
             self.show_held()
+        if self.tour:
+            self.tour.step()
         self.nap()
         self.dress()
         self.news.step()
 
     def idle(self):
         """Program yeniden başlayabilir mi (yarım kalan bir şey yok)?"""
-        return not (self.quick and self.quick.draft()) and not any(getattr(m, "sent_back", False) for m in self.app.mascots)
+        return not self.tour and not (self.quick and self.quick.draft()) and not any(getattr(m, "sent_back", False) for m in self.app.mascots)
 
     def may_quit(self):
         a = self.app
+        if self.tour and not ask(a.root, "Mesaj", f"Maskotun daha şu kişilere uğramadı: {self.tour_left()}.\n\nYine de çıkılsın mı?",
+                                 "Çık", "Vazgeç"):
+            return False
         if a.unsent and not ask(a.root, "Mesaj", f"{a.unsent[0]} kişisine gitmeyen bir mesajın var:\n\n{a.unsent[1][:200]}\n\n"
                                 "Yine de çıkılsın mı?", "Çık", "Vazgeç"):
             self.open_quick()
@@ -6259,14 +6394,38 @@ class Extras:
         self.click_timer = None
         if not m.is_own:
             self.open_react(m)
+        elif self.tour:
+            self.ask_tour()
         elif self.app.cfg["quick_msg"]:
             self.open_quick()
+
+    # ---- birkaç kişiye (Y-08)
+    def start_tour(self, names, text):
+        """Sorun varsa metni döner. Tek kişiyse bildiğimiz gönderimdir."""
+        if self.tour:
+            return f"Maskotun turda, önce şunlara uğrayacak: {self.tour_left()}"
+        why = self.cant_feed()
+        if why:
+            return why
+        if not text and not self.app.own.files:
+            return "Önce bir şey yaz ya da maskota dosya yedir"
+        self.tour = Tour(self.app, names, text)
+        self.app.wake()
+
+    def tour_left(self):
+        return ", ".join(([self.tour.now] if self.tour.now else []) + self.tour.todo) or "kimse"
+
+    def ask_tour(self):
+        left = ", ".join(self.tour.todo)
+        if left and ask(self.app.root, "Birkaç kişiye", f"Maskotun sırayla uğruyor. Kalanlar: {left}.\n\nOnlara gitmesin mi?",
+                        "Turu bitir", "Devam etsin") and self.tour:
+            self.tour.stop()
 
     def open_quick(self):
         a = self.app
         if self.quick:
             self.quick.focus()
-        elif not (a.settings or a.bubble or a.project or a.own.away or a.own.dragging or a.own.say_to
+        elif not (self.tour or a.settings or a.bubble or a.project or a.own.away or a.own.dragging or a.own.say_to
                   or not a.cfg["contacts"]):
             self.quick = QuickBox(a)
 
@@ -6315,7 +6474,8 @@ class Extras:
         a, on = self.app, not self.hidden
         quiet = ("Sessizliği bitir", self.quiet_end) if self.timed() else (
             "Rahatsız etme", [(label, lambda n=n: self.quiet_for(n)) for n, label in QUIET_CHOICES])
-        return [("Maskotu gizle" if on else "Maskotu göster", lambda: self.set_hidden(on)), None,
+        tour = [("Turu bitir…", self.ask_tour)] if self.tour and self.tour.todo else []
+        return tour + [("Maskotu gizle" if on else "Maskotu göster", lambda: self.set_hidden(on)), None,
                 ("Mesaj yaz…", self.write), ("Panodakini yedir", self.feed_clipboard if on else None),
                 ("Ekrandan bir parça yedir…", self.feed_screen if on else None), None,
                 quiet, None,

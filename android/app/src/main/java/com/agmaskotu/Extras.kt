@@ -149,6 +149,16 @@ fun seasonHat(day: java.time.LocalDate, birthday: String): String? {
 private val REACT_KEYS = REACTIONS.keys.toList()
 private val REACT_RUNS = REACTIONS.values.map { it.runs }
 
+/** Aynı mesajı ve ağızdaki dosyaları birkaç kişiye götürme (Y-08): maskot sırayla uğrar, her seferinde eve döner. PC ile aynı. */
+class Tour(names: List<String>, val text: String, val files: List<Pair<File, String>>) {
+    val todo = names.toMutableList()
+    var now: String? = null
+    val ok = mutableListOf<String>()
+    val bad = mutableListOf<Pair<String, String>>()
+    var rest = 0L                                              // eve inince kısa bir soluk: dokunup durdurulabilsin
+    fun left() = (listOfNotNull(now) + todo).joinToString(", ")
+}
+
 /** Servisin yeni özellikleri: dokunma, döngüdeki küçük işler, sessizlik. */
 class Extras(private val s: MascotService) {
     private val cfg get() = s.cfg.extra
@@ -159,6 +169,7 @@ class Extras(private val s: MascotService) {
         if (cfg.quietUntil != 0.0 && !quiet()) quietEnd()
         if (held.isNotEmpty()) showHeld()
         bar?.let { if (!it.place()) bar = null }
+        if (tour != null) stepTour()
         nap()
         if (AppState.ui != null) dressAt = 0                   // ayarlarda seçilen önizleniyor; kapanınca hemen bakılır
         else if (now() >= dressAt) {
@@ -250,6 +261,67 @@ class Extras(private val s: MascotService) {
             s.toast("$who: ${r.text}")
             s.wake()
         }, 2500)
+    }
+
+    // ---- birkaç kişiye (Y-08)
+    var tour: Tour? = null
+        private set
+
+    fun tourKeeps(f: Pair<File, String>) = tour?.files?.contains(f) == true
+
+    /** Sorun varsa metni döner. */
+    fun startTour(names: List<String>, text: String): String? {
+        val o = s.own
+        return when {
+            tour != null -> "Maskotun turda, önce şunlara uğrayacak: ${tour?.left()}"
+            o.away -> "Maskotun şu an başka yerde; dönünce tekrar dene"
+            o.busy || o.dragging || o.rocket != 0 || o.sayTo != null || o.mouthOpen -> "Maskot şu an meşgul, birazdan tekrar dene"
+            text.isEmpty() && o.files.isEmpty() -> "Önce bir şey yaz ya da maskota dosya ver"
+            else -> { tour = Tour(names, text, o.files.toList()); s.wake(); null }
+        }
+    }
+
+    /** Gidemedi. true: tur sürüyor, mesaj kutuya geri konmasın. */
+    fun tourFailed(name: String, why: String): Boolean {
+        val t = tour ?: return false
+        if (t.now != name) return false
+        t.now = null
+        t.bad.add(name to why)
+        return true
+    }
+
+    /** Kalanlara gidilmez. */
+    fun stopTour() { tour?.let { t -> t.todo.forEach { t.bad.add(it to "gidilmedi") }; t.todo.clear() } }
+
+    private fun stepTour() {
+        val t = tour ?: return
+        val o = s.own
+        if (s.fsHidden || o.away || o.busy || o.dragging || o.rocket != 0 || o.sayTo != null || o.held.isNotEmpty() ||
+            o.sayBubble != null || o.deliverPending || !o.onGround()) {
+            t.rest = now() + (if (t.now != null || t.ok.size + t.bad.size > 0) 2000 else 0)
+            return
+        }
+        t.now?.let { t.ok.add(it); t.now = null; t.rest = now() + 2000 }       // gidemese tourFailed denirdi: vardı ve döndü
+        if (now() < t.rest) return
+        val name = t.todo.removeFirstOrNull() ?: return endTour(t)
+        for (f in t.files) if (f !in o.files && f.first.exists()) o.files.add(f)
+        if (t.text.isEmpty() && o.files.isEmpty()) { t.bad.add(name to "dosya artık yok"); return }
+        val err = s.sendMessage(name, t.text)
+        if (err != null) { t.bad.add(name to err); return }
+        t.now = name
+        s.toast("$name kişisine gidiyorum" + if (t.todo.isEmpty()) "" else ", sonra ${t.todo.size} kişi daha")
+    }
+
+    private fun endTour(t: Tour) {
+        val o = s.own
+        tour = null
+        if (t.bad.isEmpty()) { o.files.removeAll(t.files); FileUtil.deleteAll(t.files) }
+        else {                                                 // dosyalar ağzında, yazı kutuda kalsın: yeniden denenebilsin
+            for (f in t.files) if (f !in o.files && f.first.exists()) o.files.add(f)
+            if (t.text.isNotEmpty() && AppState.bouncedDraft == null) AppState.bouncedDraft = t.bad[0].first to t.text
+        }
+        s.toast(((if (t.ok.isEmpty()) emptyList() else listOf(t.ok.joinToString(", ") + ": gitti ✓")) +
+            t.bad.map { "${it.first}: ${it.second} ✗" }).joinToString("  ·  "))
     }
 
     // ---- hızlı mesaj (Y-03)

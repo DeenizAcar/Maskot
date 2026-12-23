@@ -28,6 +28,8 @@ class QuickActivity : Activity() {
     private lateinit var to: Spinner
     private lateinit var edit: EditText
     private lateinit var status: TextView
+    private lateinit var several: TextView
+    private var many = listOf<String>()                          // birkaç kişi seçildiyse adları (Y-08)
     private val dp get() = resources.displayMetrics.density
 
     companion object {
@@ -44,6 +46,12 @@ class QuickActivity : Activity() {
         super.onCreate(savedInstanceState)
         cfg = AppState.config(this)
         if (AppState.service == null || cfg.contacts.isEmpty()) { finish(); return }
+        AppState.service?.takeIf { it.isNetReady() }?.extras?.tour?.let { tour ->        // turdayken dokunuldu
+            AlertDialog.Builder(this).setMessage("Maskotun sırayla uğruyor. Kalanlar: ${tour.left()}.\n\nOnlara gitmesin mi?")
+                .setPositiveButton("Turu bitir") { _, _ -> AppState.service?.extras?.stopTour() }
+                .setNegativeButton("Devam etsin", null).setOnDismissListener { finish() }.show()
+            return
+        }
         window.setDecorFitsSystemWindows(false)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         setContentView(buildUi())
@@ -52,6 +60,7 @@ class QuickActivity : Activity() {
         if (savedInstanceState != null) {
             edit.setText(savedInstanceState.getString("yazi"))
             pick(savedInstanceState.getString("kime"))
+            savedInstanceState.getStringArray("cok")?.takeIf { it.isNotEmpty() }?.let { setMany(it.toList()) }
         } else {
             val bounced = AppState.bouncedDraft
             (bounced ?: left)?.let { (who, text) ->
@@ -74,6 +83,12 @@ class QuickActivity : Activity() {
             hint = "Mesajın…"; maxLines = 5
             filters = arrayOf(InputFilter.LengthFilter(MSG_MAX))
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        }
+        several = TextView(this).apply {
+            text = "Birkaç kişi…"; textSize = 14f; setTextColor(0xFF3D7FD9.toInt())
+            setPadding((8 * dp).toInt(), (10 * dp).toInt(), 0, (10 * dp).toInt())
+            visibility = if (cfg.contacts.size > 1) View.VISIBLE else View.GONE
+            setOnClickListener { pickMany() }
         }
         val send = Button(this).apply {
             text = "Gönder ➤"; isAllCaps = false; setTextColor(0xFFFFFFFF.toInt())
@@ -100,7 +115,7 @@ class QuickActivity : Activity() {
                 setColor(0xFFFFFDF8.toInt()); cornerRadius = 16 * dp; setStroke((2 * dp).toInt(), 0xFF2B2B2B.toInt())
             }
             isClickable = true                                   // kutunun içine dokunmak kapatmasın
-            addView(row(TextView(context).apply { text = "Kime " }, grow(to), x))
+            addView(row(TextView(context).apply { text = "Kime " }, grow(to), several, x))
             addView(edit, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             addView(status)
             addView(row(grow(feed), send))
@@ -120,6 +135,23 @@ class QuickActivity : Activity() {
         }
     }
 
+    private fun pickMany() {
+        val names = cfg.contacts.map { it.name }
+        val on = BooleanArray(names.size) { if (many.isEmpty()) names[it] == to.selectedItem else names[it] in many }
+        AlertDialog.Builder(this).setTitle("Kimlere gitsin?")
+            .setMultiChoiceItems(names.toTypedArray(), on) { _, i, v -> on[i] = v }
+            .setPositiveButton("Tamam") { _, _ -> setMany(names.filterIndexed { i, _ -> on[i] }) }
+            .setNegativeButton("Vazgeç", null).show()
+    }
+
+    private fun setMany(names: List<String>) {
+        many = if (names.size > 1) names else emptyList()
+        if (names.size == 1) pick(names[0])
+        to.visibility = if (many.isEmpty()) View.VISIBLE else View.INVISIBLE      // tek kişi adı görünüp yanıltmasın
+        several.text = if (many.isEmpty()) "Birkaç kişi…" else "${many.size} kişi seçili"
+        say(many.joinToString(", "), false)
+    }
+
     private fun pick(name: String?) {
         val i = cfg.contacts.indexOfFirst { it.name == name }
         to.setSelection(i + 1, false)                            // kişi artık yoksa seçtir: başkasına gitmesin
@@ -135,8 +167,13 @@ class QuickActivity : Activity() {
         val text = edit.text.toString().trim()
         val name = to.selectedItem as? String
         val svc = AppState.service?.takeIf { it.isNetReady() }
+        val people = many.filter { cfg.contactByName(it) != null }
         when {
             svc == null -> say("Maskot çalışmıyor", true)
+            people.isNotEmpty() -> {
+                val err = svc.extras.startTour(people, text)
+                if (err != null) say(err, true) else { edit.setText(""); finish() }
+            }
             name == null || cfg.contactByName(name) == null -> say("Kime gideceğini seç", true)
             text.isEmpty() -> say("Önce bir şey yaz", true)
             svc.own.files.isNotEmpty() && !svc.own.away -> ask("Maskotunun ağzında ${svc.own.files.size} dosya var; mesajla " +
@@ -189,7 +226,8 @@ class QuickActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        if (::edit.isInitialized) { outState.putString("yazi", edit.text.toString()); outState.putString("kime", to.selectedItem as? String) }
+        if (::edit.isInitialized) { outState.putString("yazi", edit.text.toString()); outState.putString("kime", to.selectedItem as? String)
+            outState.putStringArray("cok", many.toTypedArray()) }
     }
 
     override fun onStart() { super.onStart(); open = true }

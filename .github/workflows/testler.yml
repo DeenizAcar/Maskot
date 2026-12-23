@@ -51,6 +51,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - run: npx --yes wrangler --version      # önceden indir: test birkaç kopyasını aynı anda başlatır
       - run: node testler/test_sunucu.mjs
         env:
           WRANGLER_SEND_METRICS: "false"

@@ -1026,10 +1026,13 @@ class MainActivity : Activity(), AppState.CloudListener {
     /** Geri tuşu, "Maskotu kapat" ve bildirimdeki "Kapat": önce kaydedilmemiş değişiklik, sonra çıkış onayı. */
     private fun exitFlow() = draftGuard { exitFlow0() }
 
-    private fun exitFlow0() {
+    private fun exitFlow0(tourOk: Boolean = false) {
         val left = QuickActivity.left
-        if (left != null) confirm("Hızlı mesaj kutusunda gönderilmemiş yazın var:\n\n${left.second.take(200)}\n\nYine de çıkılsın mı?",
-            "Çık", "Vazgeç") { QuickActivity.left = null; exitFlow0() }
+        val tour = AppState.service?.takeIf { it.isNetReady() }?.extras?.tour
+        if (tour != null && !tourOk) confirm("Maskotun daha şu kişilere uğramadı: ${tour.left()}.\n\nYine de çıkılsın mı?",
+            "Çık", "Vazgeç") { exitFlow0(true) }
+        else if (left != null) confirm("Hızlı mesaj kutusunda gönderilmemiş yazın var:\n\n${left.second.take(200)}\n\nYine de çıkılsın mı?",
+            "Çık", "Vazgeç") { QuickActivity.left = null; exitFlow0(tourOk) }
         else if (dirty()) confirm("Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç") { discard(); askExit() }
         else askExit()
     }

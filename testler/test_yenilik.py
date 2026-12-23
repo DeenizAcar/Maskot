@@ -1128,6 +1128,98 @@ class Y06EkranYedirme(Temel):
         self.assertEqual((w, h, len(veri)), (4, 3, 48))
 
 
+class Y08BirkacKisiye(Temel):
+    KISILER = [{"name": n, "addr": f"127.0.0.1:{5690 + i}"} for i, n in enumerate(("Ali", "Veli", "Ayşe"))]
+
+    def ac(self, **k):
+        super().ac(contacts=self.KISILER, right="Ali", **k)
+        self.app.contact_online = lambda c: c["name"] not in self.kapali
+        self.kapali, self.yazilar = set(), []
+        self.app.toast = lambda m, yazi, ms=0: self.yazilar.append(yazi)
+        self.ilerle(2)
+
+    def git_don(self, n):
+        """n. gönderim olsun, karşı taraf alsın, maskot eve dönsün."""
+        self.ilerle(60, dek=lambda: len(self.app.net.giden) == n)
+        self.assertEqual(len(self.app.net.giden), n)
+        adres, ileti, yollar, jeton = self.cagri()
+        self.assertTrue(all(os.path.exists(p) for p in yollar))
+        self.app.on_sent(jeton, True)
+        self.gelsin(owner=self.app.cfg["id"])
+        self.ilerle(1)
+        return adres[1], ileti.get("say"), [os.path.basename(p) for p in yollar]
+
+    def test_mesaj_ve_dosya_hepsine_gider(self):
+        self.ac()
+        self.own.files = [self.dosya("rapor.txt"), self.M.text_to_file("not")]
+        yapilan = self.own.files[1]
+        self.app.extras.open_quick()
+        q = self.app.extras.quick
+        q.text.insert("1.0", "selam")
+        self.M.pick_people = lambda *a: ["Ali", "Veli", "Ayşe"]
+        q.pick_many()
+        self.assertEqual(q.to_var.get(), "3 kişi")
+        q.send()
+        self.assertIsNone(self.app.extras.quick)
+        gidenler = [self.git_don(i) for i in (1, 2, 3)]
+        self.assertEqual([(p, s, d[0], len(d)) for p, s, d in gidenler], [(5690 + i, "selam", "rapor.txt", 2) for i in range(3)])
+        self.ilerle(10)
+        self.assertIsNone(self.app.extras.tour)
+        self.assertEqual((self.own.files, os.path.exists(yapilan)), ([], False), "geçici dosya ancak tur bitince silinir")
+        self.assertTrue(os.path.exists(self.dosya("rapor.txt")))
+        self.assertIn("Ali, Veli, Ayşe: gitti ✓", self.yazilar)
+        self.assertEqual([e["ok"] for e in self.app.cfg["msg_log"]], [True] * 3)
+        self.assertEqual(self.hatalar, [])
+
+    def test_cevrimdisi_atlanir_sonunda_soylenir(self):
+        self.ac()
+        self.kapali = {"Veli"}
+        self.own.files = [self.dosya()]
+        self.assertIsNone(self.app.extras.start_tour(["Veli", "Ayşe"], "selam"))
+        self.assertEqual(self.git_don(1)[0], 5692)
+        self.ilerle(15)
+        self.assertIn("Ayşe: gitti ✓  ·  Veli: çevrimdışı ✗", self.yazilar)
+        self.assertEqual((len(self.own.files), self.app.unsent), (1, ("Veli", "selam")), "yeniden denenebilmeli")
+
+    def test_yalniz_dosya(self):
+        self.ac()
+        self.own.files = [self.dosya()]
+        self.app.extras.start_tour(["Ali", "Veli"], "")
+        self.assertEqual([self.git_don(i)[1] for i in (1, 2)], [None, None])
+        self.ilerle(10)
+        self.assertEqual(self.app.cfg["msg_log"], [])
+
+    def test_tur_bitirilir(self):
+        self.ac()
+        self.app.extras.start_tour(["Ali", "Veli", "Ayşe"], "selam")
+        self.git_don(1)
+        self.app.extras.ask_tour()
+        self.assertIn("Veli, Ayşe", self.sorulan[-1])
+        self.ilerle(30)
+        self.assertIsNone(self.app.extras.tour)
+        self.assertEqual(len(self.app.net.giden), 1)
+
+    def test_bos_ve_cikis(self):
+        self.ac()
+        self.assertTrue(self.app.extras.start_tour(["Ali", "Veli"], ""))
+        self.app.extras.start_tour(["Ali", "Veli"], "selam")
+        self.assertFalse(self.app.update_ready())
+        self.cevap = lambda yazi: "uğramadı" not in yazi
+        self.kok.destroy = lambda: self.fail("çıkmamalıydı")
+        self.app.quit()
+
+    def test_kisi_secme_penceresi(self):
+        self.ac()
+        sonuc = []
+
+        def bekle(d):
+            d.box.selection_set(2)
+            d.done(True)
+        self.own.win.wait_window = bekle
+        sonuc = self.M.pick_people(self.own.win, self.app, ["Ali"])
+        self.assertEqual(sonuc, ["Ali", "Ayşe"])
+
+
 class Uyum(unittest.TestCase):
     """Android'deki karşılıklar (Extras.kt) PC ile aynı mı? Kotlin yazı olarak okunur."""
     with open(os.path.join(ta.KOK, "android", "app", "src", "main", "java", "com", "agmaskotu", "Extras.kt"), encoding="utf-8") as _f:

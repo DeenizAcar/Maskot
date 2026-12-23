@@ -637,7 +637,7 @@ class MascotService : Service() {
             .put("hat", m.hat).put("mname", m.mname)   // 0.8: aksesuar ve ad
         val sid = UUID.randomUUID().toString().replace("-", "")
         msg.put("sid", sid)                        // 0.8.9: bu gidişin kimliği (iki kez gelirse karşısı anlasın)
-        if (say != null) msg.put("say", say.text).put("say_id", say.mid)
+        if (say != null && say.text.isNotEmpty()) msg.put("say", say.text).put("say_id", say.mid)
         if (returning && m.sayId.isNotEmpty()) msg.put("said", m.sayId).put("seen", m.saySeen)   // 0.8.7: görüldü mü
         if (returning) extras.homeExtra(m, msg)
         val who = (if (cloudId != null) cfg.contactByCloud(cloudId)?.name else cfg.contactBySide(side)?.name) ?: "Arkadaşın"
@@ -656,11 +656,12 @@ class MascotService : Service() {
                 setMessageOk(st.mid, ok)
             }
             if (ok) {
-                FileUtil.deleteAll(m.files)          // bizim kopyalarımızdı, karşıya ulaştı
+                FileUtil.deleteAll(m.files.filterNot { extras.tourKeeps(it) })          // bizim kopyalarımızdı, karşıya ulaştı
                 m.files.clear()
                 if (!m.isOwn) { m.detach(); mascots.remove(m) }   // misafir gitti
             } else if (st != null) {
                 m.arrive(side, yr, vx, vy)           // mesaj gitmedi: geri seker
+                if (extras.tourFailed(st.name, why.ifEmpty { "ulaşamadım" })) return@done
                 toast("${st.name}: ${why.ifEmpty { "ulaşamadım" }}, mesaj gitmedi")
                 AppState.bouncedDraft = st.name to st.text; AppState.ui?.messageBounced(st.name, st.text)
             } else if (!returning || !extras.retryHome(m)) {
@@ -834,7 +835,7 @@ class MascotService : Service() {
         if (m.busy || m.dragging || m.rocket != 0 || m.sayTo != null) return "Maskot şu an meşgul, birazdan tekrar dene"
         val addr = if (c.cloud == null) parseAddr(c.addr) ?: return "Kişinin adresi geçersiz" else null
         val side = cfg.sideOf(name)
-        val mid = logMessage("out", name, text, null)
+        val mid = if (text.isEmpty()) "" else logMessage("out", name, text, null)      // yalnız dosya götürüyor (birkaç kişiye)
         m.sayTo = SayTo(c.cloud, addr, side, name, text, mid)
         m.walkDir = 0; m.targetX = null
         rocketOff(m, side)
@@ -864,6 +865,7 @@ class MascotService : Service() {
                 m.sayTo = null
                 setMessageOk(st.mid, false)
                 m.arrive(st.side, 0.3f, 10f * k, -4f * k)
+                if (extras.tourFailed(st.name, "çevrimdışı")) return@postDelayed
                 toast("${st.name} çevrimdışı, mesaj gitmedi")
                 AppState.bouncedDraft = st.name to st.text; AppState.ui?.messageBounced(st.name, st.text)
             }, 900)
