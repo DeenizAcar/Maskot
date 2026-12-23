@@ -6,7 +6,7 @@
 | No | Ne | Neden önemli |
 |---|---|---|
 | E-01 | ~~Sunucu yayını~~ | 23.12.2026'da yayınlandı |
-| E-02 | **0.8.9'u yayınlamak** (GitHub Release) | exe ve APK `dist/0.8.9/` içinde hazır |
+| E-02 | ~~0.8.9'u yayınlamak~~ | 23.12.2026'da yayınlandı |
 | E-03 | Otomatik güncelleme çalışmıyor | Repo gizli olduğu için program yeni sürümü göremiyor. Çözüm: yenilik önerileri Y-01 |
 | E-04 | İmza anahtarının yedeği | `android/maskot-release.jks` kaybolursa telefondaki uygulama bir daha güncellenemez. Yedeğin var mı bilmiyorum |
 
