@@ -52,6 +52,8 @@ const val QUIET_MAX = 24 * 3600         // saat değişse bile sessizlik bundan 
 
 /** Maskotun üstüne eklenen rozetler: Extras.look() bitleri. */
 const val LOOK_MOON = 1
+private const val ACT_HIDE = "gizle"
+private const val ACT_QUIET = "sessiz"
 val MOON = listOf("..MMM..", ".MMM...", "MMM....", "MMM....", "MMMM..M", ".MMMMM.", "..MMM..")
 val MOON_RUNS = runsOf(MOON, mapOf('M' to 0xFFF2C230.toInt()))
 
@@ -67,7 +69,7 @@ class Extras(private val s: MascotService) {
     }
 
     /** Maskotun ek görünümü (LOOK_... bitleri). */
-    fun look(m: Mascot): Int = if (m.isOwn && quiet()) LOOK_MOON else 0
+    fun look(m: Mascot): Int = if (m.isOwn && timed()) LOOK_MOON else 0
 
     /** Rozet pencerenin yukarı uzamasını gerektiriyor mu? */
     fun tall(m: Mascot) = look(m) and LOOK_MOON != 0
@@ -111,16 +113,44 @@ class Extras(private val s: MascotService) {
     }.toMutableList()
 
     /** Üst sınır: saat geri alınırsa sessizlik günlerce sürmesin. */
-    fun quiet(): Boolean {
+    fun timed(): Boolean {
         if (cfg.quietUntil == 0.0) return false
         val left = cfg.quietUntil - System.currentTimeMillis() / 1000.0
         return left > 0 && left < QUIET_MAX
     }
 
+    /** Gelenler bekletilsin mi: süreli sessizlik ya da maskot gizli. */
+    fun quiet() = hidden || timed()
+
+    // ---- gizleme (Y-11): bildirimdeki düğmeden ya da ayarlardan; servis yeniden açılınca görünür
+    var hidden = false
+        private set
+
+    fun hide(on: Boolean) {
+        if (on == hidden) return
+        hidden = on
+        s.updateHidden()
+        changed()
+    }
+
+    private fun changed() {
+        s.startAsForeground()                                  // bildirimdeki düğmelerin yazısı değişir
+        AppState.ui?.extrasChanged()
+    }
+
+    fun actions() = listOf((if (hidden) "Göster" else "Gizle") to ACT_HIDE, (if (timed()) "Sessizliği bitir" else "1 saat sessiz") to ACT_QUIET)
+
+    fun onAction(a: String?) {
+        when (a) {
+            ACT_HIDE -> hide(!hidden)
+            ACT_QUIET -> if (timed()) quietEnd() else quietFor(60)
+        }
+    }
+
     fun quietFor(minutes: Int) {
         cfg.quietUntil = System.currentTimeMillis() / 1000.0 + minutes * 60
         s.cfg.save()
-        AppState.ui?.extrasChanged()
+        changed()
         s.toast("Saat ${quietText()} olana kadar sessizim; gelenleri sonra gösteririm")
         s.wake()
     }
@@ -131,7 +161,7 @@ class Extras(private val s: MascotService) {
     fun quietEnd() {
         cfg.quietUntil = 0.0
         s.cfg.save()
-        AppState.ui?.extrasChanged()
+        changed()
         if (held.isNotEmpty()) s.toast("Sessizken gelenler var: " + held.map { it.who }.distinct().joinToString(", "))
         s.wake()
     }
@@ -209,6 +239,7 @@ class Extras(private val s: MascotService) {
 class ExtraCard(private val a: MainActivity, private val cfg: Config) {
     private val work = LinkedHashMap(cfg.extra.flags)
     private lateinit var quietRow: LinearLayout
+    private lateinit var hideRow: LinearLayout
 
     /** Kaydedilmemiş değişiklik denetimi ve ekran yeniden kurulunca saklanan taslak. */
     fun draft(): String = JSONObject(work as Map<*, *>).toString()
@@ -240,6 +271,8 @@ class ExtraCard(private val a: MainActivity, private val cfg: Config) {
         c.addView(hint("Gelen dosya ve mesajlar sessizce bekler, süre bitince gösterilir. Hemen başlar, Kaydet gerekmez."))
         quietRow = LinearLayout(a)
         c.addView(quietRow)
+        hideRow = LinearLayout(a)
+        c.addView(hideRow)
         refresh()
         return c
     }
@@ -247,15 +280,21 @@ class ExtraCard(private val a: MainActivity, private val cfg: Config) {
     fun refresh() {
         if (!::quietRow.isInitialized) return
         quietRow.removeAllViews()
+        hideRow.removeAllViews()
         val x = AppState.service?.takeIf { it.isNetReady() }?.extras
+        if (x != null) {
+            hideRow.gravity = android.view.Gravity.CENTER_VERTICAL
+            hideRow.addView(a.grow(hint(if (x.hidden) "Maskot gizli; gelenler sessizce bekliyor." else "Bildirimden de gizleyip sessize alabilirsin.")))
+            hideRow.addView(a.btn(if (x.hidden) "Maskotu göster" else "Maskotu gizle") { x.hide(!x.hidden) })
+        }
         when {
             x == null -> quietRow.addView(hint("Maskot çalışmıyor."))
-            x.quiet() -> {
+            x.timed() -> {
                 quietRow.addView(a.grow(a.tv("Saat ${x.quietText()} olana kadar sessiz", 14f).apply {
                     setTextColor(0xFFB85C3E.toInt()); setTypeface(typeface, Typeface.BOLD) }))
-                quietRow.addView(a.btn("Şimdi bitir") { x.quietEnd(); refresh() })
+                quietRow.addView(a.btn("Şimdi bitir") { x.quietEnd() })
             }
-            else -> for ((min, label) in QUIET_CHOICES) quietRow.addView(a.grow(a.btn(label) { x.quietFor(min); refresh() }))
+            else -> for ((min, label) in QUIET_CHOICES) quietRow.addView(a.grow(a.btn(label) { x.quietFor(min) }))
         }
     }
 }

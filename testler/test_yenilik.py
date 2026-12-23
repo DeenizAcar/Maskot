@@ -681,6 +681,90 @@ class Y09SonGelenler(Temel):
         self.assertEqual(self.hatalar, [])
 
 
+class Y11Simge(Temel):
+    def is_(self, ad):
+        """Menüdeki iş (alt menüler dahil)."""
+        def ara(oge):
+            for o in oge:
+                if o and isinstance(o[1], list):
+                    yield from ara(o[1])
+                elif o:
+                    yield o
+        return dict(ara(self.app.extras.tray_menu()))[ad]
+
+    def test_gizle_goster(self):
+        self.ac()
+        self.is_("Maskotu gizle")()
+        self.assertFalse(self.gorunen(self.own.win))
+        self.assertFalse(any(self.gorunen(w) for w, _ in self.app.portals.values()))
+        self.gelsin(say="gizliyken")
+        self.ilerle(60)
+        self.assertFalse(self.gorunen(self.own.win))
+        self.assertIsNone(self.is_("Panodakini yedir"))
+        self.is_("Maskotu göster")()
+        self.assertTrue(self.gorunen(self.own.win))
+        self.ilerle(30, dek=lambda: self.own.say_bubble)
+        self.assertEqual(self.own.say_text, "gizliyken")
+        self.assertEqual(self.hatalar, [])
+
+    def test_gizliyken_simge_ve_ikinci_kopya_gosterir(self):
+        self.ac()
+        self.app.extras.set_hidden(True)
+        self.app.extras.tray_click()
+        self.assertFalse(self.app.extras.hidden)
+        self.assertIsNone(self.app.settings)
+        self.app.extras.tray_click()
+        self.assertTrue(self.app.settings)
+        self.app.settings.close()
+        self.app.extras.set_hidden(True)
+        self.app.inbox.put({"type": "_show"})
+        self.ilerle(1)
+        self.assertTrue(self.gorunen(self.own.win))
+
+    def test_gizliyken_sessizlik_suresi_dolarsa(self):
+        self.ac()
+        self.is_("30 dakika")()
+        self.app.extras.set_hidden(True)
+        self.ilerle(3600)
+        self.assertTrue(self.app.extras.quiet())
+        self.app.extras.set_hidden(False)
+        self.ilerle(2)
+        self.assertEqual((self.app.extras.quiet(), self.app.cfg["quiet_until"]), (False, 0))
+        self.is_("1 saat")()
+        self.is_("Sessizliği bitir")()
+        self.assertFalse(self.app.extras.quiet())
+
+    def test_mesaj_yaz(self):
+        self.ac()
+        self.app.extras.set_hidden(True)
+        self.is_("Mesaj yaz…")()
+        self.assertTrue(self.app.extras.quick)
+        self.app.extras.quick.close(force=True)
+        self.own.hide()
+        self.is_("Mesaj yaz…")()                      # maskot yokken Ayarlar > Mesaj açılır
+        self.assertEqual(self.app.settings.current_tab, "Mesaj")
+
+    def test_gercek_simge_eklenir_ve_silinir(self):
+        """Windows'a gerçekten bir simge eklenir, menüsü kurulur ve kapanınca geride kalmaz."""
+        self.ac()
+        t = self.M.Tray(self.app, os.path.join(ta.KOK, "maskot.ico"))
+        self.assertTrue(t.ready.wait(5) and t.hwnd)
+        jobs = []
+        menu = t.build(self.app.extras.tray_menu(), jobs)
+        self.assertEqual(self.M.U32.GetMenuItemCount(ctypes.c_void_p(menu)), 9)
+        self.M.U32.DestroyMenu(menu)
+        self.M.U32.PostMessageW(t.hwnd, t.CALLBACK, 1, t.CLICK)
+        for _ in range(100):
+            self.ilerle(0.5)
+            if self.app.settings:
+                break
+            time.sleep(0.02)
+        self.assertTrue(self.app.settings)
+        t.stop()
+        self.assertFalse(t.thread.is_alive())
+        self.assertFalse(t.notify(2))                 # zaten silinmiş
+
+
 class Uyum(unittest.TestCase):
     """Android'deki karşılıklar (Extras.kt) PC ile aynı mı? Kotlin yazı olarak okunur."""
     with open(os.path.join(ta.KOK, "android", "app", "src", "main", "java", "com", "agmaskotu", "Extras.kt"), encoding="utf-8") as _f:

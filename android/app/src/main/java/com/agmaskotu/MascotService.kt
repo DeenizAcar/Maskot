@@ -97,6 +97,7 @@ class MascotService : Service() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         cfg = AppState.config(this)
         extras = Extras(this)
+        startAsForeground()                                   // ayarlar okundu: düğmeleriyle yenile
         density = resources.displayMetrics.density
         k = max(5, (3.06f * density).roundToInt()) / 5f   // fizik hızı: boyut ayarından bağımsız
         sizeName = cfg.size
@@ -178,7 +179,10 @@ class MascotService : Service() {
         else -> null
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (running) extras.onAction(intent?.action)          // bildirimdeki düğmeler
+        return START_STICKY
+    }
 
     override fun onDestroy() {
         val was = running
@@ -201,7 +205,7 @@ class MascotService : Service() {
         super.onDestroy()
     }
 
-    private fun startAsForeground() {
+    fun startAsForeground() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("maskot", "Maskot", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
@@ -215,6 +219,9 @@ class MascotService : Service() {
             .setContentTitle("Ağ Maskotu çalışıyor")
             .setContentText("Ayarlar için dokun")
             .setContentIntent(open)
+            .apply { if (this@MascotService::extras.isInitialized) this@MascotService.extras.actions().forEach { (label, action) ->
+                addAction(Notification.Action.Builder(null as Icon?, label, PendingIntent.getService(this@MascotService, 0,
+                    Intent(this@MascotService, MascotService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE)).build()) } }
             .addAction(Notification.Action.Builder(null as Icon?, "Kapat", exit).build())
             .setOngoing(true)
             .build()
@@ -308,7 +315,12 @@ class MascotService : Service() {
         try { wm.addView(v, lp); fsProbe = v } catch (_: Exception) {}
     }
 
-    private fun setFullscreen(fs: Boolean) {
+    private var fullscreen = false
+
+    private fun setFullscreen(on: Boolean) { fullscreen = on; updateHidden() }
+
+    fun updateHidden() {
+        val fs = fullscreen || extras.hidden
         if (fs == fsHidden) return
         fsHidden = fs
         val vis = if (fs) View.INVISIBLE else View.VISIBLE

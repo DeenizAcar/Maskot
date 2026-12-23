@@ -3538,7 +3538,11 @@ class App:
         self.monitor_check += 1
         if self.monitor_check % 6 == 0:               # 3 sn'de bir
             self.watch_monitors()
-        fs = fullscreen_active() or screen_locked()   # kilitliyken gelen mesaj da kilit açılınca söylenir
+        self.update_hidden()
+        self.root.after(500, self.check_fullscreen)
+
+    def update_hidden(self):
+        fs = self.extras.hidden or fullscreen_active() or screen_locked()   # kilitliyken gelen mesaj da kilit açılınca söylenir
         if fs != self.fs_hidden:
             self.fs_hidden = fs
             for m in self.mascots:                    # pencere gizlenince bırakma olayı gelmez
@@ -3549,7 +3553,6 @@ class App:
                 except tk.TclError:
                     pass
             self.wake()
-        self.root.after(500, self.check_fullscreen)
 
     # ---------------------------------------------------- otomatik güncelleme
     @staticmethod
@@ -4144,6 +4147,7 @@ class App:
                 elif t == "_cloud_mascot":
                     self.on_cloud_mascot(msg["ev"], msg["paths"], msg["tmp"])
                 elif t == "_show":                # "zaten açık": ayarları öne getir
+                    self.extras.set_hidden(False)
                     if not self.own.away:
                         self.toast(self.own, "Buradayım! Zaten açığım :)", 3000)
                     self.open_settings(self.own)
@@ -5741,12 +5745,133 @@ class ClaudeNews:
         a.toast(o, text, 6000)
 
 
+# ---- görev çubuğu simgesi (Y-11)
+WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, _P, _U, ctypes.c_size_t, ctypes.c_ssize_t)
+
+
+class WNDCLASS(ctypes.Structure):
+    _fields_ = [("style", _U), ("lpfnWndProc", WNDPROC), ("cbClsExtra", _I), ("cbWndExtra", _I), ("hInstance", _P),
+                ("hIcon", _P), ("hCursor", _P), ("hbrBackground", _P), ("lpszMenuName", ctypes.c_wchar_p),
+                ("lpszClassName", ctypes.c_wchar_p)]
+
+
+class NOTIFYICONDATA(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint32), ("hWnd", _P), ("uID", _U), ("uFlags", _U), ("uCallbackMessage", _U),
+                ("hIcon", _P), ("szTip", ctypes.c_wchar * 128), ("dwState", ctypes.c_uint32),
+                ("dwStateMask", ctypes.c_uint32), ("szInfo", ctypes.c_wchar * 256), ("uVersion", _U),
+                ("szInfoTitle", ctypes.c_wchar * 64), ("dwInfoFlags", ctypes.c_uint32), ("guidItem", ctypes.c_byte * 16),
+                ("hBalloonIcon", _P)]
+
+
+for _dll, _name, _res, _args in (
+        (U32, "RegisterClassW", ctypes.c_ushort, [_P]), (U32, "RegisterWindowMessageW", _U, [ctypes.c_wchar_p]),
+        (U32, "CreateWindowExW", _P, [ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32, _I, _I, _I, _I,
+                                      _P, _P, _P, _P]),
+        (U32, "DefWindowProcW", ctypes.c_ssize_t, [_P, _U, ctypes.c_size_t, ctypes.c_ssize_t]),
+        (U32, "GetMessageW", _I, [_P, _P, _U, _U]), (U32, "DispatchMessageW", ctypes.c_ssize_t, [_P]),
+        (U32, "PostMessageW", _I, [_P, _U, ctypes.c_size_t, ctypes.c_ssize_t]), (U32, "PostQuitMessage", None, [_I]),
+        (U32, "DestroyWindow", _I, [_P]), (U32, "SetForegroundWindow", _I, [_P]), (U32, "GetCursorPos", _I, [_P]),
+        (U32, "LoadImageW", _P, [_P, ctypes.c_wchar_p, _U, _I, _I, _U]), (U32, "LoadIconW", _P, [_P, _P]),
+        (U32, "CreatePopupMenu", _P, []), (U32, "DestroyMenu", _I, [_P]),
+        (U32, "AppendMenuW", _I, [_P, _U, ctypes.c_size_t, ctypes.c_wchar_p]),
+        (U32, "TrackPopupMenu", _I, [_P, _U, _I, _I, _I, _P, _P]),
+        (K32, "GetModuleHandleW", _P, [_P]), (SHELL32, "Shell_NotifyIconW", _I, [ctypes.c_uint32, _P])):
+    _fn = getattr(_dll, _name)
+    _fn.restype, _fn.argtypes = _res, _args
+
+
+class Tray:
+    """Görev çubuğundaki simge. Kendi iş parçacığında bekler (boştayken hiç iş yapmaz); seçilen işi ana döngüye yollar."""
+    CALLBACK, CLICK, MENU, CLOSE, DESTROY = 0x8001, 0x0202, 0x0205, 0x0010, 0x0002      # WM_APP+1, WM_LBUTTONUP, WM_RBUTTONUP...
+
+    def __init__(self, app, icon):
+        self.app, self.icon, self.hwnd, self.ready = app, icon, None, threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        try:
+            self.proc = WNDPROC(self.on_message)               # başvurusu tutulmazsa silinir, program çöker
+            inst = K32.GetModuleHandleW(None)
+            name = f"AgMaskotuSimge{id(self)}"
+            U32.RegisterClassW(ctypes.byref(WNDCLASS(lpfnWndProc=self.proc, hInstance=inst, lpszClassName=name)))
+            self.restarted = U32.RegisterWindowMessageW("TaskbarCreated")      # Gezgin yeniden başladı: simge yeniden eklenir
+            self.hwnd = U32.CreateWindowExW(0, name, "Ağ Maskotu", 0, 0, 0, 0, 0, None, None, inst, None)
+            size = U32.GetSystemMetrics(49)                    # SM_CXSMICON
+            self.hicon = U32.LoadImageW(None, self.icon, 1, size, size, 0x10) or U32.LoadIconW(None, 32512)
+            self.notify(0)
+        finally:
+            self.ready.set()
+        msg = (ctypes.c_byte * 64)()
+        while self.hwnd and U32.GetMessageW(msg, None, 0, 0) > 0:
+            U32.DispatchMessageW(msg)
+
+    def notify(self, action):
+        """action: 0 ekle, 2 sil."""
+        d = NOTIFYICONDATA(hWnd=self.hwnd, uID=1, uFlags=1 | 2 | 4, uCallbackMessage=self.CALLBACK, hIcon=self.hicon,
+                           szTip="Ağ Maskotu")
+        d.cbSize = ctypes.sizeof(d)
+        return bool(SHELL32.Shell_NotifyIconW(action, ctypes.byref(d)))
+
+    def on_message(self, hwnd, msg, wp, lp):
+        try:
+            if msg == self.CALLBACK and lp & 0xFFFF == self.CLICK:
+                self.do(self.app.extras.tray_click)
+            elif msg == self.CALLBACK and lp & 0xFFFF == self.MENU:
+                self.menu(hwnd)
+            elif msg == self.restarted:
+                self.notify(0)
+            elif msg == self.CLOSE:
+                self.notify(2)
+                U32.DestroyWindow(hwnd)
+            elif msg == self.DESTROY:
+                U32.PostQuitMessage(0)
+            else:
+                return U32.DefWindowProcW(hwnd, msg, wp, lp)
+        except Exception as e:
+            print("simge hatası:", repr(e), file=sys.stderr)
+        return 0
+
+    def do(self, fn):
+        # pencere açan işler (ask, ayarlar) döngünün dışında çalışsın: açıkken maskotlar donmasın
+        self.app.inbox.put({"type": "_call", "fn": lambda: self.app.root.after(0, fn)})
+
+    def build(self, items, jobs):
+        menu = U32.CreatePopupMenu()
+        for item in items:
+            if item is None:
+                U32.AppendMenuW(menu, 0x800, 0, None)
+            elif isinstance(item[1], list):
+                U32.AppendMenuW(menu, 0x10, self.build(item[1], jobs), item[0])
+            else:
+                jobs.append(item[1])
+                U32.AppendMenuW(menu, 0 if item[1] else 1, len(jobs), item[0])
+        return menu
+
+    def menu(self, hwnd):
+        jobs, at = [], POINT()
+        menu = self.build(self.app.extras.tray_menu(), jobs)
+        U32.GetCursorPos(ctypes.byref(at))
+        U32.SetForegroundWindow(hwnd)                          # yoksa dışarı tıklayınca kapanmaz
+        n = U32.TrackPopupMenu(menu, 0x100 | 0x80 | 0x2, at.x, at.y, 0, hwnd, None)
+        U32.DestroyMenu(menu)
+        if n and jobs[n - 1]:
+            self.do(jobs[n - 1])
+
+    def stop(self):
+        self.ready.wait(3)
+        if self.hwnd:
+            U32.PostMessageW(self.hwnd, self.CLOSE, 0, 0)
+            self.thread.join(3)
+
+
 class Extras:
     """App'in yeni özellikleri: tıklama, döngüdeki küçük işler, çıkış denetimi."""
 
     def __init__(self, app):
         self.app = app
         self.quick = None             # açık hızlı mesaj kutusu
+        self.hidden = False           # görev çubuğundaki simgeden gizlendi (yeniden açılışta görünür)
         self.click_timer = None
         self.showing = 0              # baloncukta gösterilmekte olan saklı mesaj sayısı (held'in başından)
         self.held = [dict(h, paths=[]) for h in app.cfg["quiet_held"]]     # sessizken gelenler, geliş sırasıyla
@@ -5781,7 +5906,7 @@ class Extras:
     def look(self, m):
         """Maskotun ek görünümü (aynı değer aynı resim demektir); yoksa None."""
         parts = []
-        if m.is_own and self.quiet():
+        if m.is_own and self.timed():
             parts.append("moon")
         return tuple(parts) or None
 
@@ -5808,6 +5933,35 @@ class Extras:
         elif not (a.settings or a.bubble or a.project or a.own.away or a.own.dragging or a.own.say_to
                   or not a.cfg["contacts"]):
             self.quick = QuickBox(a)
+
+    # ---- görev çubuğu simgesi (Y-11)
+    def set_hidden(self, on):
+        """Maskotu (ve misafirleri, şeritleri) gizler ya da geri getirir. Gizliyken gelenler sessizce bekler."""
+        if on != self.hidden:
+            self.hidden = on
+            self.app.update_hidden()
+
+    def tray_menu(self):
+        """Simgenin menüsü: (yazı, iş); alt menüde iş yerine liste; çizgi None; iş None ise soluk."""
+        a, on = self.app, not self.hidden
+        quiet = ("Sessizliği bitir", self.quiet_end) if self.timed() else (
+            "Rahatsız etme", [(label, lambda n=n: self.quiet_for(n)) for n, label in QUIET_CHOICES])
+        return [("Maskotu gizle" if on else "Maskotu göster", lambda: self.set_hidden(on)), None,
+                ("Mesaj yaz…", self.write), ("Panodakini yedir", self.feed_clipboard if on else None), None,
+                quiet, None,
+                ("Ayarlar…", lambda: a.open_settings(a.own)), ("Çık", a.quit)]
+
+    def tray_click(self):
+        if self.hidden:
+            self.set_hidden(False)
+        else:
+            self.app.open_settings(self.app.own)
+
+    def write(self):
+        self.set_hidden(False)
+        self.open_quick()
+        if not self.quick:                                 # maskot gezmede, kimse ekli değil...
+            self.app.open_settings(self.app.own, tab="Mesaj")
 
     # ---- son gelenler (Y-09)
     def log_saved(self, saved):
@@ -5917,6 +6071,10 @@ class Extras:
 
     # ---- rahatsız etme: gelen misafir kapıda durdurulur, getirdiği saklanır, kendisi hemen evine yollanır
     def quiet(self):
+        """Gelenler bekletilsin mi: süreli sessizlik ya da maskot gizli."""
+        return self.hidden or self.timed()
+
+    def timed(self):
         return time.time() < self.app.cfg["quiet_until"] < time.time() + QUIET_MAX      # saat geri alınırsa takılmasın
 
     def quiet_for(self, minutes):
@@ -6142,7 +6300,7 @@ class ExtraPage:
             w.destroy()
         x = self.app.extras
 
-        if x.quiet():
+        if x.timed():
             until = time.strftime("%H:%M", time.localtime(self.app.cfg["quiet_until"]))
             tk.Label(self.quiet_row, text=f"Saat {until} olana kadar sessiz", bg=UI_BG, fg=UI_ACCENT_DARK,
                      font=UI_BOLD).pack(side="left", padx=(0, 10))
@@ -6221,8 +6379,10 @@ def main():
         root.iconbitmap(default=icon)             # tüm pencereler (ayarlar, onaylar) bu ikonu alır
     if not TkinterDnD:
         messagebox.showwarning("Ağ Maskotu", "Dosya sürüklemek için:  py -m pip install tkinterdnd2")
-    App(root, cfg_path)
+    app = App(root, cfg_path)
+    tray = Tray(app, icon)
     root.mainloop()
+    tray.stop()                                   # simge ortada kalmasın
 
 
 if __name__ == "__main__":
