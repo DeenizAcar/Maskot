@@ -107,6 +107,7 @@ def setUpModule():
     m.fetch_latest_release = kapali
     m.websocket = None                         # bulut döngüsü kendiliğinden bağlanmasın
     m.CLAUDE_OCR = False
+    m.RETRY_WAITS = (0.05, 0.05)
     m.play_sound = lambda ad: None
     m.fullscreen_active = lambda: False
     m.project_tools_ready = lambda: False
@@ -480,7 +481,7 @@ class TestUygulama(UygulamaTaban):
         a.own.hide()
         self.don(0.8)
         asil = time.time
-        m.time = types.SimpleNamespace(**{k: getattr(time, k) for k in ("sleep", "strftime", "localtime")},
+        m.time = types.SimpleNamespace(**{k: getattr(time, k) for k in ("sleep", "strftime", "localtime", "perf_counter")},
                                        time=lambda: asil() + 3600)            # bir saat sonra, arkadaş hâlâ kapalı
         try:
             self.assertTrue(self.don(3, lambda: not a.own.away), "1 saat sonra bile maskot yok")
@@ -884,7 +885,7 @@ class TestYardimcilar(Taban):
         for ad in ("save_files", "unpack"):
             if hasattr(m.App, ad):
                 setattr(a, ad, types.MethodType(getattr(m.App, ad), a))
-        yol = a.save_files([self.dosya("kur.exe", b"MZ")])[0]
+        yol = a.save_files([self.dosya("kur.exe", b"MZ")])[0][0]
         self.assertTrue(os.path.exists(yol + ":Zone.Identifier"))
 
 

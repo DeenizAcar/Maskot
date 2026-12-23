@@ -79,6 +79,9 @@ CLOUD_URL = "https://maskot-bulut.debateastranger.workers.dev"   # server/ klas�
 CLOUD_SEND_TIMEOUT = 300      # internetten giden maskot bu kadar sn içinde teslim alınmazsa geri döner
 SLOW_NET = 100_000            # ... artı dosyaların yavaş (bayt/sn) bir internetle inme süresi
 MAX_LINE = 4 * 1024 * 1024    # ağdan gelen tek satırlık mesaj en çok bu kadar bayt
+RETRY_WAITS = (2, 5)          # kopan indirme ve onay bu aralarla (sn) yeniden denenir
+AWAY_OFFLINE = 120            # maskotum arkadaştayken onun programı bu kadar sn kapalı kalırsa eve döner
+AWAY_MAX = 45 * 60            # ne olursa olsun bu kadar sn sonra eve döner
 PING_EVERY = 4                # aynı ağdaki kişi açık mı diye bu kadar sn'de bir bakılır
 MAX_CALLS, MAX_CALLS_IP = 64, 8   # aynı anda açık gelen bağlantı (toplam, bir IP'den)
 
@@ -100,6 +103,7 @@ HIDDEN_MS = 250           # hiçbiri görünmüyorken (gezmede, tam ekran, oturu
 SLACK = 120               # maskot penceresinin yanlardaki payı: yürürken pencere değil, içindeki resim kayar
 IMAGES_MAX = 64           # saklanan maskot resmi (poz) sayısı
 TRANSPARENT = "#010203"   # bu renk pencerede görünmez olur
+PORTAL_TOP = 48           # şerit köşeden bu kadar aşağıda başlar: büyütülmüş pencerenin X düğmesi oradadır
 PORTAL_W = 4              # kenar şeridinin kalınlığı
 
 # Maskot renkleri: ad → (ayarlarda görünen ad, gövde, göz, ağız içi)
@@ -419,6 +423,77 @@ def unzip_folder(src, folder):
     return dest
 
 
+def is_received(path):
+    """Arkadaştan gelip geçici klasörde bekleyen dosya mı (kullanıcının kendi dosyası değil)?"""
+    folder = os.path.basename(os.path.dirname(path))
+    return folder.startswith("maskot_") and not folder.startswith("maskot_out_")
+
+
+def unreadable(paths):
+    """Gönderilecek dosyalardan biri silinmiş ya da açılamıyorsa nedeni, yoksa None."""
+    for p in paths:
+        try:
+            with open(p, "rb"):
+                pass
+        except OSError:
+            return f"{os.path.basename(p)} okunamadı"
+    return None
+
+
+# Gelen dosyalar sahne bitene dek geçici klasörde durur. Program o arada kapanırsa sonraki açılışta
+# kurtarılsınlar diye, eksiksiz inen her klasörün yanına "<klasör>.json" notu bırakılır.
+OWNER_ID = ""              # bu kurulum: aynı bilgisayardaki başka kopyanın dosyalarını alma
+
+
+def keep_note(tmp, folders):
+    if tmp:
+        with open(tmp + ".json", "w", encoding="utf-8") as f:
+            json.dump({"id": OWNER_ID, "folders": [os.path.basename(p) for p in folders]}, f)
+
+
+def discard(paths):
+    """Kabul edilmeyen gelen dosyaları siler (yalnızca aktarımın geçici klasöründekileri)."""
+    for p in paths:
+        RECEIVED_FOLDERS.discard(p)
+        folder = os.path.dirname(p)
+        if os.path.basename(folder).startswith("maskot_"):
+            shutil.rmtree(folder, ignore_errors=True)
+            if os.path.exists(folder + ".json"):
+                os.remove(folder + ".json")
+
+
+def drop_empty(folder):
+    """Boşalan geçici aktarım klasörünü ve notunu siler."""
+    if os.path.basename(folder).startswith("maskot_") and not os.listdir(folder):
+        os.rmdir(folder)
+        if os.path.exists(folder + ".json"):
+            os.remove(folder + ".json")
+
+
+def left_behind():
+    """Önceki oturumdan teslim edilmeden kalan dosyalar. Eski, boş ve bizim yaptığımız artıkları da temizler."""
+    found, root, old = [], tempfile.gettempdir(), time.time() - 2 * 86400
+    for name in os.listdir(root):
+        path = os.path.join(root, name)
+        try:
+            if re.fullmatch(r"maskot_[a-z0-9_]{8}\.json", name):
+                with open(path, encoding="utf-8") as f:
+                    note = json.load(f)
+                if note["id"] != OWNER_ID:
+                    continue
+                files = [os.path.join(path[:-5], n) for n in os.listdir(path[:-5])]
+                RECEIVED_FOLDERS.update(p for p in files if os.path.basename(p) in note["folders"])
+                found += files
+            elif os.path.getmtime(path) < old:
+                if re.fullmatch(r"maskot_out_[a-z0-9_]{8}", name):
+                    shutil.rmtree(path, ignore_errors=True)      # gönderilmiş zip/.txt kopyaları
+                elif re.fullmatch(r"maskot_[a-z0-9_]{8}", name):
+                    os.rmdir(path)                               # yalnızca boşsa silinir
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return found
+
+
 PROGRESS = {}              # süren gönderimler: token → [giden bayt, toplam, başlangıç, kime]
 
 
@@ -447,6 +522,7 @@ def forget_made(paths):
             FOLDER_ZIPS.discard(p)
             try:
                 os.remove(p)
+                os.rmdir(os.path.dirname(p))      # boşalan geçici klasörü
             except OSError:
                 pass
 
@@ -456,7 +532,7 @@ def zip_folder(folder):
     name = os.path.basename(os.path.normpath(folder)) or "klasor"
     tmp = tempfile.mkdtemp(prefix="maskot_out_")
     dest = os.path.join(tmp, name + ".zip")
-    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as z:
         for base, dirs, files in os.walk(folder):
             rel = os.path.relpath(base, folder)
             if rel != "." and not files and not dirs:
@@ -778,7 +854,8 @@ def load_config(path):
         cfg["port"] = DEFAULT_PORT
     items = cfg.get("contacts")           # [{"name": "Ali", "addr": "192.168.1.20:5050"}]
     cfg["contacts"] = [c for c in (items if isinstance(items, list) else [])
-                       if isinstance(c, dict) and isinstance(c.get("name"), str) and c["name"]]
+                       if isinstance(c, dict) and isinstance(c.get("name"), str) and c["name"]
+                       and (isinstance(c.get("addr"), str) or isinstance(c.get("cloud"), str))]
     cfg.setdefault("right", None)         # sağa atınca giden kişinin adı
     cfg.setdefault("left", None)
     cfg.setdefault("bubble", False)       # "yeni proje" baloncuğu kendiliğinden çıksın mı (varsayılan: hayır)
@@ -793,9 +870,9 @@ def load_config(path):
         cfg["color"] = cfg["color"].lower()
         if cfg["color"] not in cfg["colors"]:
             cfg["colors"] = [cfg["color"]] + cfg["colors"][:CUSTOM_COLORS_MAX - 1]
-    if cfg.get("size") not in SIZES:
+    if not isinstance(cfg.get("size"), str) or cfg["size"] not in SIZES:
         cfg["size"] = DEFAULT_SIZE        # maskotların bu ekrandaki boyutu
-    if cfg.get("hat") not in HATS:
+    if not isinstance(cfg.get("hat"), str) or cfg["hat"] not in HATS:
         cfg["hat"] = DEFAULT_HAT
     if not isinstance(cfg.get("name"), str):
         cfg["name"] = ""                  # maskotun adı
@@ -883,6 +960,20 @@ def parse_addr(text, default_port=DEFAULT_PORT):
         host, port = text.rsplit(":", 1)
         return host.strip(), int(port)
     return text, default_port
+
+
+def valid_addr(text):
+    """Kişi formundaki adres: IPv4 ya da makine adı, isteğe bağlı port."""
+    try:
+        host, port = parse_addr(text)
+    except ValueError:
+        return False
+    if re.fullmatch(r"[\d.]+", host):
+        parts = host.split(".")
+        ok = len(parts) == 4 and all(p and int(p) < 256 for p in parts)
+    else:
+        ok = len(host) < 254 and re.fullmatch(r"[\w-]{1,63}(\.[\w-]{1,63})*", host)
+    return bool(ok) and 0 < port < 65536
 
 
 def peer_addr(contact):
@@ -1228,11 +1319,11 @@ def set_autostart(on):
 
 
 def version_tuple(text):
-    """"v0.10" → (0, 10): sürümleri sayı olarak karşılaştırmak için."""
-    parts = []
-    for p in str(text).strip().lstrip("vV").split("."):
-        digits = "".join(ch for ch in p if ch.isdigit())
-        parts.append(int(digits) if digits else 0)
+    """"v0.10" → (0, 10): sürümleri sayı olarak karşılaştırmak için ("0.8.8.0" ve "0.8.8-1", 0.8.8 sayılır)."""
+    m = re.match(r"\s*v?(\d+(?:\.\d+)*)", str(text), re.I)
+    parts = [int(p) for p in m.group(1).split(".")] if m else [0]
+    while len(parts) > 1 and not parts[-1]:
+        parts.pop()
     return tuple(parts)
 
 
@@ -1264,6 +1355,9 @@ def download(url, dest, expected_size):
         shutil.copyfileobj(r, out, 65536)
     if expected_size and os.path.getsize(dest) != expected_size:
         raise OSError("indirilen dosya eksik")
+    with open(dest, "rb") as f:
+        if f.read(2) != b"MZ":
+            raise OSError("indirilen dosya bir program değil")
 
 
 def sprite_window(root, rows, colors, scale):
@@ -1284,6 +1378,29 @@ def sprite_window(root, rows, colors, scale):
 
 
 # ---------------------------------------------------------------- ağ
+def read_line(conn, limit, seconds):
+    """(satır, artan baytlar). Süre toplamdır: damla damla gönderen bekletemez. Satır bitmediyse satır boştur."""
+    end, buf = time.time() + seconds, bytearray()
+    while len(buf) < limit:
+        left = end - time.time()
+        if left <= 0:
+            break
+        conn.settimeout(left)
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        at = chunk.find(b"\n")
+        if at >= 0:
+            return bytes(buf + chunk[:at + 1]), chunk[at + 1:]
+        buf += chunk
+    return b"", b""
+
+
+def without_private(msg):
+    """"_" ile başlayan alanları program kendisi ekler (_home, _paths...); ağdan geleni sayılmaz."""
+    return {k: v for k, v in msg.items() if not k.startswith("_")}
+
+
 class Network:
     """Hem sunucu (gelen maskotları dinler) hem istemci (maskot gönderir)."""
 
@@ -1294,6 +1411,7 @@ class Network:
         self.peers = {"left": None, "right": None}
         self.online = {"left": False, "right": False}
         self.peer_version = {}            # (host, port) → "0.3" gibi; eskiyse "≤0.2"
+        self.names = {}                   # makine adı → son görülen IP ("ali-pc" gibi eklenen kişiler)
         self.calls, self.lock = {}, threading.Lock()      # açık gelen bağlantılar: ip → sayı
         threading.Thread(target=self._serve, daemon=True).start()
         threading.Thread(target=self._ping_loop, daemon=True).start()
@@ -1338,15 +1456,14 @@ class Network:
     def _handle(self, conn, ip):
         tmp, folders = None, []
         with conn:
-            conn.settimeout(10)
             try:
-                f = conn.makefile("rb")
-                line = f.readline(MAX_LINE)
-                if not line.endswith(b"\n"):       # çok uzun ya da yarım
+                line, rest = read_line(conn, MAX_LINE, 10)
+                if not line:                      # çok uzun ya da yarım
                     return
                 msg = clean(json.loads(line.decode("utf-8")))
                 if not isinstance(msg, dict):
                     return
+                msg = without_private(msg)
                 if msg.get("type") == "ping":     # sürümümüzü bildir (eski sürümler okumaz, sorun değil)
                     conn.sendall((json.dumps({"type": "pong", "v": PROTOCOL_VERSION,
                                               "app": APP_VERSION}) + "\n").encode("utf-8"))
@@ -1371,7 +1488,7 @@ class Network:
                         left = int(info.get("size", 0))
                         with open(path, "wb") as out:
                             while left > 0:
-                                chunk = f.read(min(65536, left))
+                                chunk, rest = (rest[:left], rest[left:]) if rest else (conn.recv(min(262144, left)), b"")
                                 if not chunk:
                                     raise OSError("bağlantı yarıda kesildi")
                                 out.write(chunk)
@@ -1381,6 +1498,7 @@ class Network:
                             folders.append(path)
                 conn.sendall(b"ok\n")
                 RECEIVED_FOLDERS.update(folders)
+                keep_note(tmp, folders)
                 msg.update(_from=ip, _sender=sender, _paths=paths)
                 self.inbox.put(msg)
             except Exception:                 # ağdan her şey gelebilir (iç içe JSON, sonsuz boyut...)
@@ -1407,7 +1525,8 @@ class Network:
 
     def send_mascot(self, addr, msg, paths, token):
         def run():
-            self.inbox.put({"type": "_sent", "token": token, "ok": self.send_direct(addr, msg, paths, token=token)})
+            ok = self.send_direct(addr, msg, paths, token=token)
+            self.inbox.put({"type": "_sent", "token": token, "ok": ok, "why": None if ok else unreadable(paths)})
         threading.Thread(target=run, daemon=True).start()
 
     def _ping_loop(self):
@@ -1421,8 +1540,9 @@ class Network:
                     with socket.create_connection(addr, timeout=1) as s:
                         s.sendall(b'{"type": "ping"}\n')
                         self.online[side] = True
+                        self.names[addr[0]] = s.getpeername()[0]
                         try:                      # yeni sürümler pong döner, eskiler kapatır
-                            reply = json.loads(s.makefile("rb").readline(4096) or b"{}")
+                            reply = json.loads(read_line(s, 4096, 1)[0] or b"{}")
                             self.peer_version[addr] = clean(str(reply.get("app") or "≤0.2"))[:20]
                         except (OSError, ValueError, AttributeError):
                             self.peer_version[addr] = "≤0.2"
@@ -1435,6 +1555,16 @@ class Network:
                     break
 
 
+def open_url(req, timeout):
+    """Sunucumuza istek. Yönlendirme izlenmez: gizli anahtar başka bir adrese gitmesin."""
+    import urllib.request
+
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a):
+            return None
+    return urllib.request.build_opener(Stay).open(req, timeout=timeout)
+
+
 class Cloud:
     """İnternet üzerinden eşleşme ve gönderim (IP gerekmez, farklı ağlar arasında çalışır).
 
@@ -1443,14 +1573,16 @@ class Cloud:
     doğrudan gider; sunucu sadece aracı olur."""
 
     def __init__(self, cfg, port, inbox):
-        self.url = (cfg.get("server") or CLOUD_URL).rstrip("/")
+        server = cfg.get("server")
+        self.url = (server if isinstance(server, str) and server else CLOUD_URL).rstrip("/")
         self.id, self.token = cfg["id"], cfg["token"]
         self.port, self.inbox = port, inbox
-        self.name = (cfg.get("my_name") or os.environ.get("USERNAME") or socket.gethostname())[:40]
+        self.name = str(cfg.get("my_name") or os.environ.get("USERNAME") or socket.gethostname())[:40]
         self.connected = False
         self.online = {}              # arkadaş kimliği → çevrimiçi mi
         self.lan = {}                 # aynı ağdaysak arkadaşın yerel adresi → (ip, port)
         self.waiting = {}             # msgId → token: karşı taraf teslim alınca "_sent" olur
+        self.taken = {}               # gelen maskotlar: msgId → sonuç (None: iniyor)
         self.lock = threading.Lock()
         if websocket:
             threading.Thread(target=self._loop, daemon=True).start()
@@ -1472,7 +1604,7 @@ class Cloud:
             h["Content-Length"] = str(length)
         req = urllib.request.Request(self.url + path, data=data, method=method, headers=h)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with open_url(req, timeout) as r:
                 status, raw = r.status, r.read()
         except urllib.error.HTTPError as e:
             status, raw = e.code, b""
@@ -1509,7 +1641,7 @@ class Cloud:
                 asked = time.time()
                 status, r = self.request("GET", "/friends")
                 if status == 200:
-                    self.inbox.put({"type": "_cloud", "ev": {"type": "friends", "friends": r["friends"],
+                    self.inbox.put({"type": "_cloud", "ev": {"type": "friends", "friends": r.get("friends"),
                                                              "at": asked}})
                 self.connected = True
                 self.inbox.put({"type": "_cloud", "ev": {"type": "connected"}})
@@ -1574,17 +1706,27 @@ class Cloud:
             if token:
                 self.inbox.put({"type": "_sent", "token": token, "ok": bool(ev.get("ok"))})
         elif t == "mascot":
+            mid = ev.get("msgId")
+            if mid in self.taken:                    # onayımız kaybolmuş, sunucu yeniden yolladı: ikizi olmasın
+                if self.taken[mid] is not None:
+                    self.ack(mid, self.taken[mid])
+                return
+            self.taken[mid] = None
+            while len(self.taken) > 200:
+                del self.taken[next(iter(self.taken))]
             threading.Thread(target=self._download, args=(ev,), daemon=True).start()
         elif t in ("paired", "unpaired"):
             self.inbox.put({"type": "_cloud", "ev": ev})
 
     # --- alma
     def _download(self, ev):
-        tmp = tempfile.mkdtemp(prefix="maskot_")
-        paths, folders = [], []
+        tmp, paths, folders = None, [], []
         try:
+            ev["msg"] = without_private(ev["msg"])
             files = ev["msg"].get("files") or []
-            if sum(int(i.get("size") or 0) for i in files) > shutil.disk_usage(tmp).free:
+            if files:
+                tmp = tempfile.mkdtemp(prefix="maskot_")
+            if files and sum(int(i.get("size") or 0) for i in files) > shutil.disk_usage(tmp).free:
                 raise OSError("diskte yer yok")
             for i, info in enumerate(files):
                 path = unique_path(tmp, safe_name(info.get("name", "")))
@@ -1594,20 +1736,22 @@ class Cloud:
                     folders.append(path)
         except Exception as e:
             print("dosya indirilemedi:", repr(e), file=sys.stderr)
-            shutil.rmtree(tmp, ignore_errors=True)
+            if tmp:
+                shutil.rmtree(tmp, ignore_errors=True)
             self.ack(ev.get("msgId"), False)
             return
         RECEIVED_FOLDERS.update(folders)
+        keep_note(tmp, folders)
         self.inbox.put({"type": "_cloud_mascot", "ev": ev, "paths": paths, "tmp": tmp})
 
     def _fetch(self, path, dest, size):
         """Dosyayı indirir. Bağlantı koparsa iki kez daha dener; boyutu tutmayan dosya sağlam sayılmaz."""
         import http.client
         import urllib.request
-        for wait in (2, 5, None):
+        for wait in (*RETRY_WAITS, None):
             try:
                 req = urllib.request.Request(self.url + path, headers=self.headers())
-                with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as out:
+                with open_url(req, 60) as r, open(dest, "wb") as out:
                     shutil.copyfileobj(r, out, 256 * 1024)
                 if size is not None and os.path.getsize(dest) != size:
                     raise OSError("dosya eksik indi")
@@ -1619,8 +1763,9 @@ class Cloud:
 
     def ack(self, msg_id, ok):
         """Teslim aldığımızı bildirir; ulaşmazsa gönderenin maskotu boşuna geri döner, o yüzden yeniden dener."""
+        self.taken[msg_id] = ok
         def run():
-            for wait in (2, 5, 15, 30, 0):
+            for wait in (*RETRY_WAITS, 15, 30, 0):
                 status, _ = self.request("POST", "/ack", {"msgId": msg_id, "ok": ok})
                 if 0 < status < 500:
                     return
@@ -1651,7 +1796,7 @@ class Cloud:
         try:
             files = file_infos(paths)
         except OSError:
-            return "dosya okunamadı"
+            return unreadable(paths) or "dosya okunamadı"
         status, r = self.request("POST", "/send/begin", {"to": to, "msg": dict(msg, files=files)})
         mid = r.get("msgId")
         if status != 200 or not mid:
@@ -1712,6 +1857,8 @@ class Mascot:
         self.say_bubble = None
         self.drawn = None             # ekrandaki görünüm (poz); aynıysa yeniden çizilmez
         self.drawn_at = None          # pencerenin ekrandaki yeri
+        self.sent = []                # yolda giden dosyalar (o sırada yutulan yenileri karışmasın)
+        self.trip = None              # gezmedeyse: hangi arkadaşta (kişi adı)
         self.squash = 0.0             # + basık (yere çarpınca), − uzamış (zıplarken)
         self.dust = []                # yere inince kalkan toz: [x, y, vx, vy, ömür] (pencere içinde)
         self.glance_dir, self.glance_until = 0, 0                # boştayken etrafa bakınma
@@ -1723,6 +1870,7 @@ class Mascot:
         self.win.withdraw()
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
+        self.win.protocol("WM_DELETE_WINDOW", lambda: app.root.after(0, app.quit))       # Alt+F4: sorarak çık
         self.canvas = tk.Canvas(self.win, highlightthickness=0, cursor="hand2")
         self.canvas.place(x=0, y=0, relwidth=1, relheight=1)
         self.canvas.bind("<ButtonPress-1>", self.on_press)
@@ -1756,10 +1904,12 @@ class Mascot:
         self.chute_t = 0
 
         self.files = []               # yuttuğu dosyalar (yanakları şişer)
+        self.cargo = []               # teslim etmekte olduğu, arkadaştan gelen dosyalar
         self.held = []                # başının üstünde taşıdığı dosyalar
         self.mouth_open = False
         self.busy = False             # bir sahne oynuyor (buluşma, teslim): fare ve boşta gezme kapalı
         self.target_x = None
+        self.walk_until = 0
         self.on_arrive = None
         self.exiting_side = None      # eve dönerken bu kenardan çıkmasına izin ver
         self.deliver_pending = False  # yere inince dosyayı teslim etmeye başla
@@ -1839,6 +1989,7 @@ class Mascot:
         if self.exiting_side is None:
             x = max(a.L, min(a.R - SPRITE_W, x))
         self.target_x, self.on_arrive = x, then
+        self.walk_until = time.time() + 4 + abs(x - self.x) / 200      # yol kapalıysa (ekran basamağı) sonsuza dek uğraşma
 
     # ---------------------------------------------------- çizim
     def look_dir(self):
@@ -1873,14 +2024,14 @@ class Mascot:
             sq += 0.035 * math.sin(self.frame * 0.07)            # boştayken nefes alıp verir
         legs = 2 if self.rocket else 1 if self.walk_dir and step else 0
         carry = ("held" if self.held else "say+file" if self.say_to and self.files else
-                 "say" if self.say_to else "file" if self.files else "")
+                 "say" if self.say_to else "file" if self.files or self.cargo else "")
         if self.chute:                                           # paraşüt varken başının üstünde yer yok
             carry = ""
         air = not (self.on_ground() or self.busy or self.rocket or self.scripted or self.dragging) \
             or (self.dragging and self.air)                      # sürüklerken bırakılana kadar kalır
         self.air = air
         return (SCALE, self.color, self.hat, legs, bool(self.walk_dir and grounded and step), now < self.blink_until,
-                self.look_dir(), bool(self.files), self.mouth_open, self.rocket,
+                self.look_dir(), bool(self.files or self.cargo), self.mouth_open, self.rocket,
                 self.rocket_lit and 1 + (self.frame // 3) % 2, min(self.chute_t, 6) if self.chute else None,
                 carry, bool(carry) and (self.frame // 10) % 2, air, round(sq * 96))
 
@@ -2039,6 +2190,7 @@ class Mascot:
     def on_drop_enter(self, e):
         self.last_touch = time.time()
         if not self.busy:
+            self.walk_dir, self.vx, self.next_idle = 0, 0, time.time() + 5     # dosyadan kaçmasın
             self.mouth_open = True                    # dosya üstüne gelince ağzını açar
             self.app.wake()
         return e.action
@@ -2050,6 +2202,7 @@ class Mascot:
     def on_drop(self, e):
         self.last_touch = time.time()
         if self.busy:
+            self.mouth_open = False
             return e.action
         data = e.data or ""
         try:
@@ -2214,9 +2367,10 @@ class Mascot:
             return
 
         # sahne yürüyüşü: hedefe git, varınca haber ver
-        if self.target_x is not None and on_ground:
+        late = self.target_x is not None and self.on_arrive and time.time() > self.walk_until
+        if self.target_x is not None and (on_ground or late):
             d = self.target_x - self.x
-            if abs(d) <= 3:
+            if abs(d) <= 3 or late:
                 self.walk_dir, self.vx, self.target_x = 0, 0, None
                 cb, self.on_arrive = self.on_arrive, None
                 if cb:
@@ -2342,12 +2496,14 @@ def ui_button(parent, text, command, kind="normal", width=None):
                      "danger": (UI_BG, UI_DANGER, "#f6e3e3"),
                      "link": (parent["bg"], "#3d7fd9", parent["bg"])}[kind]
     b = tk.Label(parent, text=text, bg=bg, fg=fg, font=UI_BOLD if kind == "accent" else UI_FONT,
-                 padx=12, pady=5, cursor="hand2", highlightthickness=1 if kind == "normal" else 0,
-                 highlightbackground=UI_LINE)
+                 padx=12, pady=5, cursor="hand2", highlightthickness=1, takefocus=1, highlightcolor=UI_TEXT,
+                 highlightbackground=UI_LINE if kind == "normal" else bg)
     if width:
         b.config(width=width)
     b.bind("<Enter>", lambda e: b.config(bg=hover))
     b.bind("<Leave>", lambda e: b.config(bg=bg))
+    for key in ("<Return>", "<space>"):              # Tab ile gelinip klavyeden basılabilir
+        b.bind(key, lambda e: command())
     b.bind("<ButtonRelease-1>", lambda e: command() if b.winfo_containing(e.x_root, e.y_root) is b else None)
     return b
 
@@ -2378,6 +2534,8 @@ class Settings:
         self.app = app
         self.mascot = mascot
         cfg = app.cfg
+        self.asking = False                       # sunucudan yanıt bekleniyor
+        self.sending = None                       # yoldaki mesajın kimliği
         self.contacts = copy.deepcopy(cfg["contacts"])
         self.colors = list(cfg["colors"])         # kaydedilmiş özel renkler (çalışma kopyası)
         self.saved = self.snapshot_of(self.state_of(cfg, self.contacts))
@@ -2439,11 +2597,19 @@ class Settings:
         self.refresh()
         self.refresh_messages()
         self.on_look_change()
+        self.fit()
         self.watch_dirty()
         w.update_idletasks()
         w.geometry(f"+{w.winfo_screenwidth() // 2 - w.winfo_width() // 2}"
                    f"+{w.winfo_screenheight() // 2 - w.winfo_height() // 2}")
         w.focus_force()
+
+    def fit(self):
+        """İçerik alanı en büyük sekmeye göre: %125, %150 ölçekte de hiçbir şey kesilmesin."""
+        self.win.update_idletasks()
+        pages = self.pages.values()
+        self.content.config(width=max(500, *(p.winfo_reqwidth() for p in pages)),
+                            height=max(515, *(p.winfo_reqheight() for p in pages)))
 
     # ---------------------------------------------------- küçük parçalar
     def section(self, parent, title, sub=None, top=14):
@@ -2718,6 +2884,7 @@ class Settings:
         if color not in self.colors:
             self.colors.append(color)
             self.render_colors()
+            self.fit()
         self.pick_color(color)
 
     def delete_color(self, color):
@@ -2804,28 +2971,38 @@ class Settings:
             return
         self.msg_text.delete("1.0", "end")
         self.update_count()
+        self.sending = self.app.own.say_to["mid"]
         self.set_status(f"Maskotun mesajı {name} kişisine götürüyor…")
 
     def message_bounced(self, name, text):
-        if not self.draft():                     # mesaj kaybolmasın: kutuya geri koy
-            self.msg_text.insert("1.0", text)
-            self.update_count()
+        if self.draft():
+            self.set_status(f"{name} kişisine mesaj gitmedi; metni aşağıdaki geçmişte.", "bad")
+            return
+        self.msg_text.insert("1.0", text)        # mesaj kaybolmasın: kutuya geri koy
+        self.update_count()
+        if name in self.to_combo["values"]:
+            self.to_var.set(name)
         self.set_status(f"Mesaj {name} kişisine gitmedi; yazdığın kutuda duruyor.", "bad")
 
     def refresh_messages(self):
         lt = self.log_text
         lt.config(state="normal")
         lt.delete("1.0", "end")
+        lt.tag_delete(*[t for t in lt.tag_names() if t.startswith("link")], "link")
         log = self.app.cfg["msg_log"]
         if not log:
             lt.insert("end", "\nHenüz mesaj yok.", "empty")
         for e in log:
-            when = time.strftime("%d.%m %H:%M", time.localtime(e.get("t", 0)))
+            try:
+                when = time.strftime("%d.%m %H:%M", time.localtime(e.get("t", 0)))
+            except (TypeError, ValueError, OSError, OverflowError):
+                when = "?"
             if e.get("dir") == "out":
                 state = "✓✓ görüldü" if e.get("seen") else {True: "✓ iletildi", False: "✗ gitmedi"}.get(e.get("ok"), "gidiyor…")
                 lt.insert("end", f"Sen → {e.get('who', '?')}  ·  {when}  ·  {state}\n", "meta_out")
                 insert_linked(lt, f"{e.get('text', '')}\n", ("body_out",), self.app.open_link)
-                if e.get("ok") is True and self.msg_status.cget("text").startswith("Maskotun mesajı"):
+                if e.get("ok") is True and self.sending and e.get("id") == self.sending:
+                    self.sending = None
                     self.set_status(f"Mesaj {e.get('who')} kişisine iletildi ✓", "ok")
             else:
                 lt.insert("end", f"{e.get('who', '?')}  ·  {when}\n", "meta_in")
@@ -2945,14 +3122,14 @@ class Settings:
 
         def ok():
             n, ad = ne.get().strip(), (None if cloud else ae.get().strip())
-            if not cloud:
-                try:
-                    parse_addr(ad)
-                except ValueError:
-                    err.config(text="Adres geçersiz (ör. 192.168.1.20 veya 192.168.1.20:5050)")
-                    return
             if not n or ad == "":
                 err.config(text="Ad ve adres boş olamaz")
+                return
+            if not cloud and not valid_addr(ad):
+                err.config(text="Adres geçersiz (ör. 192.168.1.20 veya 192.168.1.20:5050)")
+                return
+            if n == self.NOBODY:
+                err.config(text="Bu ad kullanılamaz")
                 return
             if n != name and any(c["name"] == n for c in self.contacts):
                 err.config(text="Bu adla bir kişi zaten var")
@@ -3011,12 +3188,30 @@ class Settings:
             text = (f"\"{c['name']}\" ({c['addr']}) kişilerden silinsin mi?\n"
                     "Bu kişiden artık maskot ve dosya kabul edilmez.")
         if ask(self.win, "Kişiyi sil", text, "Sil", "Vazgeç"):
-            del self.contacts[i]
+            self.contacts = [x for x in self.contacts if x is not c]      # soru açıkken liste değişmiş olabilir
             self.refresh()
 
     # --- internetten eşleşme (sunucuda hemen olur; kişi hemen kaydedilir)
+    def ask_server(self, path, body, then):
+        """İstek arka planda: sunucu yavaşsa pencere ve maskotlar donmasın. then(durum, yanıt) pencere hâlâ açıksa çağrılır."""
+        if self.asking:
+            return
+        self.asking = True
+        self.cloud_label.config(text="sunucuya soruluyor…", fg=UI_MUTED)
+
+        def done(result):
+            self.asking = False
+            if self.app.settings is self:
+                self.refresh()
+                self.app.root.after(0, lambda: then(*result))      # ileti kutusu döngüyü tutmasın
+            elif path == "/pair/join" and result[0] == 200:
+                self.app.add_cloud_contact(result[1]["id"], result[1].get("name"))
+        self.app.in_background(lambda: self.app.cloud.request("POST", path, body), done)
+
     def create_code(self):
-        status, r = self.app.cloud.request("POST", "/pair/create", {"name": self.app.cloud.name})
+        self.ask_server("/pair/create", {"name": self.app.cloud.name}, self.code_created)
+
+    def code_created(self, status, r):
         if status != 200:
             messagebox.showerror("Eşleşme", f"Kod alınamadı: {r.get('error', '')}", parent=self.win)
             return
@@ -3032,7 +3227,9 @@ class Settings:
         code = self.code_form()
         if not code:
             return
-        status, r = self.app.cloud.request("POST", "/pair/join", {"code": code, "name": self.app.cloud.name})
+        self.ask_server("/pair/join", {"code": code, "name": self.app.cloud.name}, self.code_joined)
+
+    def code_joined(self, status, r):
         if status != 200:
             messagebox.showerror("Eşleşme", r.get("error") or "Eşleşilemedi", parent=self.win)
             return
@@ -3079,7 +3276,8 @@ class Settings:
         c["name"] = self.app.unique_name(c["name"], self.contacts)
         self.contacts.append(c)
         saved = json.loads(self.saved)
-        saved["contacts"].append(c)
+        if not any(x.get("cloud") == c["cloud"] for x in saved["contacts"]):
+            saved["contacts"].append(c)
         if side:
             var = self.side_vars[side][0]
             if var.get() == self.NOBODY:
@@ -3107,8 +3305,13 @@ class Settings:
         self.app.open_bubble(auto=False)
 
     def give_back(self):
-        forget_made(self.mascot.files)
-        self.mascot.files = []
+        m = self.mascot
+        mine = [f for f in m.files if not is_received(f)]          # arkadaştan gelenler teslim edilecek
+        if not mine or not ask(self.win, "Geri ver", f"Maskotun ağzındaki {len(mine)} dosya çıkarılsın mı?\n"
+                               "Asıl dosyaların yerinde kalır; sürüklediğin yazılar silinir.", "Çıkar", "Vazgeç"):
+            return
+        forget_made(mine)
+        m.files = [f for f in m.files if f not in mine]
         if self.files_label:
             self.files_label.config(text="Ağzındaki dosyalar geri verildi (dosyaların yerinde duruyor).")
 
@@ -3138,7 +3341,9 @@ class Settings:
         own.color, own.hat, own.mname = cfg["color"], cfg["hat"], cfg["name"]
         if not cfg["claude_jump"] and own.perched:
             self.app.unperch(own)
-        save_config(self.app.cfg_path, cfg)
+        if not save_config(self.app.cfg_path, cfg):
+            messagebox.showerror("Ayarlar", "Ayar dosyasına yazılamadı (disk dolu ya da dosya kilitli olabilir).\n"
+                                 "Değişiklikler program kapanana kadar geçerli.", parent=self.win)
         set_autostart(cfg["autostart"])
         self.app.apply_peers()
         if removed:
@@ -3167,6 +3372,9 @@ class App:
         self.cfg_path = cfg_path
         load_own_hats(own_hats_dir(cfg_path))      # ayar okunmadan önce: seçili aksesuar tanınsın
         self.cfg = load_config(cfg_path)
+        global OWNER_ID
+        OWNER_ID = self.cfg["id"]
+        self.rescued = left_behind()               # ağ açılmadan önce: yeni gelenlerle karışmasın
         set_size(self.cfg["size"])
         self.port = self.cfg["port"]
         self.downloads = downloads or downloads_dir()
@@ -3185,8 +3393,11 @@ class App:
         self.tick_id, self.fast = None, False
         self.last_tick, self.behind = time.perf_counter(), 0.0
         self.pending = {}             # gönderilmekte olan maskotlar: token → (maskot, kenar)
+        self.away_since = self.seen_on = None             # maskotum ne zamandır gezmede, arkadaş en son ne zaman açıktı
         self.received = collections.deque(maxlen=200)     # son gelen maskotların kimlikleri
         self.settings = None
+        self.unsent = None            # geri seken mesaj (ayarlar kapalıyken): (kişi, metin)
+        self.popups = []              # ekrandaki yazılar ve uçan dosyalar (tam ekranda gizlenir)
         self.folder = None
         self.folder_saved = []
 
@@ -3204,6 +3415,7 @@ class App:
             c.pack()
             c.bind("<Button-3>", lambda e: self.open_settings(self.own))
             c.bind("<Double-Button-1>", lambda e: self.open_settings(self.own))
+            w.protocol("WM_DELETE_WINDOW", lambda: None)            # Alt+F4 şeridi yok etmesin
             self.portals[side] = (w, c)
         self.place_portals()
         self.monitor_check = 0
@@ -3227,6 +3439,8 @@ class App:
         self.start_claude_watch()
         self.check_fullscreen()
         self.tick()
+        if self.rescued:
+            root.after(1500, lambda: self.save_quietly(self.rescued, "Geçen sefer yarım kalmıştı: {} → İndirilenler"))
 
     def apply_size(self, name):
         """Boyutu hemen uygular: bu ekrandaki bütün maskotlar ayakları yerinde kalarak büyür/küçülür."""
@@ -3270,6 +3484,7 @@ class App:
     def place_portals(self):
         for side, (w, c) in self.portals.items():
             l, t, r, b = self.edge_area(side)
+            t += PORTAL_TOP
             c.configure(height=b - t)
             x = r - PORTAL_W if side == "right" else l
             w.geometry(f"{PORTAL_W}x{b - t}+{x}+{t}")
@@ -3295,7 +3510,8 @@ class App:
             wins.append(self.bubble.win)
         if self.folder:
             wins.append(self.folder[0])
-        return wins
+        self.popups = [w for w in self.popups if w.winfo_exists()]
+        return wins + self.popups
 
     def check_fullscreen(self):
         """Yarım saniyede bir: önde tam ekran bir şey (oyun, video, sunum) varsa her şeyi gizle."""
@@ -3305,6 +3521,8 @@ class App:
         fs = fullscreen_active() or screen_locked()   # kilitliyken gelen mesaj da kilit açılınca söylenir
         if fs != self.fs_hidden:
             self.fs_hidden = fs
+            for m in self.mascots:                    # pencere gizlenince bırakma olayı gelmez
+                m.dragging = False
             for w in self.overlay_windows():
                 try:
                     w.withdraw() if fs else w.deiconify()
@@ -3451,7 +3669,7 @@ class App:
         internetten eşleştiğimiz ve sunucunun aynı ağda dediği arkadaşın yerel adresi."""
         contacts = list(self.cfg["contacts"])
         lan = [(peer_addr(c), c["name"]) for c in contacts if c.get("addr")]
-        for match in (lambda a: a == (ip, port), lambda a: a[0] == ip):
+        for match in (lambda a: a == (ip, port), lambda a: a[0] == ip, lambda a: self.net.names.get(a[0]) == ip):
             for a, name in lan:
                 if a and match(a):
                     return name
@@ -3478,6 +3696,8 @@ class App:
         Boş kenar varsa oraya konur. Eklenen kişinin adını döner."""
         c = self.contact_by_cloud(cid)
         if c:
+            if self.settings:                    # pencerede silinip kaydedilmemişti: listeye geri gelsin
+                self.settings.external_add(dict(c), None)
             return c["name"]
         if cid in self.cfg["unpair_todo"]:
             self.cfg["unpair_todo"].remove(cid)
@@ -3539,7 +3759,9 @@ class App:
             if name:
                 self.toast(self.own, f"{name} eşleşmeyi kaldırdı", 4000)
         elif t == "friends":                     # bağlanınca: kapalıyken olanları eşitle
-            server = ev.get("friends") or {}
+            server = ev.get("friends")
+            if not isinstance(server, dict):     # bozuk yanıt: kimseyi silme
+                return
             for c in list(self.cfg["contacts"]):
                 cid = c.get("cloud")
                 # liste istendikten sonra eklenen kişiyi eski listeye bakıp silme
@@ -3558,11 +3780,11 @@ class App:
     def on_cloud_mascot(self, ev, paths, tmp):
         c = self.contact_by_cloud(ev.get("from"))
         if not c:                                # kişilerimden silinmiş: kabul etme
-            shutil.rmtree(tmp, ignore_errors=True)
+            discard(paths)
             self.cloud.ack(ev.get("msgId"), False)
             return
         msg = dict(ev.get("msg") or {})
-        msg.update(_sender=c["name"], _home=c["cloud"], _paths=paths, _msg_id=ev.get("msgId"))
+        msg.update(_sender=c["name"], _home=c["cloud"], _paths=paths)
         try:
             self.receive(msg)
         except Exception:
@@ -3588,10 +3810,15 @@ class App:
                 s.to_var.set(to)
             return
         self.settings = Settings(self, mascot, tab, to)
+        if self.unsent:
+            (name, text), self.unsent = self.unsent, None
+            self.settings.message_bounced(name, text)
 
     def quit(self):
         parent = self.settings.win if self.settings else self.root
         if ask(parent, "Çıkış", "Programdan çıkmak istiyor musunuz?", "Çık", "Vazgeç"):
+            if self.settings and not self.settings.may_close():        # kaydedilmemiş ayar, gönderilmemiş mesaj
+                return
             self.root.destroy()
 
     # ---------------------------------------------------- döngü
@@ -3650,7 +3877,7 @@ class App:
             if m.deliver_pending and not m.away and m.on_ground() and not m.dragging:
                 m.deliver_pending = False
                 self.start_delivery(m)
-            elif (m.say_text and not m.say_bubble and not self.fs_hidden and not m.away and m.on_ground() and not m.dragging
+            elif (m.say_text and not any(o.say_bubble for o in self.mascots) and not self.fs_hidden and not m.away and m.on_ground() and not m.dragging
                   and not m.busy and not m.deliver_pending):
                 self.start_say(m)
             elif self.idle_guest(m):
@@ -3660,7 +3887,26 @@ class App:
                 self.bubble.close(force=True)    # maskot gezmeye gitti: baloncuk da gider
             else:
                 self.bubble.place()
+        self.watch_away()
         self.show_progress()
+
+    def watch_away(self):
+        """Maskotum arkadaştayken onun programı kapanırsa (ya da çok uzarsa) eve döner. Sonradan yine de
+        gelirse ikizi sayılır (receive)."""
+        o, now = self.own, time.time()
+        if not o.away or o.say_to or any(p[0] is o for p in self.pending.values()):
+            self.away_since = self.seen_on = None
+            return
+        if self.away_since is None:
+            self.away_since = self.seen_on = now
+        c = self.contact_by_name(o.trip) if o.trip else None
+        if not c or self.contact_online(c) is not False:      # açık ya da bilinmiyor
+            self.seen_on = now
+        if now - self.seen_on >= AWAY_OFFLINE or now - self.away_since >= AWAY_MAX:
+            gone = now - self.seen_on >= AWAY_OFFLINE
+            self.away_since = self.seen_on = None
+            o.arrive(self.side_of(o.trip), 0.2, 8, 0)
+            self.toast(o, f"{o.trip} kapandı, ben de eve döndüm" if gone else "Çok gezdim, eve döndüm", 4000)
 
     def show_progress(self):
         """1 saniyeden uzun süren gönderimin yüzdesi, maskotun çıktığı kenarda."""
@@ -3740,21 +3986,22 @@ class App:
         def overlaps(b, r):
             return b[0] < r[0] + r[2] and r[0] < b[0] + b[2] and b[1] < r[1] + r[3] and r[1] < b[1] + b[3]
         boxes = [b for b in boxes if not any(overlaps(b, r) for r in mine)]
-        cell = lambda b: (b[0] // 24, b[1] // 24)
-        first, old = self.claude_seen is None, self.claude_seen or set()
-        self.claude_seen = {cell(b) for b in boxes}
+        near = lambda b, others: any(abs(b[0] - o[0]) < 30 and abs(b[1] - o[1]) < 30 for o in others)
+        first, old = self.claude_seen is None, self.claude_seen or []
+        self.claude_seen = boxes
         self.claude_done = {k: t for k, t in getattr(self, "claude_done", {}).items() if now - t < CLAUDE_FORGET}
 
         if o.perched:                             # yazı hâlâ orada mı?
             px, py, pw, ph = o.perched
             still = any(abs(b[0] - px) < 30 and abs(b[1] - py) < 30 for b in boxes)
             if not still or now - o.perched_at > CLAUDE_STAY:
-                self.claude_done[cell(o.perched)] = now
+                self.claude_done[tuple(o.perched)] = now
                 self.unperch(o)
             return
         if first:                                 # açılışta zaten ekranda olanlar "yeni" sayılmaz
             return
-        new = [b for b in boxes if cell(b) not in old and cell(b) not in self.claude_done]
+        new = [b for b in boxes if not near(b, old) and not near(b, self.claude_done)
+               and b[1] - SPRITE_H >= self.area_of(b[0], b[1])[1]]      # tepedeki yazıda durursa ekrandan taşar
         if (not new or time.time() - self.claude_last < CLAUDE_COOLDOWN or self.project or self.settings
                 or o.away or o.busy or o.dragging or o.scripted or o.chute or o.rocket):
             return
@@ -3894,6 +4141,11 @@ class App:
     # ---------------------------------------------------- gönderme / alma
     def _launch(self, m, addr, side, y_ratio, vx, vy, returning, extra=None):
         m.hide()
+        gifts = [p for p in m.files + m.held if is_received(p)]      # daha teslim edilmemiş hediyeler burada kalsın
+        if gifts:
+            m.files, m.held, m.deliver_pending = [p for p in m.files if p not in gifts], [], False
+            self.save_quietly(gifts)
+        m.sent = list(m.files)
         token = uuid.uuid4().hex
         self.pending[token] = (m, side, y_ratio, vx, vy, returning)
         # eski alanlar aynen kalır (0.2 bunları bekliyor); yeniler isteğe bağlı eklenir
@@ -3905,10 +4157,11 @@ class App:
                "cloud": self.cfg["id"],           # internet kişisiysem dönüş adresim
                "sid": token}                      # 0.8.9: bu gidişin kimliği (iki kez gelirse karşısı anlasın)
         msg.update(extra or {})
+        c = self.contact_by_cloud(addr) if isinstance(addr, str) else None
+        m.trip = m.say_to["name"] if m.say_to else c["name"] if c else self.cfg.get(side)
         total = sum(os.path.getsize(p) for p in m.files if os.path.exists(p))
         if total:                                # tick, uzun sürerse yüzdesini gösterir
-            c = self.contact_by_cloud(addr) if isinstance(addr, str) else None
-            PROGRESS[token] = [0, total, time.time(), c["name"] if c else self.cfg.get(side) or "Arkadaşın"]
+            PROGRESS[token] = [0, total, time.time(), m.trip or "Arkadaşın"]
         if isinstance(addr, str):                # internetten eşleşmiş kişi (kimliği)
             self.cloud.send(addr, msg, list(m.files), token)
         else:
@@ -3937,8 +4190,8 @@ class App:
             return
         m, side, y, vx, vy, returning = self.pending.pop(token)
         if ok:
-            forget_made(m.files)                 # bizim yaptığımız zip/.txt/.url kopyaları
-            m.files = []
+            forget_made(m.sent)                  # bizim yaptığımız zip/.txt/.url kopyaları
+            m.files, m.sent = [f for f in m.files if f not in m.sent], []
             if m.say_to:                         # mesaj teslim edildi
                 self.set_message_ok(m.say_to["mid"], True)
                 m.say_to = None
@@ -3946,6 +4199,7 @@ class App:
                 return                      # benim maskotum gezmeye gitti, dönünce geri gelir
             m.destroy()                     # misafir gitti
             return
+        why = why or unreadable(m.sent)
         if m.say_to:
             self.message_failed(m, why or "ulaşamadım")
             return
@@ -3965,25 +4219,25 @@ class App:
                 return default
             return max(low, min(high, v)) if math.isfinite(v) else default
         # onayı yolda kaybolan maskot ikinci kez (öbür yoldan ya da yeniden bağlanınca) gelebilir: ikizi olmasın
-        ids = {str(i) for i in (msg.get("sid"), msg.get("_msg_id")) if i}
-        if ids & set(self.received):
-            for p in msg.get("_paths", []):
-                RECEIVED_FOLDERS.discard(p)
-                if os.path.basename(os.path.dirname(p)).startswith("maskot_"):        # aktarımın geçici klasörü
-                    shutil.rmtree(os.path.dirname(p), ignore_errors=True)
-            return
-        self.received.extend(ids)
+        sid = msg.get("sid")
+        if isinstance(sid, str) and sid:
+            if sid in self.received:
+                discard(msg.get("_paths", []))
+                return
+            self.received.append(sid)
         side = self.side_of(msg.get("_sender"))
         owner = msg.get("owner") or uuid.uuid4().hex   # çok eski sürüm göndermeyebilir
         if owner == self.cfg["id"]:
             self.message_said(msg)
-        if owner == self.cfg["id"] and not self.own.away:
-            # maskotum dışarıdayken program yeniden açılmış: dönen, kendisinin ikizi olmasın
-            self.own.files = list(self.own.files) + msg.get("_paths", [])
-            if msg.get("_paths"):
-                self.own.deliver_pending = True
-            self.sound("geldi")
-            return
+            trip = next((t for t, p in self.pending.items() if p[0] is self.own), None)
+            if self.own.away and trip and self.own.trip in (None, msg.get("_sender")):
+                self.on_sent(trip, True)         # döndüğüne göre varmıştı; onayı yolda kaybolmuş
+            elif not self.own.away or trip:
+                # maskotum zaten evde (ya da başka yolda): dönen, ikizi olmasın; getirdiği doğrudan kaydedilir
+                if msg.get("_paths"):
+                    self.save_quietly(msg["_paths"])
+                self.sound("geldi")
+                return
         if owner == self.cfg["id"]:
             m = self.own                         # benim maskotum eve döndü (kendi rengiyle)
         else:
@@ -3991,7 +4245,7 @@ class App:
             color = msg.get("color")             # 0.2 renk göndermez → orijinal
             m.color = color if valid_color(color) else DEFAULT_COLOR
             hat = msg.get("hat")
-            m.hat = hat if hat in HATS and hat not in FINE else DEFAULT_HAT
+            m.hat = hat if isinstance(hat, str) and hat in HATS and hat not in FINE else DEFAULT_HAT
             m.mname = str(msg.get("mname") or "").strip()[:NAME_MAX]
             say = msg.get("say")
             if isinstance(say, str) and say.strip():
@@ -4016,6 +4270,10 @@ class App:
     # ---------------------------------------------------- teslimat sahnesi
     def start_delivery(self, carrier):
         """Dosya getiren maskot yere indi: ev sahibiyle buluş, dosyayı ver."""
+        carrier.cargo = [p for p in carrier.files if is_received(p)]
+        carrier.files = [p for p in carrier.files if p not in carrier.cargo]      # üstüne bırakılan dosyalar yerinde kalır
+        if not carrier.cargo:
+            return
         carrier.busy = True
         host = self.own
         if host is not carrier and host.perched:  # misafiri karşılamak için yazının üstünden iner
@@ -4049,8 +4307,7 @@ class App:
         host.blink_until = time.time() + 0.3
 
         def thrown():
-            host.held = carrier.files
-            carrier.files = []
+            host.held, carrier.cargo = carrier.cargo, []
             host.vy = -7                         # yakalarken zıplar
             self.root.after(150, lambda: setattr(carrier, "mouth_open", False))
             def done():
@@ -4066,7 +4323,7 @@ class App:
         carrier.mouth_open = True
 
         def up():
-            carrier.held, carrier.files = carrier.files, []
+            carrier.held, carrier.cargo = carrier.cargo, []
             carrier.mouth_open = False
             self.to_folder(carrier, after=lambda: self.after_delivery(carrier))
         self.root.after(400, up)
@@ -4133,7 +4390,7 @@ class App:
             return "Maskotun şu an başka yerde; dönünce tekrar dene"
         if m.perched:
             self.unperch(m)
-        if m.busy or m.scripted or m.rocket or m.dragging or self.project or m.say_to:
+        if m.busy or m.scripted or m.rocket or m.dragging or self.project or m.say_to or m.deliver_pending or m.held:
             return "Maskot şu an meşgul, birazdan tekrar dene"
         try:
             addr = c["cloud"] if c.get("cloud") else parse_addr(c["addr"])
@@ -4180,6 +4437,8 @@ class App:
         self.toast(m, f"{st['name']}: {why}, mesaj gitmedi", 4000)
         if self.settings:
             self.settings.message_bounced(st["name"], st["text"])
+        else:
+            self.unsent = (st["name"], st["text"])       # ayarlar açılınca kutuya konur
 
     def start_say(self, m):
         """Misafir yere indi: mesajı baloncukla söyler, sonra evine uçar."""
@@ -4234,8 +4493,7 @@ class App:
 
             def saved_all(result):
                 saved, failed = result
-                if failed:
-                    self.root.after(0, lambda: messagebox.showerror("Kaydedilemedi", "\n\n".join(failed), parent=self.root))
+                self.show_failed(failed)
                 self.folder_bump()
                 self.folder_saved = saved
                 quiet = self.fs_hidden               # tam ekranda (oyun, video) araya pencere girmesin
@@ -4286,6 +4544,21 @@ class App:
             self.inbox.put({"type": "_call", "fn": lambda: then(result)})
         threading.Thread(target=run).start()
 
+    def save_quietly(self, paths, text="{} → İndirilenler"):
+        """Sahne oynatmadan kaydeder ve yazıyla söyler."""
+        def then(result):
+            saved, failed = result
+            if saved:
+                self.folder_saved = saved
+                name = os.path.basename(saved[0]) if len(saved) == 1 else f"{len(saved)} dosya"
+                self.toast(self.own, text.format(name), 6000)
+            self.show_failed(failed)
+        self.in_background(lambda: self.save_files(paths), then)
+
+    def show_failed(self, failed):
+        if failed:
+            self.root.after(0, lambda: messagebox.showerror("Kaydedilemedi", "\n\n".join(failed), parent=self.root))
+
     def save_files(self, paths):
         """Gelenleri İndirilenler'e taşır: (kaydedilenler, hata yazıları). Kaydedilemeyen dosya silinmez."""
         saved, failed = [], []
@@ -4300,9 +4573,7 @@ class App:
                     shutil.move(p, dest)
                     mark_from_web(dest)
                 saved.append(dest)
-                folder = os.path.dirname(p)
-                if os.path.basename(folder).startswith("maskot_") and not os.listdir(folder):
-                    os.rmdir(folder)                 # boşalan geçici klasör
+                drop_empty(os.path.dirname(p))
             except Exception as e:
                 failed.append(f"{os.path.basename(p)}: {e}" + (f"\nDosya burada duruyor: {p}" if os.path.exists(p) else ""))
         return saved, failed
@@ -4359,6 +4630,8 @@ class App:
             x = x0 + (x1 - x0) * t
             y = y0 + (y1 - y0) * t - arc * 4 * t * (1 - t)
             layer.show(int(x - dw / 2), int(y - dh / 2), img if i == 0 else None)
+            if i == 0:
+                self.popups.append(w)
             if i == 0 and not self.fs_hidden:
                 w.deiconify()
             if i < frames:
@@ -4390,6 +4663,7 @@ class App:
         x = max(l, min(r - tw, int(cx - tw / 2)))
         y = max(t, int(bottom - th - 6))
         w.geometry(f"+{x}+{y}")
+        self.popups = [p for p in self.popups if p.winfo_exists()] + [w]
         self.root.after(ms, w.destroy)
 
 
@@ -4420,11 +4694,13 @@ class SayBubble:
         w.overrideredirect(True)
         w.attributes("-topmost", True)
         w.attributes("-transparentcolor", TRANSPARENT)
+        w.protocol("WM_DELETE_WINDOW", self.close)
         c = self.canvas = tk.Canvas(w, width=self.W, height=400, bg=TRANSPARENT, highlightthickness=0)
         c.pack()
         x, y = self.PADX, 10
         who = sender + (f"  ·  {m.mname}" if m.mname else "")
-        t1 = c.create_text(x, y, text=who, anchor="nw", font=("Segoe UI", 9, "bold"), fill="#a0522d")
+        mw = self.W - 2 * self.PADX
+        t1 = c.create_text(x, y, text=who, anchor="nw", width=mw, font=("Segoe UI", 9, "bold"), fill="#a0522d")
         y = c.bbox(t1)[3] + 4
         # mesaj: içindeki bağlantılar tıklanabilir (tarayıcıda açılır)
         tw = tk.Text(c, width=1, height=1, wrap="word", font=("Segoe UI", 11), fg="#1f1f1f", bg="#fffdf8",
@@ -4435,10 +4711,11 @@ class SayBubble:
         tw.config(state="disabled")
         # yükseklik: kutu henüz ekranda değilken satır sayısı ölçülemez; aynı yazı tipi ve genişlikle
         # görünmez bir yazı çizip ölçülür
-        mw = self.W - 2 * self.PADX
         probe = c.create_text(0, 0, text=text, anchor="nw", width=mw - 4, font=("Segoe UI", 11))
         th = c.bbox(probe)[3] - c.bbox(probe)[1] + 4
         c.delete(probe)
+        _, top, _, bottom = m.area()
+        th = min(th, max(80, (bottom - top) // 2))         # çok satırlıysa kutunun içinde fare tekeriyle kayar
         c.create_window(x, y, window=tw, anchor="nw", width=mw, height=th)
         y += th + 6
         reply = c.create_text(x, y, text="↩ cevap yaz", anchor="nw", font=("Segoe UI", 9, "underline"),
@@ -4552,6 +4829,7 @@ class Bubble:
         w.overrideredirect(True)
         w.attributes("-topmost", True)
         w.attributes("-transparentcolor", TRANSPARENT)
+        w.protocol("WM_DELETE_WINDOW", self.close)
         c = tk.Canvas(w, width=BUBBLE_W, height=BUBBLE_H, bg=TRANSPARENT, highlightthickness=0)
         c.pack()
         body_b = BUBBLE_H - BUBBLE_TAIL

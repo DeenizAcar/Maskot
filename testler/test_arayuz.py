@@ -263,7 +263,7 @@ class BozukMesaj(Temel):
         self.ac()
         asil = self.own.update
 
-        def bozuk():
+        def bozuk(*a):
             self.own.update = asil
             raise RuntimeError("bir kerelik")
         self.own.update = bozuk
@@ -589,7 +589,7 @@ class TamEkran(Temel):
         self.tam_ekran = False
         self.ilerle(1)
         self.assertFalse(self.gorunen(self.own.win))
-        self.assertFalse(self.gorunen(self.own.hit))
+        self.assertFalse(self.gorunen(getattr(self.own, "hit", self.own.win)))
 
 
 class Adresler(Temel):
