@@ -27,7 +27,7 @@ Dosyasız giden (ya da teslimatı biten) maskot karşı ekranda **10 saniye** ki
 Maskotun arkadaşındayken onun programı kapanırsa 2 dakika sonra kendiliğinden eve döner.
 
 Gönderim 1 saniyeden uzun sürerse yüzdesi görünür (PC'de kenarda, telefonda bildirimde). Gönderilemezse nedeni yazılır.
-İnternetten bir dosya en çok 95 MB olabilir. Tam ekrandayken gelen dosyalar kaydedilir ama kendiliğinden açılmaz.
+İnternetten bir seferde en çok 900 MB gider (0.8.9 ve öncesinde dosya başına 95 MB); bağlantı koparsa kaldığı yerden sürer. Tam ekrandayken gelen dosyalar kaydedilir ama kendiliğinden açılmaz.
 
 ## Birden fazla monitör
 Maskot tüm monitörlerde dolaşır: ekranlar arasında yürür, her ekranda o ekranın görev çubuğunun üstüne iner
@@ -80,7 +80,7 @@ Maskot arkadaşındayken ya da teslimat sürerken güncelleme beklenir. Yeni sü
 GitHub'da `v0.6` gibi bir etiketle Release açıp `Maskot.exe` ve `AgMaskotu-x.y.apk` eklemek yeterli.
 
 ## İnternetten eşleşme (IP gerekmez, farklı ağlar)
-Ayarlarda **Kod oluştur**'a bas: `mavi-kedi-42` gibi bir kod çıkar (10 dakika geçerli, tek kullanımlık).
+Ayarlarda **Kod oluştur**'a bas: `mavi-kedi-elma-42` gibi bir kod çıkar (10 dakika geçerli, tek kullanımlık).
 Arkadaşın kendi ayarlarında **Kod gir**'e basıp yazınca ikiniz de birbirinizin kişilerine eklenirsiniz
 (boş bir kenara kendiliğinden konur). Maskot ve dosyalar [Cloudflare](https://workers.cloudflare.com)'daki küçük
 sunucumuz üzerinden gider (`server/` klasörü); dosyalar teslim alınınca sunucudan silinir, alınmazsa 1 saatte silinir.
@@ -93,8 +93,10 @@ Eski yol da duruyor: aynı ağdaysanız IP adresiyle kişi eklemek yine çalış
 Ayarlarda **Mesaj** bölümünde kişiyi seç, mesajını yaz (en çok 500 harf), **Gönder ➤**'e bas (PC'de Ctrl+Enter da olur).
 Maskotun başında bir zarfla zıplar, roketle o tarafa uçar, arkadaşının ekranında yere inip mesajı bir
 konuşma baloncuğunda söyler, sonra evine döner. Baloncuktaki **↩ cevap yaz** cevap ekranını o kişiyle açar.
-Arkadaşın çevrimdışıysa ya da ulaşılamazsa maskot **geri seker**; mesajın kaybolmaz, yazdığın kutuya geri konur.
-**Son mesajlar** listesinde gidenler (✓ iletildi / ✓✓ görüldü / ✗ gitmedi) ve gelenler görünür; **Geçmişi temizle** onay ister.
+İnternetten eşleştiğin arkadaşın çevrimdışıysa maskotun mesajı **posta kutusuna bırakıp** döner: mesaj sunucuda 24 saat bekler, arkadaşın
+açınca söylenir (kişi başına en çok 5 mesaj; dosya bekletilmez). Bekleyeni **Son mesajlar**'daki **geri al** ile silebilirsin.
+Ulaşılamazsa (ya da aynı ağdaki IP kişisi kapalıysa) maskot **geri seker**; mesajın kaybolmaz, yazdığın kutuya geri konur.
+**Son mesajlar** listesinde gidenler (✓ iletildi / ✓✓ görüldü / ⏳ açılınca iletilecek / ✗ gitmedi) ve gelenler görünür; **Geçmişi temizle** onay ister.
 Ağzında dosya varken mesaj gönderirsen önce sorar: dosyalar da mesajla birlikte gider.
 **Görüldü**: arkadaşın baloncuğa dokunursa (kapatma, cevap yazma, bağlantı açma) maskotun dönünce "✓✓ görüldü" olur;
 kendiliğinden kapanırsa "iletildi" kalır. İki tarafta da 0.8.7 gerekir. Tam ekrandayken gelen mesaj, tam ekrandan çıkınca söylenir.

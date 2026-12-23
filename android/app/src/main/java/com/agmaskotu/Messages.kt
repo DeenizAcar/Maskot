@@ -81,23 +81,40 @@ object Sounds {
 }
 
 /** Uzun süren gönderimin yüzdesi: bildirim olarak (1 saniyeden kısa sürende hiç çıkmaz). */
-class SendProgress(private val s: MascotService, private val who: String, private val total: Long) {
+class SendProgress(private val s: MascotService, val who: String, val what: String, private val total: Long) : Track {
     private val start = now()
     private var sent = 0L
     private var lastShown = 0L
     private var closed = false
+    private var got = 0                             // karşının indirdiği, %
+    @Volatile override var stopped = false
     private val nm = s.getSystemService(android.app.NotificationManager::class.java)
 
-    @Synchronized fun add(n: Long) {               // ağ iş parçacığından gelir
+    @Synchronized override fun add(n: Long) {      // ağ iş parçacığından gelir
+        if (stopped) throw java.io.IOException(Cloud.STOP_WHY)
         sent += n
         val t = now()
         if (closed || t - start < 1000 || (t - lastShown < 500 && sent < total)) return
         lastShown = t
+        show()
+    }
+
+    @Synchronized override fun got(done: Long, total: Long) {
+        if (closed || total <= 0) return
+        got = (done * 100 / total).toInt()
+        show()
+    }
+
+    private fun show() {
         val pct = minOf(100, sent * 100 / total).toInt()
         nm.notify(ID, android.app.Notification.Builder(s, "maskot")
             .setSmallIcon(com.agmaskotu.R.drawable.ic_stat)
-            .setContentTitle("$who: " + if (pct < 100) "gönderiliyor %$pct" else "teslim alınıyor…")
-            .setContentText(humanSize(total)).setProgress(100, pct, pct >= 100).setOngoing(true).setOnlyAlertOnce(true).build())
+            .setContentTitle("$who: " + if (pct < 100) "gönderiliyor %$pct" else if (got > 0) "indiriyor %$got" else "teslim alınıyor…")
+            .addAction(android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?, "Vazgeç",
+                android.app.PendingIntent.getActivity(s, 2, android.content.Intent(s, MainActivity::class.java).putExtra("ask_stop", true)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                    android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)).build())
+            .setContentText(humanSize(total)).setProgress(100, if (pct < 100) pct else got, pct >= 100 && got == 0).setOngoing(true).setOnlyAlertOnce(true).build())
     }
 
     @Synchronized fun close() { closed = true; nm.cancel(ID) }

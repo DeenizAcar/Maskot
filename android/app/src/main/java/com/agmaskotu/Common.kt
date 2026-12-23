@@ -61,6 +61,7 @@ fun validAddr(text: String): Boolean {
 class Config(private val file: File) {
     var port = Ver.DEFAULT_PORT
     var id = ""
+    var cloudId = ""                        // sunucudaki kimliğim (eski kurulumlarda id ile aynı)
     var color = DEFAULT_COLOR
     var colors: List<String> = emptyList()  // kaydedilmiş özel renkler ("#rrggbb")
     var right: String? = null
@@ -89,6 +90,7 @@ class Config(private val file: File) {
         }
         port = raw.optInt("port", Ver.DEFAULT_PORT).let { if (it in 1..65535) it else Ver.DEFAULT_PORT }
         id = raw.optString("id", "")
+        cloudId = raw.optString("cloud_id", "")
         token = raw.optString("token", "")
         openLinks = raw.optBoolean("open_links", true)
         color = raw.optString("color", DEFAULT_COLOR).let { if (validColor(it)) it else DEFAULT_COLOR }
@@ -122,6 +124,10 @@ class Config(private val file: File) {
             id = UUID.randomUUID().toString().replace("-", "")
             changed = true
         }
+        if (cloudId.isEmpty()) {                // "id" her maskotla gider; yeni kurulumda sunucudaki kimlik ondan ayrı (PC ile aynı)
+            cloudId = if (changed) UUID.randomUUID().toString().replace("-", "") else id
+            changed = true
+        }
         if (token.isEmpty()) {
             token = UUID.randomUUID().toString().replace("-", "") + UUID.randomUUID().toString().replace("-", "")
             changed = true
@@ -131,7 +137,7 @@ class Config(private val file: File) {
 
     /** false: yazılamadı (telefonda yer yok). Uygulama kapanmaz, ayar bellekte kalır. */
     fun save(): Boolean {
-        raw.put("port", port).put("id", id).put("token", token).put("color", color)
+        raw.put("port", port).put("id", id).put("cloud_id", cloudId).put("token", token).put("color", color)
             .put("colors", JSONArray(colors)).put("open_links", openLinks)
         raw.put("right", right ?: JSONObject.NULL).put("left", left ?: JSONObject.NULL)
         raw.put("contacts", JSONArray().apply {

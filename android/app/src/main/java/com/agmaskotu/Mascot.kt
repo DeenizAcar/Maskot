@@ -126,6 +126,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     var sayFrom = ""
     var sayId = ""                                    // misafir: mesajın gönderendeki kimliği (dönerken bildirilir)
     var saySeen = false                               // misafir: mesaja dokunuldu mu
+    var sayHeld = false                               // misafir: mesajı posta kutusunda beklemişti (sahibi çevrimdışı olabilir)
     var sayBubble: SayBubble? = null
     private var drawnLook = 0L                        // son çizilen görünümün özeti (değişmediyse çizilmez)
     private var squash = 0f                           // + basık (yere çarpınca), − uzamış (zıplarken)

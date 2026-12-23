@@ -232,13 +232,15 @@ class Net(
             }
 
         /** Kopyalarken giden baytları bildirir (gönderim yüzdesi için). */
-        fun copyCounted(inp: InputStream, out: java.io.OutputStream, progress: ((Long) -> Unit)?) {
+        fun copyCounted(inp: InputStream, out: java.io.OutputStream, progress: ((Long) -> Unit)?, limit: Long = Long.MAX_VALUE) {
             val buf = ByteArray(65536)
-            while (true) {
-                val n = inp.read(buf)
+            var left = limit
+            while (left > 0) {
+                val n = inp.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
                 if (n < 0) return
+                left -= n
+                progress?.invoke(n.toLong())       // vazgeçildiyse son parça gitmeden dursun
                 out.write(buf, 0, n)
-                progress?.invoke(n.toLong())
             }
         }
 

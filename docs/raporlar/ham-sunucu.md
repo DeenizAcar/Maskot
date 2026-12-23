@@ -179,30 +179,36 @@ Kalan zayıflık: buluta **hiç bağlanmamış** birinin kimliğini, aynı ağda
 
 ---
 
-## İstemci bulguları (sunucuda düzeltilemez, dokunulmadı)
+## İstemci bulguları ve son durumları
 
-| No | Önem | Yer | Sorun | Öneri |
-|---|---|---|---|---|
-| SU-30 | orta | maskot.py:72, 1226; Cloud.kt:302 | Gönderen commit'ten 300 sn sonra vazgeçiyor. Karşıda indirme daha uzun sürerse (95 MB, ~2,5 Mbit/s altı) dosya iki tarafta da kalır, maskot ikiye çıkar (okumayla) | Süreyi boyuta göre uzat: `300 + toplam / 100_000` sn |
-| SU-31 | orta | maskot.py:1170 | Yalnızca `OSError, KeyError` yakalanıyor. Yarım kesilen yanıt `IncompleteRead` verebilir, bu `OSError` değil (doğrulandı): iş parçacığı onay göndermeden ölür | `except (OSError, KeyError, ValueError, http.client.HTTPException)`; inen boyutu `info["size"]` ile karşılaştır |
-| SU-32 | orta | maskot.py:1146-1160; Cloud.kt `handle` | Aynı `msgId` iki kez gelirse iki maskot olur | Son 50 `msgId`'yi tut; tekrar geleni yalnızca onayla |
-| SU-33 | düşük | maskot.py:1176; Cloud.kt:266 | Onay isteği başarısız olursa yeniden denenmiyor (okumayla) | 2, 5, 15 sn sonra yeniden dene |
-| SU-34 | orta | maskot.py:625 | Yarım emoji içeren mesaj ayar kaydını kilitliyor; aynı ağ yolu sunucudan geçmez (doğrulandı) | `open(..., errors="replace")` ve gelen yazıyı temizle |
-| SU-35 | düşük | Cloud.kt:165 | Ekran kapalıyken ping duruyor olabilir (okumayla) | Gerçek telefonda ölç; sonra SU-05'teki 15 dakika kısaltılabilir |
+PC satırları 0.8.9'da yapılmıştı; hepsi 23.12.2026'da yeniden doğrulandı, Android'deki eksikler tamamlandı.
+Sınama: `testler/test_ag.py` (PC) ve `testler/test_bulut.py` (gerçek PC sınıfı ile derlenmiş `Cloud.kt`, yerel sunucuya karşı).
 
-## Öneriler (tasarım kararı, yapılmadı)
-
-| No | Ne | Neden | Emek |
+| No | Önem | Sorun | Durum |
 |---|---|---|---|
+| SU-30 | orta | Gönderen commit'ten 300 sn sonra vazgeçiyor; karşıda indirme daha uzun sürerse maskot ikiye çıkar | **Yapıldı** (0.8.9): iki tarafta da `300 + toplam / 100.000` sn |
+| SU-31 | orta | Yarım kesilen yanıt (`IncompleteRead`) iş parçacığını onay göndermeden öldürüyor | **Yapıldı**: PC 0.8.9'da; Android'de kopan inişin iki kez daha denenmesi ve inmeden önce boş yer denetimi şimdi eklendi |
+| SU-32 | orta | Aynı `msgId` iki kez gelirse iki maskot olur | **Yapıldı**: PC 0.8.9'da; Android yalnızca bitmiş olanı tanıyordu, hâlâ inmekte olanı da tanıyor |
+| SU-33 | düşük | Onay isteği başarısız olursa yeniden denenmiyor | **Yapıldı** (0.8.9): iki tarafta da 2, 5, 15, 30 sn |
+| SU-34 | orta | Yarım emoji içeren mesaj ayar kaydını kilitliyor | **Yapıldı** (0.8.9): gelen veri `clean`'den geçiyor, kayıt `errors="replace"`. Android'de Java yarım emojiyi yazarken "?" yapıyor, kilitlenme yok |
+| SU-30 ek | orta | İnceleme bulguları: kaybolan commit yanıtı maskotu ikiye çıkarabiliyor; ulaşmayan onay unutuluyor; geç kopan iniş baştan inince gönderenin süresi aşılıyor; yönlendirme `X-Token`ı başka adrese taşıyabiliyor | **Yapıldı**: iki istemcide de commit yineleniyor, onay bağlanınca yeniden gidiyor, 150 sn sonra kopan iniş yinelenmiyor, yönlendirme izlenmiyor. Sunucu onay kaydını ancak gönderene haber verince siliyor |
+| SU-35 | düşük | Ekran kapalıyken ping duruyor olabilir (`Cloud.kt`) | **Ölçülemedi**: ekranı kapalı gerçek telefon ister. Sunucudaki 15 dakikalık telefon payı (SU-05) bu yüzden duruyor |
+
+## Öneriler ve son durumları (23.12.2026)
+
+| No | Ne | Neden | Emek | Durum |
+|---|---|---|---|---|
 | SU-40 | Günlük sınıra karşı kendi alan adı + Cloudflare hız kuralı, ya da ücretli plan (en az ayda 5 $) | 100.000 istek/gün herkesin ortak sınırı. Tek betik saniyede 1,2 istekle bütün gün bitirebilir; kodla önlenemez, çünkü reddedilen istek de sayılır | orta |
-| SU-41 | Kodu üç kelime yap (`mavi-kedi-elma-42`) | 81.000 → 2.430.000. **İstemci değişikliği gerekmez**, kodu sunucu üretiyor; tek satır | küçük |
-| SU-42 | Hesap genelinde bekleyen toplam için tek sayaç | 5 GB sınırını kötü niyetli biri doldurabilir | orta |
-| SU-43 | Bulut kimliğini maskotun `owner` alanından ayır | Kimlik ilk internet bağlantısında sahiplenilir; hiç internete çıkmamış kurulumunkini aynı ağdaki bir kişisi önce kapabilir. Düşük risk | orta (istemci) |
+| SU-41 | Kodu üç kelime yap (`mavi-kedi-elma-42`) | 81.000 → 2.430.000. **İstemci değişikliği gerekmez**, kodu sunucu üretiyor; tek satır | küçük | **Yapıldı**: 2.430.000 kod. 0.7-0.8.9 PC ve Android kod kutusu biçime bakmıyor; hepsi yerel sunucuda üç kelimelik kodla eşleşti. İki kelimelik bekleyen kodlar da geçerli |
+| SU-42 | Hesap genelinde bekleyen toplam için tek sayaç | 5 GB sınırını kötü niyetli biri doldurabilir | orta | **Yapıldı**: hesapta aynı anda en çok 4.096 MB, tek ağdan en çok 1.800 MB bekleyebilir. Yer `begin`de ayrılır, silinince boşalır; boşaltma kaybolursa 8 saatte kendiliğinden düşer. Sayaç yanıt vermezse gönderim engellenmez |
+| SU-43 | Bulut kimliğini maskotun `owner` alanından ayır | Kimlik ilk internet bağlantısında sahiplenilir; hiç internete çıkmamış kurulumunkini aynı ağdaki bir kişisi önce kapabilir. Düşük risk | orta (istemci) | **Yapıldı**: ayarda ayrı `cloud_id`/`cloudId`. Var olan kurulumda aynı kimlik kalır, eşleşmeler bozulmaz. Yeni kurulumda rastgele: böyle bir kurulum 0.8.9 ya da öncesine düşürülürse internet eşleşmeleri görünmez, yeniden eşleşmek gerekir |
 | SU-44 | Uçtan uca şifreleme (anahtar eşleşirken değişilir) | Sunucuyu yöneten, bekleyen dosyaları teknik olarak okuyabilir | büyük |
-| SU-45 | `[observability] enabled = true` | Yeni sürüm hataları günlüğe yazıyor, bu açılmadan geriye dönük görülmez | küçük |
-| SU-46 | Parçayı ~2 MB yap | Yazma sayısı yarıya iner (95 MB: ~198 → ~103). Belgeler sınır için bir sayfada 2, birinde 8 MB diyor; önce denenmeli | küçük |
-| SU-47 | `/friends`i ayrı istek yerine bağlantıdan olay olarak ver | Her bağlanmada 1 Worker + 1 nesne isteği azalır; yeni istemci gerekir | küçük |
-| SU-48 | `/send/cancel` ve `progress` olayı | Vazgeçilen gönderim hemen silinir; gönderen "indiriliyor %40" görür, SU-30 kökten çözülür | orta |
+| SU-45 | `[observability] enabled = true` | Yeni sürüm hataları günlüğe yazıyor, bu açılmadan geriye dönük görülmez | küçük | **Yapıldı** (`wrangler.toml` + `logError`): yalnızca kodun yazdığı hatalar tutulur, kimlikler ve alıntılar silinir. İstek kayıtları (`invocation_logs`) kapalı: içlerinde IP ve ad olurdu |
+| SU-46 | Parçayı ~2 MB yap | Yazma sayısı yarıya iner (95 MB: ~198 → ~103). Belgeler sınır için bir sayfada 2, birinde 8 MB diyor; önce denenmeli | küçük | **Yapıldı**: 1.920 KB. Yerelde 8 MB'a kadar her boy kabul edildi, ama belgeler çeliştiğinden 2.000.000 baytın altında kalındı. Kayıtta parça boyu yazıyor (`cs`), eski 1 MB'lık kayıtlar okunup siliniyor. 95 MB: ~198 → ~104 yazma |
+| SU-47 | `/friends`i ayrı istek yerine bağlantıdan olay olarak ver | Her bağlanmada 1 Worker + 1 nesne isteği azalır; yeni istemci gerekir | küçük | **Yapıldı**: istemci `X-Proto: 2` ile bağlanırsa liste ilk olay olarak gelir; eski sunucuda istemci yine `GET /friends` yapar, eski istemci fark görmez |
+| SU-48 | `/send/cancel` ve `progress` olayı | Vazgeçilen gönderim hemen silinir; gönderen "indiriliyor %40" görür, SU-30 kökten çözülür | orta | **Yapıldı** (E-12, Y-13): PC yüzde etiketinde, Android bildiriminde "Vazgeç" (onaylı). Yüklenirken her sunucuda, karşı taraf indirirken yalnızca yeni sunucuda çalışır. Gönderen "indiriyor %40" görür (4 MB üstü); indirme sürdükçe bekleme süresi uzar |
+| E-10 / Y-02 | Çevrimdışı arkadaşa mesaj bekletmek | Mesaj geri sekiyordu | orta | **Yapıldı**: dosyasız mesaj sunucuda 24 saat bekler (kişi başına 5, kutuda 50). Arkadaş eski sürüm de olsa bağlanınca alır. Gönderen sonucu 7 gün içinde bağlanınca öğrenir; onaylı "geri al" var. Eski sunucuda eskisi gibi seker |
+| E-11 / Y-10 | 95 MB üstü dosya ve kaldığı yerden sürme | Kopan aktarım baştan başlıyordu | orta | **Yapıldı**: bir seferde 900 MB (nesne başına 1 GB sınırı yüzünden daha fazlası olmaz). Dosya 75 MB'lık bölümlerle gider; yükleme de indirme de kaldığı yerden sürer, ilerleme olmadan ~5 dk yeniden dener. Yarım kalan yükleme 10 dk hareketsizse, her gönderim en geç 6 saatte silinir. Eski istemciden 95 MB sınırı sürer; eski alıcı büyük dosyayı alabilir. Yerelde 2 × 600 MB aynı kutudan geçti |
 
 **Yenilik fikirleri:** arkadaş çevrimdışıyken mesajı 24 saat kutuda bekletme; tek seferde birden çok arkadaşa gönderme; "son görülme"; kod yerine tıklanabilir
 davet bağlantısı; güncelleme dosyasını Cloudflare R2'den dağıtma (repo gizliyken de otomatik güncelleme çalışır).
@@ -238,6 +244,11 @@ Saatte bir, nesne başına 1 yazma + 1 istek de alarmdan gelir (yalnızca gönde
 
 Günde kabaca: **8.300 gidiş-dönüş** (nesne isteği ve yazma aynı anda dolar), ya da **500 adet 95 MB dosya** (yazma dolar).
 Süre: 10 Mbit/s'de 95 MB yükleme 80 sn. Eskiden iki nesne birden açık kalıyordu (~20 GB-sn), şimdi biri (~10); indirme ~10 daha.
+
+**Büyük dosyanın bedeli (E-11, hesap).** 900 MB'lık tek gönderim: 12 yükleme isteği, ~40 nesne isteği, 480 parça yazma + 480 silme (~1.000 yazma).
+- Yazma sınırı (100.000/gün) günde ~100 tane 900 MB'a yeter; nesne süresi daha önce dolar: 10 Mbit/s'de yükleme + indirme ~1.450 sn × 128 MB = ~180 GB-sn, yani günde **~70 tane**. İki uç da 2 Mbit/s ise ~14.
+- Depo: hesapta 5 GB. Ortak sayaç aynı anda en çok 4 GB'a, bir ağdan 1,8 GB'a izin verir; yani aynı anda en çok 4 tane 900 MB bekleyebilir.
+- Birkaç arkadaş için ücretsiz plan yeter. Sınır dolarsa istemci "sunucu şu an yanıt veremiyor" der, ertesi gün (00.00 UTC) açılır.
 Birkaç arkadaş için sınırlar çok geniş; risk normal kullanım değil, kötüye kullanım (SU-40).
 
 ## Hızlandırmalar

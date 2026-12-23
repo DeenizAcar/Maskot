@@ -17,3 +17,11 @@ class_name = "Pairs"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["User", "Pairs"]
+
+# Hatalar panelde 7 gün görülebilsin. Yalnızca kodun kendi yazdığı hata satırları (logError: kimlikler silinmiş) tutulur;
+# istek kayıtları (invocation_logs) KAPALI kalmalı: içlerinde kullanıcıların IP adresi, kimliği ve adı olurdu.
+[observability]
+enabled = true
+
+[observability.logs]
+invocation_logs = false

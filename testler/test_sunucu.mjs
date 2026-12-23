@@ -8,6 +8,7 @@
  *   KAYNAK=<klasör>                           başka bir server/ kopyasını sına (ör. düzeltmeden önceki)
  *   KAPI=8740                                 kullanılacak ilk port (dört port kullanılır)
  *   SUNUCU=http://127.0.0.1:8787              hazır açık yerel sunucu (depoya bakan ve süre bekleyen testler atlanır)
+ *   node testler\test_sunucu.mjs E-11          yalnızca adında bu geçenler
  *   BUYUK=1                                   gerçek 95 MB'lık dosyayı da yolla (yavaş)
  *
  * Canlı sunucuya ASLA istek atmaz: yerel olmayan adres reddedilir.
@@ -63,7 +64,12 @@ function sar(C) {
         for (const [k, v] of await st.list()) kayit[k] = v instanceof Uint8Array ? v.length : v;
         return Response.json({ kayit, soket: this.asilCtx.getWebSockets().length });
       }
-      if (u.pathname === "/_test/koy") { await st.put(await req.json()); return Response.json({}); }
+      if (u.pathname === "/_test/koy") {                    // {"$bayt": "metin"}: ikili değer
+        await st.put(JSON.parse(await req.text(), (k, v) => (v && v.$bayt !== undefined ? new TextEncoder().encode(v.$bayt) : v)));
+        return Response.json({});
+      }
+      if (/^\\/_test\\/(boz|duzelt)$/.test(u.pathname)) { this.bozuk = u.pathname.endsWith("boz"); return Response.json({}); }
+      if (this.bozuk) return new Response("{}", { status: 500 });       // nesneye ulaşılamıyor
       S.istek++;
       return super.fetch(req);
     }
@@ -78,7 +84,7 @@ export default { async fetch(req, env, ctx) {
     Object.assign(S, { istek: 0, okuma: 0, yazma: 0, bayt: 0 });
     return c;
   }
-  const m = u.pathname.match(/^\\/_test\\/(USER|PAIRS)\\/([^/]+)\\/(bak|koy)$/);
+  const m = u.pathname.match(/^\\/_test\\/(USER|PAIRS)\\/([^/]+)\\/(bak|koy|boz|duzelt)$/);
   if (!m) return asil.fetch(req, env, ctx);
   return env[m[1]].get(env[m[1]].idFromName(m[2])).fetch("https://do/_test/" + m[3],
     m[3] === "koy" ? { method: "POST", body: await req.text() } : {});
@@ -173,7 +179,7 @@ class Istemci {
         "Sec-WebSocket-Key": crypto.randomBytes(16).toString("base64"),
         "X-Name": encodeURIComponent(this.ad), "X-Lan": this.lan, ...ek }) });
       r.on("upgrade", (res, s, tampon) => {
-        const b = { kapandi: false };
+        const b = { kapandi: false, basliklar: res.headers };
         const oku = () => {
           while (tampon.length >= 2) {
             let n = tampon[1] & 127, o = 2;
@@ -455,14 +461,14 @@ test("SU-15 yarıda kopan, eksik ve fazla yükleme iz bırakmıyor", async (sv) 
     const q = http.request(sv.url + yol, { method: "PUT", headers: a.basliklar({ "Content-Length": 5e6 }) });
     q.on("error", () => {}); q.on("close", coz); q.write(Buffer.alloc(3e6)); setTimeout(() => q.destroy(), 400);
   });
-  for (let i = 0; i < 50 && await parca(); i++) await uyu(50);
+  for (let i = 0, bos = 0; i < 200 && bos < 5; i++) { bos = await parca() ? 0 : bos + 1; await uyu(50); }      // makine yüklüyken sunucu geç fark eder
   esit(await parca(), 0, "yarıda kopan");
   esit((await a.istek("PUT", yol, Buffer.alloc(3e6))).durum, 400, "eksik");
   esit((await a.istek("PUT", yol, Buffer.alloc(6e6)).catch(() => ({ durum: 400 }))).durum, 400, "fazla");
   esit(await parca(), 0, "eksik/fazla");
   esit((await a.istek("PUT", yol, Buffer.alloc(5e6))).durum, 200, "düzgün yeniden deneme");
   esit((await a.istek("PUT", yol, Buffer.alloc(5e6))).durum, 200, "aynı dosya iki kez");
-  esit(await parca(), 5);
+  esit(await parca(), 3);                       // 1.966.080 baytlık parçalar (SU-46)
 }, { depo: true });
 test("SU-15 alınmayan maskot süresi dolunca siliniyor (sonradan gelen de zamanında)", async (sv) => {
   const [a, b] = await cift(sv);
@@ -506,7 +512,9 @@ test("SU-19 bozuk istekler 500 vermiyor, iç ayrıntı sızmıyor", async (sv) =
   for (const [yol, g] of [["/pair/create", "null"], ["/pair/join", "null"], ["/pair/join", "{bozuk"], ["/pair/join", { code: { a: 1 } }], ["/send/begin", []], ["/send/begin", { to: { a: 1 } }],
     ["/send/begin", { to: b.id, msg: { files: "abc" } }], ["/send/begin", { to: b.id, msg: { files: [null] } }], ["/send/begin", { to: b.id, msg: "metin" }],
     ["/send/begin", { to: b.id, msg: { files: [{ name: "x", size: 1.5 }] } }], ["/send/begin", { to: b.id, msg: { files: [{ name: "x", size: "abc" }] } }],
-    ["/send/commit", { msgId: { a: 1 } }], ["/send/commit", { msgId: "x".repeat(5000) }], ["/ack", { msgId: null }], ["/unpair", { id: 5 }]]) {
+    ["/send/commit", { msgId: { a: 1 } }], ["/send/commit", { msgId: "x".repeat(5000) }], ["/ack", { msgId: null }], ["/unpair", { id: 5 }],
+    ...["/send/begin", "/unpair", "/pair/create", "/pair/join"].map((y) => [y, { to: { toString: 1 }, id: { toString: 1 }, name: { toString: 1 }, code: { toString: 1 } }]),
+    ["/send/begin", { to: b.id, msg: { files: [{ name: { toString: 1 }, size: { toString: 1 } }] } }]]) {
     const r = await a.post(yol, g), ne = `${yol} ${JSON.stringify(g).slice(0, 50)}`;
     dogru(r.durum < 500, `${ne}: ${r.durum} ${r.metin}`);
     dogru(!/undefined|null|function|reading|SQLITE|Error/i.test(r.j?.error || ""), `${ne}: ${r.metin}`);
@@ -626,6 +634,318 @@ test("Büyük: gerçek 95 MB gidiyor", async (sv) => {
   await b.post("/ack", { msgId: id, ok: true });
   return `yükleme ${(t2 - t | 0)} ms, indirme ${(t3 - t2 | 0)} ms, onay ${(performance.now() - t3 | 0)} ms`;
 }, { tek: true, buyuk: true });
+test("Büyük: aynı kutuya art arda iki kez 600 MB (bölümlü), yer boşalıyor", async (sv) => {
+  await koy(sv, "quota", { quota: {} }, "PAIRS");
+  const [a, b] = await cift(sv), n = 600 * 1048576, d = crypto.randomBytes(75 * 1048576), t = performance.now();
+  const p = setInterval(() => { for (const x of [a, b]) x.ws.ping(); }, 20000);
+  for (let tur = 0; tur < 2; tur++) {
+    const r = await a.post("/send/begin", { to: b.id, parts: true, msg: { type: "mascot", files: [{ name: "x", size: n }] } });
+    esit(r.durum, 200, `${tur + 1}. tur: ${r.metin}`);
+    for (let at = 0; at < n;) {
+      const x = await a.istek("PUT", `/send/file/${r.j.msgId}/0?at=${at}`, d.subarray(0, Math.min(r.j.part, n - at)));
+      esit([x.durum, x.j?.have > at], [200, true], x.metin); at = x.j.have;
+    }
+    esit((await a.post("/send/commit", { msgId: r.j.msgId })).durum, 200);
+    const boy = await new Promise((coz, red) => http.get(`${sv.url}/file/${r.j.msgId}/0`, { headers: b.basliklar() }, (res) => {
+      let k = 0; res.on("data", (v) => { k += v.length; }); res.on("end", () => coz(k)); res.on("error", red);
+    }));
+    esit(boy, n);
+    await b.post("/ack", { msgId: r.j.msgId, ok: true });
+  }
+  clearInterval(p);
+  console.log(`       iki tur ${((performance.now() - t) / 1000).toFixed(0)} sn`);
+}, { tek: true, buyuk: true });
+
+test("SU-41 kod üç kelime ve sayı; eski iki kelimelik kod da geçerli", async (sv) => {
+  const k = (await new Istemci(sv).post("/pair/create")).j.code;
+  dogru(/^[a-z]+-[a-z]+-[a-z]+-[1-9]\d$/.test(k), k);
+  esit((await new Istemci(sv).post("/pair/join", { code: " " + k.toUpperCase().replaceAll("-", " ") })).durum, 200, "boşlukla ve büyük harfle");
+  const b = new Istemci(sv, "B"); await b.istek("GET", "/friends");
+  await koy(sv, "pairs", { "code:mavi-kum-77": { id: b.id, name: "B", exp: Date.now() + 60000 } }, "PAIRS");   // güncelleme anında bekleyen kod
+  esit((await new Istemci(sv).post("/pair/join", { code: "mavi-kum-77" })).durum, 200, "iki kelimelik");
+}, { depo: true });
+test("SU-45 günlükte kimlik, anahtar, ad ve mesaj yok", async () => {
+  const src = fs.readFileSync(path.join(KAYNAK, "src", "index.js"), "utf8");
+  const yazilan = [], f = new Function("console", src.match(/function logError[\s\S]*?\n}/)[0] + "; return logError;")({ error: (...a) => yazilan.push(a.join(" ")) });
+  const id = yeniKimlik(), msg = yeniKimlik();
+  f(`/_/file/${id}/${msg}/3`, new TypeError(`Cannot read "Ayşe'nin gizli sözü" of ${id}`));
+  f(`/send/to/${msg}`, new SyntaxError(`Unexpected token 'g', "gizli söz" is not valid JSON`));
+  f("/ws", undefined);
+  f("/_/begin", new SyntaxError(`Unexpected token 'g', ..."Ayse","x":gizli}" is not valid JSON`));
+  f("/_/begin", new Error('ilk satır "gizli\n    at gizli söz\n    at ' + id));
+  f("/_/begin", new Error("SQLITE_TOOBIG gizli"));
+  dogru(yazilan[5].includes("SQLITE_TOOBIG"), yazilan[5]);
+  dogru(yazilan.length === 6 && !yazilan.some((y) => y.includes(id) || y.includes(msg) || /gizli/.test(y)), yazilan.join("\n"));
+  dogru(yazilan[0].includes("/_/file/…/…/3") && yazilan[0].includes("TypeError"), yazilan[0]);
+  esit(src.split("console.").length - 1, 1, "günlüğe yalnızca logError yazar");
+  const toml = fs.readFileSync(path.join(KAYNAK, "wrangler.toml"), "utf8");
+  dogru(/\[observability\]\s+enabled = true/.test(toml) && /\[observability\.logs\]\s+invocation_logs = false/.test(toml), "wrangler.toml");
+});
+test("SU-46 güncellemeden önce kalan 1 MB parçalı kayıtlar okunuyor ve siliniyor", async (sv) => {
+  const [a, b] = await cift(sv), id = yeniKimlik(), id2 = yeniKimlik(), M = 1048576;
+  const eski = (id, chunks, ready) => ({ [`in:${id}`]: { from: a.id, msg: { type: "mascot", files: [{ name: "x", size: 2 * M + 3 }] }, chunks, at: Date.now(), sentAt: Date.now(), ready } });
+  const d = ["a".repeat(M), "b".repeat(M), "son"];
+  await koy(sv, a.id, { [`out:${id}`]: { to: b.id, at: Date.now() }, [`out:${id2}`]: { to: b.id, at: Date.now() } });
+  await koy(sv, b.id, { ...eski(id, [3], true), ...Object.fromEntries(d.map((x, k) => [`c:${id}:0:${k}`, { $bayt: x }])) });
+  esit((await b.istek("GET", `/file/${id}/0`)).veri.toString() === d.join(""), true, "içerik");
+  await b.post("/ack", { msgId: id, ok: true });
+  // yarısı yüklenmişken sunucu güncellendi: kalan yeniden yüklenince de 1 MB'lık yazılır, silinince iz kalmaz
+  await koy(sv, b.id, { ...eski(id2, [null], false), [`c:${id2}:0:0`]: { $bayt: d[0] }, [`c:${id2}:0:1`]: { $bayt: d[1] } });
+  esit((await a.istek("PUT", `/send/file/${id2}/0`, Buffer.from(d.join("")))).durum, 200);
+  esit((await a.post("/send/commit", { msgId: id2 })).durum, 200);
+  esit((await b.istek("GET", `/file/${id2}/0`)).veri.toString() === d.join(""), true, "içerik 2");
+  await b.post("/ack", { msgId: id2, ok: true });
+  esit(Object.keys((await bak(sv, b.id)).kayit).filter((k) => /^(c|in):/.test(k)), []);
+}, { depo: true });
+test("SU-47 arkadaş listesi ilk olay olarak geliyor (yalnızca isteyen istemciye)", async (sv) => {
+  const [a, b] = await cift(sv);
+  esit(a.say("friends"), 0, "eski istemciye gitmez");
+  await gonder(a, b); b.ws.kopar(); b.olaylar = [];
+  const ws = await b.baglan({ "X-Proto": "2" });
+  esit(ws.basliklar["x-server"], "3", "X-Server başlığı");
+  dogru(await b.bekle("mascot"), "kaçan maskot");
+  esit(b.olaylar[0], { type: "friends", friends: { [a.id]: "Ali" } }, "ilk olay");
+  const y = new Istemci(sv); await y.baglan({ "X-Proto": "bozuk" }); await uyu(100);
+  esit(y.say("friends"), 0, "bozuk sürüm başlığı");
+});
+test("Onay: gönderene haber verilemezse kayıt silinmiyor, istemci yineleyebiliyor", async (sv) => {
+  const [a, b] = await cift(sv), id = await gonder(a, b, [Buffer.from("abc")]);
+  await fetch(`${sv.url}/_test/USER/${a.id}/boz`);
+  esit((await b.post("/ack", { msgId: id, ok: true })).durum, 503);
+  await fetch(`${sv.url}/_test/USER/${a.id}/duzelt`);
+  esit((await b.post("/ack", { msgId: id, ok: true })).durum, 200);
+  esit((await a.bekle("sent", (e) => e.msgId === id))?.ok, true);
+  esit(Object.keys((await bak(sv, b.id)).kayit).filter((k) => /^(c|in):/.test(k)), []);
+}, { depo: true });
+
+test("SU-42 ortak depo sayacı: ağ başına ve toplam sınır, onayda ve silinince boşalma", async (sv) => {
+  const bakQ = async () => (await bak(sv, "quota", "PAIRS")).kayit.quota || {}, topla = (q) => Object.values(q).flatMap((n) => Object.values(n)).reduce((x, y) => x + y, 0);
+  const buyuk = (n) => Array(n).fill({ name: "x", size: 95 * 1048576 }), once = 0;
+  await koy(sv, "quota", { quota: {} }, "PAIRS");             // önceki testlerin bekleyenleri sayılmasın
+  const kotu = [];
+  for (const ip of ["66.1.1.1", "66.1.1.1", "66.1.1.1", "66.2.2.2", "66.2.2.2", "66.3.3.3"]) {
+    const [a, b] = await cift(sv, { ip }); const r = await basla(a, b, buyuk(9)); kotu.push([a, b, r]);
+  }
+  esit(kotu.map(([, , r]) => r.durum), [200, 200, 409, 200, 200, 409], "ağ başına 1800 MB, toplam 4096 MB");
+  esit(kotu[2][2].j.error, "sunucuda şu an yer yok, biraz sonra dene");
+  const [c, d] = await cift(sv);
+  esit((await basla(c, d)).durum, 200, "dosyasız mesaj etkilenmez");
+  const id = await gonder(c, d, [Buffer.alloc(3e6)]);
+  esit(topla(await bakQ()) - once, 4 * 855 + 3, "3 MB'lık gönderim");
+  await d.post("/ack", { msgId: id, ok: true });
+  for (const i of [0, 1, 3, 4]) await kotu[i][0].post("/send/commit", { msgId: kotu[i][2].j.msgId });     // dosyalar eksik → silinir
+  for (let i = 0; i < 40 && topla(await bakQ()) !== once; i++) await uyu(50);
+  esit(topla(await bakQ()), once, "hepsi geri verildi");
+  const h = Math.floor(Date.now() / 3600000);
+  await koy(sv, "quota", { quota: { [h - 8]: { "1.1.1.1": 4000 }, [h - 1]: { "1.1.1.1": 5 } } }, "PAIRS");
+  await gonder(c, d, [Buffer.alloc(10)]);
+  esit(Object.keys(await bakQ()), [String(h - 1), String(h)], "eski saat atıldı");
+}, { depo: true, tek: true });
+
+test("SU-48 vazgeçme: yüklenirken, beklerken ve indirilirken dosyalar siliniyor", async (sv) => {
+  const [a, b] = await cift(sv), iz = async () => [...Object.keys((await bak(sv, b.id)).kayit), ...Object.keys((await bak(sv, a.id)).kayit)].filter((k) => /^(c|in|out):/.test(k));
+  const r = await basla(a, b, [{ name: "x", size: 5e6 }, { name: "y", size: 5 }]);
+  await a.istek("PUT", `/send/file/${r.j.msgId}/0`, Buffer.alloc(5e6));
+  esit((await a.post("/send/cancel", { msgId: r.j.msgId })).durum, 200, "yüklenirken");
+  esit(await iz(), []);
+  esit((await a.istek("PUT", `/send/file/${r.j.msgId}/1`, Buffer.alloc(5))).durum, 404, "sonradan yükleme");
+  const id = await gonder(a, b, [Buffer.alloc(30e6)]);
+  esit((await new Istemci(sv).post("/send/cancel", { msgId: id })).durum, 404, "yabancı");
+  esit((await b.post("/send/cancel", { msgId: id })).durum, 404, "alıcı");
+  let iptal;
+  const son = await new Promise((coz) => http.get(`${sv.url}/file/${id}/0`, { headers: b.basliklar() }, (res) => {
+    let n = 0, ilk = true;
+    res.on("data", (d) => { n += d.length; if (ilk) { ilk = false; res.pause(); iptal = a.post("/send/cancel", { msgId: id }); iptal.then(() => res.resume()); } });
+    const bitti = async (x) => coz([(await iptal).durum, x]);
+    res.on("end", () => bitti(n)); res.on("error", () => bitti("koptu"));
+  }));
+  esit(son, [200, "koptu"], "indirilirken");
+  esit((await b.istek("GET", `/file/${id}/0`)).durum, 404);
+  esit((await b.post("/ack", { msgId: id, ok: false })).durum, 200, "eski istemcinin olumsuz onayı");
+  await uyu(100); esit([await iz(), a.say("sent")], [[], 0]);
+  esit((await a.post("/send/cancel", { msgId: id })).durum, 404, "ikinci kez");
+}, { depo: true });
+test("SU-48 vazgeçme: ulaşmış maskot geri alınamaz", async (sv) => {
+  const [a, b] = await cift(sv);
+  const id = await gonder(a, b), id2 = await gonder(a, b, [Buffer.from("abc"), Buffer.alloc(0)]);
+  esit((await a.post("/send/cancel", { msgId: id })).durum, 409, "dosyasız");
+  await b.istek("GET", `/file/${id2}/0`); await b.istek("GET", `/file/${id2}/1`);
+  esit((await a.post("/send/cancel", { msgId: id2 })).durum, 409, "hepsi indi");
+  await b.post("/ack", { msgId: id2, ok: true });
+  esit((await a.post("/send/cancel", { msgId: id2 })).j, { error: "zaten ulaşmış", ok: true }, "onaylanmış");
+  // onay ile vazgeçme aynı anda: ikisinden yalnızca biri olur
+  for (let i = 0; i < 10; i++) {
+    const m = await gonder(a, b, [Buffer.from("abc")]);
+    const [v] = await Promise.all([a.post("/send/cancel", { msgId: m }), b.istek("GET", `/file/${m}/0`).then((g) => b.post("/ack", { msgId: m, ok: g.durum === 200 }))]);
+    await uyu(30);
+    esit(a.say("sent", (e) => e.msgId === m && e.ok), v.durum === 200 ? 0 : 1, `${i}. tur, vazgeçme ${v.durum}`);
+  }
+}, { depo: true });
+test("SU-48 ilerleme: gönderen kaçının indiğini görüyor", async (sv) => {
+  const [a, b] = await cift(sv), t = setInterval(() => { try { b.ws.ping(); } catch { /* bitti */ } }, 400);
+  setTimeout(() => clearInterval(t), 20000).unref();
+  const id = await gonder(a, b, [Buffer.alloc(10e6), Buffer.alloc(20e6)]);
+  await b.istek("GET", `/file/${id}/0`); await b.istek("GET", `/file/${id}/1`); await uyu(100);
+  const p = a.olaylar.filter((e) => e.type === "progress" && e.msgId === id);
+  dogru(p.length >= 5 && p.length <= 10 && p.every((e, i) => e.total === 30e6 && e.done < 30e6 && (!i || e.done > p[i - 1].done)), JSON.stringify(p));
+  const id2 = await gonder(a, b, [Buffer.alloc(3e6)]);
+  await b.istek("GET", `/file/${id2}/0`); await uyu(100);
+  esit(a.say("progress", (e) => e.msgId === id2), 0, "küçük dosyada gerek yok");
+}, { kisa: true });
+
+test("E-10 çevrimdışına bırakılan mesaj: bekler, bağlanınca gider, sonucu gönderene ulaşır", async (sv) => {
+  const [a, b] = await cift(sv);
+  const birak = (say, ek = {}, files = []) => a.post("/send/begin", { to: b.id, hold: true, msg: { type: "mascot", say, files, ...ek } });
+  const c = await birak("çevrimiçiyken", { held: 5 });
+  esit(c.j.held, undefined, "çevrimiçiyse beklemez");
+  await a.post("/send/commit", { msgId: c.j.msgId });
+  esit((await b.bekle("mascot")).msg.held, undefined, "istemci held yazamaz");
+  await b.post("/ack", { msgId: c.j.msgId, ok: true });
+  b.ws.kapat(); await a.bekle("presence", (e) => !e.online); b.olaylar = [];
+  esit((await basla(a, b, [], { say: "x" })).j.error, "çevrimdışı", "hold istenmediyse (eski istemci)");
+  esit((await birak("dosyalı", {}, [{ name: "x", size: 3 }])).j.error, "çevrimdışı", "dosya bekletilmez");
+  esit((await birak("")).j.error, "çevrimdışı", "mesajsız maskot bekletilmez");
+  const t = Date.now(), r = [];
+  for (let i = 0; i < 6; i++) r.push(await birak("not " + i));
+  esit(r.map((x) => x.durum), [200, 200, 200, 200, 200, 409]);
+  esit([r[0].j.held, r[5].j.error], [true, "çevrimdışı, bekleyen 5 mesajın var"]);
+  esit((await a.post("/send/cancel", { msgId: r[4].j.msgId })).durum, 200, "geri alma");
+  a.ws.kopar(); a.olaylar = [];
+  await b.baglan(); await uyu(200);
+  const g = b.olaylar.filter((e) => e.type === "mascot");
+  esit(g.map((e) => e.msg.say), ["not 0", "not 1", "not 2", "not 3"]);
+  dogru(g.every((e) => Math.abs(e.msg.held - t) < 10000 && e.name === "Ali"), "bırakılma zamanı");
+  b.ws.kopar(); b.olaylar = []; await b.baglan();
+  dogru(await b.bekle("mascot", (e) => e.msgId === r[0].j.msgId), "onaylanmadan koptuysa yeniden gelir");
+  await b.post("/ack", { msgId: r[0].j.msgId, ok: true });
+  await a.baglan();
+  esit((await a.bekle("sent", (e) => e.msgId === r[0].j.msgId))?.ok, true, "gönderen kopukken alındı, bağlanınca öğrendi");
+  esit((await a.post("/send/cancel", { msgId: r[1].j.msgId })).durum, 409, "gösterilmiş olabilir: geri alınamaz");
+  const gordu = async () => (await b.post("/send/begin", { to: a.id, hold: true, msg: { said: "k", seen: true, files: [] } })).durum;
+  a.ws.kapat(); await b.bekle("presence", (e) => !e.online);
+  const s = []; for (let i = 0; i < 5; i++) s.push(await gordu());
+  esit([s, (await b.post("/send/begin", { to: a.id, hold: true, msg: { say: "gerçek", files: [] } })).durum], [[200, 200, 200, 200, 200], 200], "görüldü bilgisi mesaj hakkını yemez");
+  await b.post("/unpair", { id: a.id });
+  esit((await birak("silinmiş")).durum, 403);
+});
+test("E-10 alınmayan mesajın süresi doluyor, gönderen öğreniyor", async (sv) => {
+  const [a, b] = await cift(sv);
+  b.ws.kapat(); await a.bekle("presence", (e) => !e.online);
+  const r = await a.post("/send/begin", { to: b.id, hold: true, msg: { say: "x" } });
+  esit(r.j.held, true);
+  await uyu(3500);
+  dogru((await bak(sv, b.id)).kayit["in:" + r.j.msgId], "sıradan sürede (3 sn) silinmez");
+  const p = setInterval(() => a.ws.ping(), 400);
+  const e = await a.bekle("sent", (x) => x.msgId === r.j.msgId, 12000);
+  clearInterval(p);
+  esit(e?.ok, false);
+  esit((await bak(sv, b.id)).kayit["in:" + r.j.msgId], undefined);
+  // eski istemciye (X-Proto yok) onaylamasa da kısa süre yinelenir (RESEND_TTL 1 sn), süresi dolunca "ulaştı" sayılır
+  const q = setInterval(() => { try { a.ws.ping(); } catch { /* bitti */ } }, 400);
+  const r2 = await a.post("/send/begin", { to: b.id, hold: true, msg: { say: "y" } });
+  await b.baglan(); dogru(await b.bekle("mascot"), "gelmedi");
+  await uyu(1100); b.ws.kopar(); b.olaylar = []; await b.baglan(); await uyu(200);
+  esit(b.say("mascot"), 0, "her bağlanışta yinelenmez");
+  b.ws.kopar(); b.olaylar = []; await b.baglan({ "X-Proto": "2" });
+  dogru(await b.bekle("mascot"), "yeni istemciye yinelenir");
+  esit((await a.bekle("sent", (x) => x.msgId === r2.j.msgId, 12000))?.ok, true);
+  clearInterval(q);
+}, { kisa: true });
+
+test("E-11 büyük dosya: 95 MB'ı aşan yalnızca bölmeyi bilen istemciden, kutuya sığdığı kadar", async (sv) => {
+  const [a, b] = await cift(sv), M = 1048576;
+  const dene = (parts, ...boylar) => a.post("/send/begin", { to: b.id, parts, msg: { type: "mascot", files: boylar.map((n) => ({ name: "x", size: n * M })) } });
+  esit((await dene(undefined, 96)).j, { error: "bir dosya en çok 95 MB olabilir" }, "eski istemci");
+  esit((await dene(true, 901)).j.error, "bir seferde en çok 900 MB gönderilebilir");
+  const r = await dene(true, 500);
+  esit([r.durum, r.j.part % (1920 * 1024), r.j.part < 95 * M], [200, 0, true]);
+  esit((await dene(true, 401)).j.error, "arkadaşının kutusu dolu, biraz sonra dene", "yeri ayrılmış olan da sayılır");
+  await a.post("/send/cancel", { msgId: r.j.msgId });
+  const s = await dene(true, 900);
+  esit(s.durum, 200, "vazgeçince yer açıldı");
+  await a.post("/send/cancel", { msgId: s.j.msgId });
+});
+test("E-11 bölümlü yükleme: koparsa kaldığı yerden sürüyor, içerik aynı, iz kalmıyor", async (sv) => {
+  const [a, b] = await cift(sv), CS = 1920 * 1024, d = crypto.randomBytes(5 * CS + 777);
+  const ping = setInterval(() => { try { b.ws.ping(); } catch { /* bitti */ } }, 400); setTimeout(() => clearInterval(ping), 30000).unref();
+  const r = await a.post("/send/begin", { to: b.id, parts: true, msg: { type: "mascot", files: [{ name: "x", size: d.length }, { name: "bos", size: 0 }] } });
+  esit(r.j.part, 3 * CS);
+  const id = r.j.msgId, yol = `/send/file/${id}/0`, var_ = async () => (await a.istek("GET", yol)).j.have;
+  const koy_ = (at, n, y = yol) => a.istek("PUT", `${y}?at=${at}`, d.subarray(at, at + n));
+  esit(await var_(), 0);
+  // 1,5 parçada kopar
+  await new Promise((coz) => {
+    const q = http.request(sv.url + yol + "?at=0", { method: "PUT", headers: a.basliklar({ "Content-Length": 3 * CS }) });
+    q.on("error", () => {}); q.on("close", coz); q.write(d.subarray(0, 1.5 * CS)); setTimeout(() => q.destroy(), 1500);
+  });
+  esit(await var_(), CS, "tam yazılan parça durur, yarım olan sayılmaz");
+  esit((await koy_(0, 0)).j, { error: "yükleme kaldığı yerden sürmüyor", have: CS }, "yanlış yer");
+  esit((await koy_(CS, 3 * CS + 1)).durum, 400, "bölüm sınırı");
+  const h = await var_();
+  dogru(h % CS === 0 && h >= CS && h <= 4 * CS, `have ${h}`);
+  esit((await koy_(h, 1000)).j.have, h, "parça altı yazılmaz");
+  esit((await a.post("/send/commit", { msgId: "f".repeat(32) })).durum, 404);
+  for (let p = h; p < d.length;) { const x = await koy_(p, Math.min(3 * CS, d.length - p)); esit([p, x.durum, x.metin], [p, 200, x.metin]); dogru(x.j.have > p, "ilerlemedi"); p = x.j.have; }
+  esit((await koy_(d.length, 0)).j.have, d.length, "bitmiş dosya");
+  esit((await koy_(0, 0, `/send/file/${id}/1`)).j.have, 0, "boş dosya");
+  esit((await new Istemci(sv).istek("GET", yol)).durum, 404, "yabancı soramaz");
+  esit((await a.post("/send/commit", { msgId: id })).durum, 200);
+  dogru(await b.bekle("mascot"), "gelmedi");
+  dogru((await b.istek("GET", `/file/${id}/0`)).veri.equals(d), "içerik");
+  for (const n of [1, CS - 1, CS, CS + 1, 5 * CS, d.length - 1]) {
+    const x = await b.istek("GET", `/file/${id}/0`, undefined, { Range: `bytes=${n}-` });
+    dogru(x.durum === 206 && x.veri.equals(d.subarray(n)), `${n} baytından: ${x.durum} ${x.veri.length}`);
+  }
+  esit((await b.istek("GET", `/file/${id}/0`, undefined, { Range: `bytes=${d.length}-` })).durum, 416);
+  await b.post("/ack", { msgId: id, ok: true });
+  esit(Object.keys((await bak(sv, b.id)).kayit).filter((k) => /^(in|c):/.test(k)), []);
+}, { kisa: true });
+test("E-11 yüklenirken vazgeçilen büyük dosyadan iz kalmıyor; yüklenen dosyanın süresi son hareketten sayılıyor", async (sv) => {
+  const [a, b] = await cift(sv), CS = 1920 * 1024, p = setInterval(() => { for (const x of [a, b]) try { x.ws.ping(); } catch { /* bitti */ } }, 400);
+  const basla_ = () => a.post("/send/begin", { to: b.id, parts: true, msg: { type: "mascot", files: [{ name: "x", size: 9 * CS }] } });
+  const r = await basla_(), yol = `/send/file/${r.j.msgId}/0`;
+  const q = http.request(sv.url + yol + "?at=0", { method: "PUT", headers: a.basliklar({ "Content-Length": 3 * CS }) });
+  q.on("error", () => {}); q.on("response", (x) => x.resume()); q.write(Buffer.alloc(2 * CS)); await uyu(700);
+  esit((await a.post("/send/cancel", { msgId: r.j.msgId })).durum, 200);
+  q.end(Buffer.alloc(CS));
+  const izler = async () => Object.keys((await bak(sv, b.id)).kayit).filter((k) => /^(in|c):/.test(k));
+  for (let i = 0, bos = 0; i < 100 && bos < 5; i++) { bos = (await izler()).length ? 0 : bos + 1; await uyu(50); }
+  esit(await izler(), [], "vazgeçilen");
+  // süre 3 sn, ömür 9 sn: 2 sn'de bir parça yollanan yaşar, sonra ömrü dolunca gider
+  const s = await basla_(), y2 = `/send/file/${s.j.msgId}/0`, t = Date.now();
+  for (let i = 0; i < 4; i++) { esit((await a.istek("PUT", `${y2}?at=${i * CS}`, Buffer.alloc(CS))).durum, 200, `${i}. bölüm`); await uyu(1800); }
+  while (Date.now() - t < 20000 && (await izler()).length) await uyu(100);
+  clearInterval(p);
+  dogru(Date.now() - t < 12500, "ömrü dolunca silinmedi");
+}, { kisa: true });
+
+test("SU-42 aynı anda gelen onaylar yeri bir kez boşaltıyor", async (sv) => {
+  await koy(sv, "quota", { quota: {} }, "PAIRS");
+  const toplam = async () => Object.values((await bak(sv, "quota", "PAIRS")).kayit.quota).flatMap(Object.values).reduce((x, y) => x + y, 0);
+  const [a, b] = await cift(sv), id = await gonder(a, b, [Buffer.alloc(3e6)]);
+  await gonder(a, b, [Buffer.alloc(3e6)]);
+  const once = await toplam();
+  await Promise.all([1, 2, 3, 4].map(() => b.post("/ack", { msgId: id, ok: true }))); await uyu(200);
+  esit([once, await toplam()], [6, 3]);
+  const r = await basla(a, b, [{ name: "x", size: 3e6 }]);
+  await b.post("/ack", { msgId: r.j.msgId, ok: true }); await uyu(100);
+  dogru((await bak(sv, b.id)).kayit["in:" + r.j.msgId], "yüklenmemiş gönderim onaylanamaz");
+  await a.post("/send/cancel", { msgId: r.j.msgId });
+}, { tek: true, depo: true });
+test("E-10 begin'de açık, commit'te kapalı: mesaj bekletiliyor; sonuç kopan bağlantıda kaybolmuyor", async (sv) => {
+  const [a, b] = await cift(sv);
+  const r = await a.post("/send/begin", { to: b.id, hold: true, msg: { type: "mascot", say: "x", files: [] } });
+  esit(r.j.held, undefined);
+  b.ws.kapat(); await a.bekle("presence", (e) => !e.online); b.olaylar = [];
+  esit((await a.post("/send/commit", { msgId: r.j.msgId })).j, { ok: true, held: true });
+  await b.baglan(); dogru((await b.bekle("mascot"))?.msg.held, "gelmedi");
+  a.ws.kopar(); a.olaylar = [];
+  await b.post("/ack", { msgId: r.j.msgId, ok: true });
+  for (let i = 0; i < 2; i++) {
+    await a.baglan(); esit((await a.bekle("sent", (e) => e.msgId === r.j.msgId))?.ok, true, `${i + 1}. bağlanış`);
+    a.ws.kopar(); a.olaylar = [];
+  }
+});
 
 // ------------------------------------------------------------------ çalıştır
 const t0 = performance.now();
@@ -649,10 +969,11 @@ try {
     ana = { url: u.origin };
   } else {
     [ana, kisa] = await Promise.all([baslat(KAPI, {}),
-      baslat(KAPI + 2, { MSG_TTL: 3000, RESEND_TTL: 1000, CODE_TTL: 1000, PING_DEAD: 1500, PHONE_DEAD: 60000 })]);
+      baslat(KAPI + 2, { MSG_TTL: 3000, RESEND_TTL: 1000, CODE_TTL: 1000, PING_DEAD: 1500, PHONE_DEAD: 60000, PROGRESS_GAP: 0, HOLD_TTL: 5000, NEWS_TTL: 5000, LIFE: 9000, IDLE_TTL: 3000, PART: "3 * CHUNK" })]);
     console.log(`Kaynak: ${KAYNAK}  (sunucular ${((performance.now() - t0) / 1000).toFixed(1)} sn'de açıldı)\n`);
   }
   const olur = testler.filter((t) => {
+    if (process.argv[2] && !t.ad.includes(process.argv[2])) return false;
     if (t.buyuk && !process.env.BUYUK) return false;
     if (!kisa && (t.kisa || t.depo)) { atlandi++; return false; }
     return true;

@@ -267,7 +267,7 @@ class AltF4(Temel):
         """UI-29: yüzde yazısı kapatılınca döngü her karede hata verip gelen her şeyi durdurmamalı."""
         self.ac()
         self.app.pending["t"] = (self.own, "right", .5, 8, 0, False)
-        self.M.PROGRESS["t"] = [10, 100, self.simdi - 5, "Ali"]
+        self.M.PROGRESS["t"] = [10, 100, self.simdi - 5, "Ali", 0]
         self.ilerle(.2)
         self.assertTrue(self.app.progress_win)
         self.wm_close(self.app.progress_win[0])
@@ -1292,6 +1292,79 @@ class Saglam(Temel):
         self.ilerle(10)
         self.assertFalse(self.hatalar)
         self.assertAlmostEqual(self.own.y, 1040 - self.M.SPRITE_H, delta=1)
+
+
+class PostaKutusu(Temel):
+    """E-10: çevrimdışı internet arkadaşına bırakılan mesaj."""
+    def hazirla(self):
+        self.ac(contacts=[{"name": "Zeynep", "cloud": "c1"}], right="Zeynep")
+        self.giden, self.app.cloud.connected = [], True
+        self.app.cloud.send = lambda kime, msg, yollar, token, hold=False: self.giden.append((kime, msg, token, hold))
+
+    def kayit(self):
+        return self.app.cfg["msg_log"][-1]
+
+    def test_birak_ve_ogren(self):
+        self.hazirla()
+        self.app.send_message("Zeynep", "selam")
+        self.assertTrue(self.ilerle(20, dek=lambda: self.giden))
+        _, msg, token, hold = self.giden[0]
+        self.assertEqual((msg["say"], hold), ("selam", True))
+        self.app.inbox.put({"type": "_held", "token": token, "mid": "m1"})
+        self.ilerle(8)
+        self.assertFalse(self.own.away)
+        self.assertEqual((self.kayit()["held"], self.kayit()["ok"]), ("m1", None))
+        self.app.on_cloud_event({"type": "held_done", "msgId": "m1", "ok": True})
+        self.assertTrue(self.kayit()["ok"])
+        self.assertFalse(self.hatalar)
+
+    def test_kopya_suren_gonderimi_bozmaz(self):
+        """Bıraktığım mesajı söyleyen kopya dönerken yoldaki dosyam "ulaştı" sayılmasın, evde ikinci maskot belirmesin."""
+        self.hazirla()
+        kimlik = self.app.log_message("out", "Zeynep", "selam")
+        self.app.set_held(kimlik, held="m1", ok=True)
+        self.own.files = [self.dosya()]
+        self.app.send_away(self.own, "right")
+        self.app.receive({"type": "mascot", "owner": self.app.cfg["id"], "sid": "k1", "said": kimlik, "seen": True, "y": .2, "vx": 8, "vy": 0,
+                          "_sender": "Zeynep", "_home": "c1", "_paths": []})
+        self.assertTrue(self.own.away)
+        self.assertEqual((len(self.app.pending), len(self.own.files)), (1, 1))
+        self.assertTrue(self.kayit()["seen"])
+        self.assertFalse(self.hatalar)
+
+    def test_geri_al(self):
+        self.hazirla()
+        kimlik = self.app.log_message("out", "Zeynep", "selam")
+        self.app.set_held(kimlik, held="m1")
+        self.app.open_settings(self.own)
+        alinan = []
+        self.app.cloud.take_back = lambda mid, then: (alinan.append(mid), then(True))
+        self.cevap = False
+        self.app.settings.take_back(self.kayit())
+        self.assertEqual(alinan, [])
+        self.assertIn("selam", self.sorulan[-1])
+        self.cevap = True
+        self.app.settings.take_back(self.kayit())
+        self.assertEqual((alinan, self.kayit()["ok"], self.kayit()["back"]), (["m1"], False, True))
+        self.assertIn("geri alındı", self.app.settings.log_text.get("1.0", "end"))
+        self.assertFalse(self.hatalar)
+
+    def test_bekleyenler_sirayla(self):
+        self.hazirla()
+        self.app.cloud.ack = lambda mid, ok: None
+        for i in range(2):
+            self.app.on_cloud_mascot({"from": "c1", "msgId": f"g{i}", "msg": {"type": "mascot", "owner": "z", "sid": f"s{i}", "y": .5, "vx": 8,
+                                      "vy": 0, "say": f"not {i}", "say_id": f"k{i}", "held": self.simdi * 1000 - 3.6e6}}, [], None)
+        misafir = [m for m in self.app.mascots if not m.is_own]
+        self.assertEqual([m.say_text for m in misafir], ["not 0"])
+        self.assertAlmostEqual(self.kayit()["t"], self.simdi - 3600, delta=2)      # ne zaman yazıldıysa o
+        misafir[0].say_seen = True
+        self.assertTrue(self.ilerle(120, dek=lambda: self.giden))                  # evine dönerken "görüldü" bilgisi bırakılabilir
+        self.assertTrue(self.giden[0][3])
+        self.app.inbox.put({"type": "_sent", "token": self.giden[0][2], "ok": False, "why": "ulaşılamadı"})
+        self.assertTrue(self.ilerle(10, dek=lambda: any(m.say_text == "not 1" for m in self.app.mascots)))
+        self.assertEqual(len(self.app.mascots), 2, "evine dönemeyen misafir ekranda kaldı")
+        self.assertFalse(self.hatalar)
 
 
 if __name__ == "__main__":
