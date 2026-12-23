@@ -58,7 +58,8 @@ public class Kosu {
                     for (int i = 0; y != null && i < y.length(); i++) { File f = new File(y.getString(i)); d.add(new Pair<>(f, f.getName())); }
                     Sayac sy = new Sayac();
                     GIDEN.put(no, sy);
-                    c.send(k.getString("kime"), k.getJSONObject("msg"), d, sy, ok -> {
+                    kotlin.jvm.functions.Function1<String, Unit> birak = mid -> { yaz(new JSONObject(Map.of("tur", "birakildi", "no", no, "mid", mid))); return Unit.INSTANCE; };
+                    c.send(k.getString("kime"), k.getJSONObject("msg"), d, sy, k.optBoolean("beklet") ? birak : null, ok -> {
                         yaz(new JSONObject(Map.of("tur", "sonuc", "no", no, "ok", ok, "neden", c.getLastError(), "giden", sy.giden)));
                         return Unit.INSTANCE;
                     });
@@ -66,6 +67,7 @@ public class Kosu {
                 case "onay" -> c.ack(k.getString("msgId"), k.getBoolean("ok"));
                 case "cevrimici" -> yaz(new JSONObject(Map.of("tur", "cevrimici", "no", no, "var", Boolean.TRUE.equals(c.getOnline().get(k.getString("kime"))))));
                 case "dur" -> c.stop(GIDEN.get(k.get("hangi")), () -> { yaz(new JSONObject(Map.of("tur", "gec", "hangi", k.opt("hangi")))); return Unit.INSTANCE; });
+                case "gerial" -> c.takeBack(k.getString("msgId"), n -> { yaz(new JSONObject(Map.of("tur", "gerial", "no", no, "neden", n == null ? "" : n))); return Unit.INSTANCE; });
                 case "ag" -> c.networkChanged(true);
                 default -> yaz(new JSONObject(Map.of("tur", "hata", "no", no)));
             }

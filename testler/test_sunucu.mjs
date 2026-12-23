@@ -771,6 +771,51 @@ test("SU-48 ilerleme: gönderen kaçının indiğini görüyor", async (sv) => {
   esit(a.say("progress", (e) => e.msgId === id2), 0, "küçük dosyada gerek yok");
 }, { kisa: true });
 
+test("E-10 çevrimdışına bırakılan mesaj: bekler, bağlanınca gider, sonucu gönderene ulaşır", async (sv) => {
+  const [a, b] = await cift(sv);
+  const birak = (say, ek = {}, files = []) => a.post("/send/begin", { to: b.id, hold: true, msg: { type: "mascot", say, files, ...ek } });
+  const c = await birak("çevrimiçiyken", { held: 5 });
+  esit(c.j.held, undefined, "çevrimiçiyse beklemez");
+  await a.post("/send/commit", { msgId: c.j.msgId });
+  esit((await b.bekle("mascot")).msg.held, undefined, "istemci held yazamaz");
+  await b.post("/ack", { msgId: c.j.msgId, ok: true });
+  b.ws.kapat(); await a.bekle("presence", (e) => !e.online); b.olaylar = [];
+  esit((await basla(a, b, [], { say: "x" })).j.error, "çevrimdışı", "hold istenmediyse (eski istemci)");
+  esit((await birak("dosyalı", {}, [{ name: "x", size: 3 }])).j.error, "çevrimdışı", "dosya bekletilmez");
+  esit((await birak("")).j.error, "çevrimdışı", "mesajsız maskot bekletilmez");
+  const t = Date.now(), r = [];
+  for (let i = 0; i < 6; i++) r.push(await birak("not " + i));
+  esit(r.map((x) => x.durum), [200, 200, 200, 200, 200, 409]);
+  esit([r[0].j.held, r[5].j.error], [true, "çevrimdışı, bekleyen 5 mesajın var"]);
+  esit((await a.post("/send/cancel", { msgId: r[4].j.msgId })).durum, 200, "geri alma");
+  a.ws.kopar(); a.olaylar = [];
+  await b.baglan(); await uyu(200);
+  const g = b.olaylar.filter((e) => e.type === "mascot");
+  esit(g.map((e) => e.msg.say).sort(), ["not 0", "not 1", "not 2", "not 3"]);
+  dogru(g.every((e) => Math.abs(e.msg.held - t) < 10000 && e.name === "Ali"), "bırakılma zamanı");
+  b.ws.kopar(); b.olaylar = []; await b.baglan();
+  dogru(await b.bekle("mascot", (e) => e.msgId === r[0].j.msgId), "onaylanmadan koptuysa yeniden gelir");
+  await b.post("/ack", { msgId: r[0].j.msgId, ok: true });
+  await a.baglan();
+  esit((await a.bekle("sent", (e) => e.msgId === r[0].j.msgId))?.ok, true, "gönderen kopukken alındı, bağlanınca öğrendi");
+  esit((await a.post("/send/cancel", { msgId: r[1].j.msgId })).durum, 409, "gösterilmiş olabilir: geri alınamaz");
+  await b.post("/unpair", { id: a.id });
+  esit((await birak("silinmiş")).durum, 403);
+});
+test("E-10 alınmayan mesajın süresi doluyor, gönderen öğreniyor", async (sv) => {
+  const [a, b] = await cift(sv);
+  b.ws.kapat(); await a.bekle("presence", (e) => !e.online);
+  const r = await a.post("/send/begin", { to: b.id, hold: true, msg: { say: "x" } });
+  esit(r.j.held, true);
+  await uyu(3500);
+  dogru((await bak(sv, b.id)).kayit["in:" + r.j.msgId], "sıradan sürede (3 sn) silinmez");
+  const p = setInterval(() => a.ws.ping(), 400);
+  const e = await a.bekle("sent", (x) => x.msgId === r.j.msgId, 12000);
+  clearInterval(p);
+  esit(e?.ok, false);
+  esit((await bak(sv, b.id)).kayit["in:" + r.j.msgId], undefined);
+}, { kisa: true });
+
 // ------------------------------------------------------------------ çalıştır
 const t0 = performance.now();
 let gecti = 0, kaldi = 0, atlandi = 0;
@@ -793,7 +838,7 @@ try {
     ana = { url: u.origin };
   } else {
     [ana, kisa] = await Promise.all([baslat(KAPI, {}),
-      baslat(KAPI + 2, { MSG_TTL: 3000, RESEND_TTL: 1000, CODE_TTL: 1000, PING_DEAD: 1500, PHONE_DEAD: 60000, PROGRESS_GAP: 0 })]);
+      baslat(KAPI + 2, { MSG_TTL: 3000, RESEND_TTL: 1000, CODE_TTL: 1000, PING_DEAD: 1500, PHONE_DEAD: 60000, PROGRESS_GAP: 0, HOLD_TTL: 5000, NEWS_TTL: 5000 })]);
     console.log(`Kaynak: ${KAYNAK}  (sunucular ${((performance.now() - t0) / 1000).toFixed(1)} sn'de açıldı)\n`);
   }
   const olur = testler.filter((t) => {

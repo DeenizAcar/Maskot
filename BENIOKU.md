@@ -91,8 +91,10 @@ Eski yol da duruyor: aynı ağdaysanız IP adresiyle kişi eklemek yine çalış
 Ayarlarda **Mesaj** bölümünde kişiyi seç, mesajını yaz (en çok 500 harf), **Gönder ➤**'e bas (PC'de Ctrl+Enter da olur).
 Maskotun başında bir zarfla zıplar, roketle o tarafa uçar, arkadaşının ekranında yere inip mesajı bir
 konuşma baloncuğunda söyler, sonra evine döner. Baloncuktaki **↩ cevap yaz** cevap ekranını o kişiyle açar.
-Arkadaşın çevrimdışıysa ya da ulaşılamazsa maskot **geri seker**; mesajın kaybolmaz, yazdığın kutuya geri konur.
-**Son mesajlar** listesinde gidenler (✓ iletildi / ✓✓ görüldü / ✗ gitmedi) ve gelenler görünür; **Geçmişi temizle** onay ister.
+İnternetten eşleştiğin arkadaşın çevrimdışıysa maskotun mesajı **posta kutusuna bırakıp** döner: mesaj sunucuda 24 saat bekler, arkadaşın
+açınca söylenir (kişi başına en çok 5 mesaj; dosya bekletilmez). Bekleyeni **Son mesajlar**'daki **geri al** ile silebilirsin.
+Ulaşılamazsa (ya da aynı ağdaki IP kişisi kapalıysa) maskot **geri seker**; mesajın kaybolmaz, yazdığın kutuya geri konur.
+**Son mesajlar** listesinde gidenler (✓ iletildi / ✓✓ görüldü / ⏳ açılınca iletilecek / ✗ gitmedi) ve gelenler görünür; **Geçmişi temizle** onay ister.
 Ağzında dosya varken mesaj gönderirsen önce sorar: dosyalar da mesajla birlikte gider.
 **Görüldü**: arkadaşın baloncuğa dokunursa (kapatma, cevap yazma, bağlantı açma) maskotun dönünce "✓✓ görüldü" olur;
 kendiliğinden kapanırsa "iletildi" kalır. İki tarafta da 0.8.7 gerekir. Tam ekrandayken gelen mesaj, tam ekrandan çıkınca söylenir.

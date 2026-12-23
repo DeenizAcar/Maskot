@@ -15,6 +15,8 @@
  *   (Ayşe) GET /file/<msgId>/<i>      dosyaları indirir
  *   (Ayşe) POST /ack {msgId, ok}      parçalar silinir, Ali'ye "sent" olayı gider
  *   POST /send/cancel {msgId}         Ali vazgeçti: dosyalar silinir. Ayşe hepsini aldıysa olmaz (409)
+ * Ayşe çevrimdışıysa ve begin'de hold: true varsa dosyasız mesaj 24 saat bekletilir ({msgId, held: true}, commit gerekmez);
+ * Ayşe bağlanınca msg.held (ne zaman bırakıldığı, ms) ile gider. Alınmadan süresi dolarsa Ali'ye "sent" ok: false gider.
  * Ayşe büyük dosyayı indirirken Ali'ye "progress" {msgId, done, total} olayı gider.
  *
  * İstemci /ws'e "X-Proto: 2" ile bağlanırsa arkadaş listesi ilk olay ("friends") olarak gelir, GET /friends gerekmez.
@@ -42,6 +44,10 @@ const HOUR = 60 * 60 * 1000;
 const QUOTA_HOURS = 8;                     // geri verilmeyen yer bu kadar saat sonra kendiliğinden boşalır (hiçbir dosya bu kadar kalmaz)
 const MAX_FRIENDS = 100;                   // her bağlanma, arkadaş başına bir istek demek
 const MSG_TTL = 60 * 60 * 1000;            // teslim edilmeyen mesaj/dosya 1 saat sonra silinir
+const HOLD_TTL = 24 * 60 * 60 * 1000;      // çevrimdışı arkadaşa bırakılan mesaj bu kadar bekler
+const HELD_MAX = 5;                        // bir kişiden bir kutuda bekleyen mesaj
+const HELD_BOX = 50;                       // bir kutuda bekleyen bütün mesajlar
+const NEWS_TTL = 7 * 24 * 60 * 60 * 1000;  // bırakılan mesajın sonucu, gönderen bağlanana dek saklanır
 const RESEND_TTL = 200 * 1000;             // kaçan maskot bu süre içinde yeniden yollanır (gönderen 300 sn bekler)
 const PING_DEAD = 100 * 1000;              // istemci 30-40 sn'de bir ping atar; bu kadar susan bağlantı ölüdür
 const PHONE_DEAD = 15 * 60 * 1000;         // ekranı kapalı telefon ping atamaz ama gelen olay onu uyandırabilir
@@ -73,15 +79,15 @@ function rand(n) {
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const plain = (o) => (o && typeof o === "object" && !Array.isArray(o) ? o : {});
 
+/** Metin ya da sayı; başkası (nesne, boş) yok sayılır. */
+const str = (v) => (typeof v === "string" || typeof v === "number" ? String(v) : "");
+
 /** İlk n harf; emoji ortadan bölünmez. */
 const clip = (s, n) => [...str(s).slice(0, n * 2)].slice(0, n).join("").toWellFormed();
 
 /** En çok 200 harflik dosya adı; uzunsa sonundaki uzantı korunur. */
 function fileName(n) {
   n = str(n) || "dosya";
-/** Metin ya da sayı; başkası (nesne, boş) yok sayılır. */
-const str = (v) => (typeof v === "string" || typeof v === "number" ? String(v) : "");
-
   if (n.length <= 200) return n;
   const ext = (n.match(/\.[^.\\/]{1,15}$/) || [""])[0];
   return clip(n, 200 - ext.length) + ext;
@@ -279,8 +285,9 @@ export class User extends DurableObject {
     if (rec.quota) this.ctx.waitUntil(call(quotaStub(this.env), "/_/release", rec.quota).catch(() => {}));   // olmazsa saati gelince boşalır
   }
 
-  async ensureAlarm() {
-    if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + MSG_TTL);
+  async ensureAlarm(due = Date.now() + MSG_TTL) {
+    const at = await this.ctx.storage.getAlarm();
+    if (!at || at > due) await this.ctx.storage.setAlarm(due);
   }
 
   /** Verilen önekle başlayan kayıtlar; hepsi birden belleğe alınmaz. */
@@ -299,15 +306,22 @@ export class User extends DurableObject {
   }
 
   async cleanup() {
-    const old = Date.now() - MSG_TTL;
+    const now = Date.now();
     let next = Infinity;
     for await (const [k, v] of this.records("in:")) {
-      if (v.at <= old) await this.deleteMsg(k.slice(3), v); else next = Math.min(next, v.at);
+      const end = v.at + (v.held ? HOLD_TTL : MSG_TTL);
+      if (end <= now) await this.deleteMsg(k.slice(3), v); else next = Math.min(next, end);
     }
     for await (const [k, v] of this.records("out:")) {
-      if (v.at <= old) await this.ctx.storage.delete(k); else next = Math.min(next, v.at);
+      const end = v.at + (!v.held ? MSG_TTL : v.ok === undefined ? HOLD_TTL + MSG_TTL : NEWS_TTL);    // + : alıcının kutusundan önce silinmesin
+      if (end > now) { next = Math.min(next, end); continue; }
+      if (v.held && v.ok === undefined) {                    // bırakılan mesajı alan olmadı
+        await this.ctx.storage.put(k, { ...v, ok: false, at: now });
+        this.push({ type: "sent", msgId: k.slice(4), ok: false });
+        next = Math.min(next, now + NEWS_TTL);
+      } else await this.ctx.storage.delete(k);
     }
-    if (next < Infinity) await this.ctx.storage.setAlarm(next + MSG_TTL);
+    if (next < Infinity) await this.ctx.storage.setAlarm(next);
   }
 
   mascotEvent(msgId, rec, name) {
@@ -326,7 +340,10 @@ export class User extends DurableObject {
     const fr = await this.friends();
     for await (const [k, v] of this.records("in:")) {
       const msgId = k.slice(3);
-      if (v.ready && own(fr, v.from) && Date.now() - v.sentAt < RESEND_TTL
+      if (v.held && own(fr, v.from)) {
+        if (!v.pushed) await this.ctx.storage.put(k, { ...v, pushed: true });       // artık geri alınamaz
+        ws.send(this.mascotEvent(msgId, v, fr[v.from]));
+      } else if (v.ready && own(fr, v.from) && Date.now() - v.sentAt < RESEND_TTL
           && (proto >= 2 || !this.fetching.has(msgId))) {     // yeni istemci aynısını tanır; eskisinde ikizi olurdu
         ws.send(this.mascotEvent(msgId, v, fr[v.from]));
       }
@@ -429,11 +446,13 @@ export class User extends DurableObject {
       msg.files = files;
       if (JSON.stringify(msg).length > MAX_MSG) return err("mesaj çok uzun", 413);
       const msgId = crypto.randomUUID().replace(/-/g, "");
-      const r = await call(userStub(this.env, to), "/_/begin", { from: me, msgId, msg, net: netKey(req.headers.get("X-Ip"), 3) });
+      const hold = body.hold === true && !files.length && !!(msg.say || msg.said);
+      const r = await call(userStub(this.env, to), "/_/begin", { from: me, msgId, msg, hold, net: netKey(req.headers.get("X-Ip"), 3) });
       if (r.status !== 200) return json({ error: r.data.error || "ulaşılamadı" }, 409);
-      await this.ctx.storage.put(`out:${msgId}`, { to, at: Date.now() });
+      const held = r.data.held;                              // yoksa kayda da yanıta da yazılmaz
+      await this.ctx.storage.put(`out:${msgId}`, { to, at: Date.now(), held });
       await this.ensureAlarm();
-      return json({ msgId });
+      return json({ msgId, held });
     }
 
     let m = p.match(/^\/send\/to\/([0-9a-f]{32})$/);       // Worker sorar: bu gönderim kime?
@@ -538,7 +557,18 @@ export class User extends DurableObject {
     }
     if (p === "/_/begin") {
       if (!own(fr, b.from)) return err("seni arkadaşı olarak eklememiş", 403);
-      if (this.offline()) return err("çevrimdışı", 409);
+      if (this.offline()) {
+        if (!b.hold) return err("çevrimdışı", 409);
+        let all = 0, his = 0;
+        for await (const [, v] of this.records("in:")) if (v.held) { all++; if (v.from === b.from) his++; }
+        if (his >= HELD_MAX) return err(`çevrimdışı, bekleyen ${HELD_MAX} mesajın var`, 409);
+        if (all >= HELD_BOX) return err("çevrimdışı, posta kutusu dolu", 409);
+        const at = Date.now();
+        await this.ctx.storage.put(`in:${b.msgId}`, { from: b.from, msg: { ...b.msg, held: at }, chunks: [], at, ready: true, held: true });
+        await this.ensureAlarm();
+        return json({ ok: true, held: true });
+      }
+      delete b.msg.held;                     // yalnızca sunucu yazar
       const total = b.msg.files.reduce((n, f) => n + f.size, 0);
       if (total > MAX_BOX) return err(`bir seferde en çok ${MAX_BOX / 1048576} MB gönderilebilir`, 413);
       if (this.ctx.storage.sql.databaseSize + total > MAX_BOX) return err("arkadaşının kutusu dolu, biraz sonra dene", 409);
@@ -573,7 +603,7 @@ export class User extends DurableObject {
       const rec = await this.ctx.storage.get(`in:${b.msgId}`);
       if (rec && rec.from !== b.from) return err("gönderim yok", 404);
       // dosyasız maskot ulaştığı an görünür; dosyalı olan, son parçası da indiyse
-      if (rec && rec.ready && (rec.got || !rec.msg.files.length || this.acking.has(b.msgId))) return err("çoktan ulaştı", 409);
+      if (rec && rec.ready && (rec.got || (rec.held ? rec.pushed : !rec.msg.files.length) || this.acking.has(b.msgId))) return err("çoktan ulaştı", 409);
       if (rec) await this.deleteMsg(b.msgId, rec);           // indiriyorsa bağlantısı kopar, yeniden deneyince 404 görür
       return json({ ok: true });
     }
@@ -586,7 +616,7 @@ export class User extends DurableObject {
       // silinmez, işaretlenir: gönderenin bağlantısı o an kopuksa olay bağlanınca yeniden gider
       const out = await this.ctx.storage.get(`out:${b.msgId}`);
       if (!out) return json({ ok: true });
-      await this.ctx.storage.put(`out:${b.msgId}`, { ...out, ok: !!b.ok });
+      await this.ctx.storage.put(`out:${b.msgId}`, { ...out, ok: !!b.ok, at: out.held ? Date.now() : out.at });
       this.push({ type: "sent", msgId: b.msgId, ok: !!b.ok });
       return json({ ok: true });
     }

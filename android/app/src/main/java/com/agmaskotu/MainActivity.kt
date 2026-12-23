@@ -769,7 +769,8 @@ class MainActivity : Activity(), AppState.CloudListener {
             val okv = if (e.isNull("ok")) null else e.optBoolean("ok")
             val meta = (if (out) "Sen → ${e.optString("who")}" else e.optString("who")) + "  ·  " +
                 fmt.format(java.util.Date(e.optLong("t") * 1000)) +
-                (if (out) "  ·  " + if (e.optBoolean("seen")) "✓✓ görüldü" else when (okv) { true -> "✓ iletildi"; false -> "✗ gitmedi"; else -> "gidiyor…" } else "")
+                (if (out) "  ·  " + if (e.optBoolean("seen")) "✓✓ görüldü" else if (e.optBoolean("back")) "geri alındı" else when (okv) {
+                    true -> "✓ iletildi"; false -> "✗ gitmedi"; else -> if (e.has("held")) "⏳ açılınca iletilecek" else "gidiyor…" } else "")
             val g = if (out) Gravity.END else Gravity.START
             msgLogBox.addView(tv(meta, 11f).apply { gravity = g; setTextColor(0xFF8A8178.toInt()) },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -778,6 +779,22 @@ class MainActivity : Activity(), AppState.CloudListener {
                 movementMethod = LinkMovementMethod.getInstance()
                 gravity = g; setTextColor(if (out) 0xFFB85C3E.toInt() else 0xFF2B2B2B.toInt()); setPadding(0, 0, 0, (6 * dp).toInt())
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            if (out && okv == null && e.has("held")) msgLogBox.addView(tv("Geri al", 13f).apply {
+                gravity = g; setTextColor(0xFFB85C3E.toInt()); paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+                setPadding(0, (6 * dp).toInt(), 0, (12 * dp).toInt()); setOnClickListener { takeBack(e) }
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+    }
+
+    /** Arkadaşın posta kutusunda bekleyen mesajı geri al (onayla). */
+    private fun takeBack(e: JSONObject) {
+        val text = e.optString("text")
+        confirm("${e.optString("who")} için bekleyen mesaj silinsin mi?\n\n“${text.take(120)}${if (text.length > 120) "…" else ""}”", "Sil", "Vazgeç") {
+            val s = service() ?: run { Toast.makeText(this, "Önce maskotu başlat", Toast.LENGTH_SHORT).show(); return@confirm }
+            s.cloud.takeBack(e.optString("held")) { why ->
+                if (why == null) { e.put("ok", false).put("back", true); cfg.save(); renderMessages() }
+                Toast.makeText(this, if (why == null) "Mesaj geri alındı" else "Geri alınamadı: $why", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 

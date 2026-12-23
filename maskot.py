@@ -1828,6 +1828,8 @@ class Cloud:
             w = self.waiting.pop(mid, None)
         if w:
             self.inbox.put({"type": "_sent", "token": w[0], "ok": ok, "why": why})
+        else:                                    # daha önce bırakılmış mesajın sonucu olabilir
+            self.inbox.put({"type": "_cloud", "ev": {"type": "held_done", "msgId": mid, "ok": ok}})
 
     def _withdraw(self, mid, why):
         """Gönderimi sunucudan geri çeker ve sonucunu bildirir. Olmadıysa (karşı taraf almış, eski sunucu) False."""
@@ -1855,7 +1857,16 @@ class Cloud:
         if w and not self._withdraw(mid, "teslim alınmadı"):
             self._finish(mid, False, "teslim alınmadı")
 
-    def send(self, to, msg, paths, token):
+    def take_back(self, mid, then):
+        """Posta kutusunda bekleyen mesajı geri al; then(olduysa True, olmadıysa neden)."""
+        def run():
+            status, r = self.request("POST", "/send/cancel", {"msgId": mid})
+            why = True if status == 200 else "arkadaşın mesajı almış" if status == 409 else r.get("error") or "olmadı"
+            self.inbox.put({"type": "_call", "fn": lambda: then(why)})
+        threading.Thread(target=run, daemon=True).start()
+
+    def send(self, to, msg, paths, token, hold=False):
+        """hold: karşı taraf çevrimdışıysa (dosyasız) mesaj 24 saat sunucuda beklesin; bırakılırsa "_held" olayı gelir."""
         def run():
             lan = self.lan.get(to)       # aynı ağdaysak önce doğrudan dene (hızlı, sunucusuz)
             if lan and Network.send_direct(lan, msg, paths, connect_timeout=1.5, token=token):
@@ -1867,14 +1878,14 @@ class Cloud:
             if token in PROGRESS:            # doğrudan yol yarıda kaldıysa yüzde baştan saysın
                 PROGRESS[token][0] = 0
             try:
-                why = self._send_cloud(to, msg, paths, token)
+                why = self._send_cloud(to, msg, paths, token, hold)
             except Exception as e:           # ne olursa olsun maskot geri gelsin
                 why = f"gönderilemedi ({e})"
             if why:
                 self.inbox.put({"type": "_sent", "token": token, "ok": False, "why": why})
         threading.Thread(target=run, daemon=True).start()
 
-    def _send_cloud(self, to, msg, paths, token):
+    def _send_cloud(self, to, msg, paths, token, hold=False):
         """Sunucu üzerinden yollar. Olduysa None (sonuç "sent" olayıyla gelir), olmadıysa nedeni."""
         if not self.connected:
             return "internet bağlantısı yok"
@@ -1882,10 +1893,13 @@ class Cloud:
             files = file_infos(paths)
         except OSError:
             return unreadable(paths) or "dosya okunamadı"
-        status, r = self.request("POST", "/send/begin", {"to": to, "msg": dict(msg, files=files)})
+        status, r = self.request("POST", "/send/begin", {"to": to, "msg": dict(msg, files=files), "hold": hold})
         mid = r.get("msgId")
         if status != 200 or not mid:
             return r.get("error") or "ulaşılamadı"
+        if r.get("held") is True:
+            self.inbox.put({"type": "_held", "token": token, "mid": mid})
+            return None
         for i, p in enumerate(paths):
             try:
                 with open(p, "rb") as fh:
@@ -1942,6 +1956,7 @@ class Mascot:
         self.say_from = ""
         self.say_id = ""              # misafir: mesajın gönderendeki kimliği (dönerken geri bildirilir)
         self.say_seen = False         # misafir: mesaja dokunuldu mu
+        self.say_held = False         # misafir: mesajı posta kutusunda beklemişti (sahibi çevrimdışı olabilir)
         self.say_bubble = None
         self.drawn = None             # ekrandaki görünüm (poz); aynıysa yeniden çizilmez
         self.drawn_at = None          # pencerenin ekrandaki yeri
@@ -2787,7 +2802,7 @@ class Settings:
 
     def build_message(self, p, to):
         self.section(p, "Mesaj gönder", "Maskotun zarfı alır, roketle arkadaşına uçar, mesajı onun ekranında "
-                                        "söyler ve geri gelir. Arkadaşın çevrimdışıysa geri seker.", top=0)
+                                        "söyler ve geri gelir. İnternetten eşleştiğin arkadaşın çevrimdışıysa mesaj 24 saat bekler.", top=0)
         row = tk.Frame(p, bg=UI_BG)
         row.pack(fill="x", pady=(10, 6))
         tk.Label(row, text="Kime", bg=UI_BG, fg=UI_TEXT, font=UI_FONT).pack(side="left")
@@ -3086,8 +3101,17 @@ class Settings:
             except (TypeError, ValueError, OSError, OverflowError):
                 when = "?"
             if e.get("dir") == "out":
-                state = "✓✓ görüldü" if e.get("seen") else {True: "✓ iletildi", False: "✗ gitmedi"}.get(e.get("ok"), "gidiyor…")
-                lt.insert("end", f"Sen → {e.get('who', '?')}  ·  {when}  ·  {state}\n", "meta_out")
+                state = "✓✓ görüldü" if e.get("seen") else "geri alındı" if e.get("back") else \
+                    {True: "✓ iletildi", False: "✗ gitmedi"}.get(e.get("ok"), "⏳ açılınca iletilecek" if e.get("held") else "gidiyor…")
+                lt.insert("end", f"Sen → {e.get('who', '?')}  ·  {when}  ·  {state}", "meta_out")
+                if e.get("held") and e.get("ok") is None:
+                    tag = f"link_geri_{e.get('id')}"
+                    lt.insert("end", "  ·  geri al", ("meta_out", tag))
+                    lt.tag_configure(tag, underline=True, foreground=UI_ACCENT_DARK)
+                    lt.tag_bind(tag, "<Button-1>", lambda ev, e=e: self.take_back(e))
+                    lt.tag_bind(tag, "<Enter>", lambda ev: lt.config(cursor="hand2"))
+                    lt.tag_bind(tag, "<Leave>", lambda ev: lt.config(cursor="arrow"))
+                lt.insert("end", "\n", "meta_out")
                 insert_linked(lt, f"{e.get('text', '')}\n", ("body_out",), self.app.open_link)
                 if e.get("ok") is True and self.sending and e.get("id") == self.sending:
                     self.sending = None
@@ -3097,6 +3121,21 @@ class Settings:
                 insert_linked(lt, f"{e.get('text', '')}\n", ("body_in",), self.app.open_link)
         lt.config(state="disabled")
         lt.see("end")
+
+    def take_back(self, e):
+        """Arkadaşının posta kutusunda bekleyen mesajı geri al (onayla)."""
+        text = e.get("text", "")
+        if not ask(self.win, "Mesajı geri al", f"{e.get('who')} için bekleyen mesaj silinsin mi?\n\n"
+                   f"“{text[:120]}{'…' if len(text) > 120 else ''}”", "Sil", "Vazgeç"):
+            return
+        app = self.app
+
+        def then(r):
+            if r is True:
+                app.set_held(e.get("id"), ok=False, back=True)
+            if app.settings:
+                app.settings.set_status("Mesaj geri alındı." if r is True else f"Geri alınamadı: {r}", "ok" if r is True else "bad")
+        app.cloud.take_back(e["held"], then)
 
     def clear_log(self):
         n = len(self.app.cfg["msg_log"])
@@ -3846,6 +3885,12 @@ class App:
             name = self.remove_cloud_contact(ev["id"])
             if name:
                 self.toast(self.own, f"{name} eşleşmeyi kaldırdı", 4000)
+        elif t == "held_done":                   # bırakılmış mesaj alındı ya da 24 saatte alınmadı
+            e = next((e for e in self.cfg["msg_log"] if e.get("held") == ev["msgId"]), None)
+            if e and e.get("ok") is None:
+                self.set_held(e.get("id"), ok=ev["ok"])
+                self.toast(self.own, f"{e.get('who')} mesajını aldı ✓" if ev["ok"]
+                           else f"Mesajın {e.get('who')} kişisine ulaşmadı", 4000)
         elif t == "too_late":                    # vazgeçti ama karşı taraf çoktan almış
             STOPPED.discard(ev["token"])
             self.toast(self.own, "Geç kaldın, dosya karşıya ulaştı", 4000)
@@ -3873,6 +3918,10 @@ class App:
             self.settings.refresh()
 
     def on_cloud_mascot(self, ev, paths, tmp):
+        held = (ev.get("msg") or {}).get("held") and ev["msg"].get("owner") != self.cfg["id"]
+        if held and any(m.say_held for m in self.mascots):     # posta kutusunda bekleyenler sırayla gelsin
+            self.root.after(1500, lambda: self.on_cloud_mascot(ev, paths, tmp))
+            return
         c = self.contact_by_cloud(ev.get("from"))
         if not c:                                # kişilerimden silinmiş: kabul etme
             discard(paths)
@@ -4227,6 +4276,8 @@ class App:
                     self.receive(msg)
                 elif t == "_sent":
                     self.on_sent(msg["token"], msg["ok"], msg.get("why"))
+                elif t == "_held":
+                    self.on_held(msg["token"], msg["mid"])
                 elif t == "_cloud":
                     self.on_cloud_event(msg["ev"])
                 elif t == "_cloud_mascot":
@@ -4275,7 +4326,8 @@ class App:
         if total:                                # tick, uzun sürerse yüzdesini gösterir
             PROGRESS[token] = [0, total, time.time(), m.trip or "Arkadaşın", 0]
         if isinstance(addr, str):                # internetten eşleşmiş kişi (kimliği)
-            self.cloud.send(addr, msg, list(m.files), token)
+            hold = not m.files and bool(m.say_to or (returning and m.say_held and m.say_id))
+            self.cloud.send(addr, msg, list(m.files), token, **({"hold": True} if hold else {}))
         else:
             self.net.send_mascot(addr, msg, list(m.files), token)
 
@@ -4295,6 +4347,30 @@ class App:
         girer, paraşütle iner (y=0.15)."""
         extra = {"said": m.say_id, "seen": m.say_seen} if m.say_id else None   # 0.8.7: mesaj görüldü mü
         self._launch(m, m.home, m.exiting_side or m.came_from, 0.15, 10, 0, True, extra=extra)
+
+    def on_held(self, token, mid):
+        """Arkadaş çevrimdışı: mesaj sunucudaki posta kutusunda bekliyor, maskotum geri döner."""
+        if token not in self.pending:
+            return
+        m, side, y, vx, vy, returning = self.pending.pop(token)
+        if not m.is_own:                         # misafir "görüldü" bilgisini bıraktı, işi bitti
+            m.destroy()
+            return
+        st, m.say_to = m.say_to, None
+        self.set_held(st["mid"], held=mid)
+        m.arrive(side, 0.3, 10, -4)
+        self.toast(m, f"{st['name']} çevrimdışı. Mesajını posta kutusuna bıraktım, 24 saat bekler", 5000)
+        if self.settings:
+            self.settings.set_status(f"{st['name']} çevrimdışı; mesaj açılınca iletilecek (24 saat bekler).")
+
+    def set_held(self, log_id, **alan):
+        """Bırakılmış mesajın geçmişteki kaydını değiştirir. log_id: kaydın kimliği."""
+        e = next((e for e in self.cfg["msg_log"] if e.get("id") == log_id), None)
+        if e:
+            e.update(alan)
+            save_config(self.cfg_path, self.cfg)
+            if self.settings:
+                self.settings.refresh_messages()
 
     def on_sent(self, token, ok, why=None):
         PROGRESS.pop(token, None)
@@ -4318,6 +4394,9 @@ class App:
         why = why or unreadable(m.sent)
         if m.say_to:
             self.message_failed(m, why or "ulaşamadım")
+            return
+        if returning and m.say_held and not m.files:      # sahibi mesajı bırakıp kapatmıştı: ekranda beklemesin
+            m.destroy()
             return
         # ulaşılamadı ya da karşı taraf kabul etmedi: geri sek
         m.arrive(side, y, vx, vy)
@@ -4346,6 +4425,9 @@ class App:
         owner = msg.get("owner") or uuid.uuid4().hex   # çok eski sürüm göndermeyebilir
         if owner == self.cfg["id"]:
             self.message_said(msg)
+            if msg.get("held"):                  # ben kapalıyken dönmüş, yalnızca "görüldü" bilgisini getirdi
+                discard(msg.get("_paths", []))
+                return
             trip = next((t for t, p in self.pending.items() if p[0] is self.own), None)
             if self.own.away and trip and self.own.trip in (None, msg.get("_sender")):
                 self.on_sent(trip, True)         # döndüğüne göre varmıştı; onayı yolda kaybolmuş
@@ -4369,7 +4451,8 @@ class App:
                 m.say_text = say.strip()[:MSG_MAX]
                 m.say_from = msg.get("_sender") or "?"
                 m.say_id = str(msg.get("say_id") or "")[:40]
-                self.log_message("in", m.say_from, m.say_text, True)
+                m.say_held = bool(msg.get("held"))
+                self.log_message("in", m.say_from, m.say_text, True, num("held", 0, 0, 4e12) / 1000)
             self.mascots.append(m)
         self.sound("geldi")
         if msg.get("_home"):                     # internetten geldi
@@ -4456,10 +4539,10 @@ class App:
         if self.cfg.get("sounds") and not self.fs_hidden:
             play_sound(name)
 
-    def log_message(self, direction, who, text, ok=None):
+    def log_message(self, direction, who, text, ok=None, t=0):
         log = self.cfg["msg_log"]
         e = {"id": uuid.uuid4().hex[:12], "dir": direction, "who": who, "text": text,
-             "t": int(time.time()), "ok": ok}
+             "t": int(t or time.time()), "ok": ok}
         log.append(e)
         del log[:-MSG_LOG_MAX]
         save_config(self.cfg_path, self.cfg)
@@ -4541,7 +4624,8 @@ class App:
     def message_out(self, m):
         st = m.say_to
         c = self.contact_by_name(st["name"])
-        if not c or self.contact_online(c) is False:      # çevrimdışı: gidemez, geri seker
+        hold = c and c.get("cloud") and self.cloud.connected and not m.files     # çevrimdışıysa sunucuda bekletilir
+        if not c or self.contact_online(c) is False and not hold:      # çevrimdışı: gidemez, geri seker
             m.hide()
             self.root.after(900, lambda: self.message_failed(m, "çevrimdışı"))
             return

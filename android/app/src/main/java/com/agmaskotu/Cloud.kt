@@ -364,7 +364,10 @@ class Cloud(
     private fun patience(bytes: Long) = 300_000 + maxOf(0L, bytes) / 100
 
     private fun finish(mid: String, ok: Boolean, why: String = "") {
-        val w = waiting.remove(mid) ?: return
+        val w = waiting.remove(mid) ?: run {           // daha önce bırakılmış mesajın sonucu olabilir
+            main.post { onEvent(JSONObject().put("type", "held_done").put("msgId", mid).put("ok", ok)) }
+            return
+        }
         if (why.isNotEmpty()) lastError = why
         main.post { w.done(ok) }
     }
@@ -395,7 +398,14 @@ class Cloud(
         thread(isDaemon = true) { if (!withdraw(mid, "teslim alınmadı")) finish(mid, false, "teslim alınmadı") }
     }
 
-    fun send(to: String, msg: JSONObject, files: List<Pair<File, String>>, track: Track?, done: (Boolean) -> Unit) {
+    /** Posta kutusunda bekleyen mesajı geri al; then(olmadıysa neden, olduysa null). */
+    fun takeBack(mid: String, then: (String?) -> Unit) = async("POST", "/send/cancel", JSONObject().put("msgId", mid)) { r ->
+        then(if (r.ok) null else if (r.status == 409) "arkadaşın mesajı almış" else r.error)
+    }
+
+    /** onHeld verilirse: karşı taraf çevrimdışıysa (dosyasız) mesaj 24 saat sunucuda bekler; done yerine onHeld(msgId) çağrılır. */
+    fun send(to: String, msg: JSONObject, files: List<Pair<File, String>>, track: Track?, onHeld: ((String) -> Unit)?,
+             done: (Boolean) -> Unit) {
         lastError = ""
         thread(isDaemon = true) {
             val addr = lan[to]                     // aynı ağdaysak önce doğrudan (hızlı, sunucusuz)
@@ -407,7 +417,7 @@ class Cloud(
             }
             if (track?.stopped != true) {
                 if (sent > 0) track?.add(-sent)    // doğrudan yol yarıda kaldıysa yüzde baştan saysın
-                if (sendCloud(to, msg, files, track, done)) return@thread
+                if (sendCloud(to, msg, files, track, onHeld, done)) return@thread
             }
             if (track?.stopped == true) lastError = STOP_WHY
             main.post { done(false) }
@@ -415,14 +425,15 @@ class Cloud(
     }
 
     private fun sendCloud(to: String, msg: JSONObject, files: List<Pair<File, String>>, track: Track?,
-                          done: (Boolean) -> Unit): Boolean {
+                          onHeld: ((String) -> Unit)?, done: (Boolean) -> Unit): Boolean {
         if (!connected) { lastError = "internet bağlantısı yok"; return false }
         val arr = JSONArray()
         files.forEach { (f, n) -> arr.put(JSONObject().put("name", n).put("size", f.length())) }
         val m = JSONObject(msg.toString()).put("files", arr)
-        val b = request("POST", "/send/begin", JSONObject().put("to", to).put("msg", m))
+        val b = request("POST", "/send/begin", JSONObject().put("to", to).put("msg", m).put("hold", onHeld != null))
         if (!b.ok) { lastError = b.error; return false }
         val mid = b.json.optString("msgId")
+        if (onHeld != null && b.json.optBoolean("held")) { main.post { onHeld(mid) }; return true }
         for ((i, p) in files.withIndex()) {
             val r = request("PUT", "/send/file/$mid/$i", file = p.first, progress = track?.let { it::add })
             if (!r.ok || track?.stopped == true) {

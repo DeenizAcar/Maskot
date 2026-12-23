@@ -211,11 +211,11 @@ class PC:
     def gorur(self, kim):
         return self.c.online.get(kim)
 
-    def gonder(self, kime, msg, dosyalar=()):
+    def gonder(self, kime, msg, dosyalar=(), **ek):
         t = uuid.uuid4().hex
         if hasattr(self.mk, "PROGRESS"):         # uygulamada _launch yapar
             self.mk.PROGRESS[t] = [0, sum(map(os.path.getsize, dosyalar)), time.time(), "", 0]
-        self.c.send(kime, msg, list(dosyalar), t)
+        self.c.send(kime, msg, list(dosyalar), t, **({"hold": True} if ek.get("beklet") else {}))
         return t
 
     def sonuc(self, t):
@@ -229,6 +229,19 @@ class PC:
 
     def dur(self, t):
         self.c.stop(t)
+
+    def birakildi(self, t):
+        return next((e["mid"] for e in list(self.gelen) if e.get("type") == "_held" and e["token"] == t), None)
+
+    def birakilan_sonucu(self, mid):
+        return next((e["ev"]["ok"] for e in list(self.gelen) if e.get("type") == "_cloud"
+                     and e["ev"].get("type") == "held_done" and e["ev"]["msgId"] == mid), None)
+
+    def geri_al(self, mid):
+        r = []
+        self.c.take_back(mid, r.append)
+        assert bekle(lambda: [e["fn"]() for e in list(self.gelen) if e.get("type") == "_call"] and r)
+        return r[-1] is True
 
     def gec(self, t):
         return any(e.get("type") == "_cloud" and e["ev"] == {"type": "too_late", "token": t} for e in list(self.gelen))
@@ -316,8 +329,8 @@ class Android:
         n = self.komut(**{"is": "cevrimici", "kime": kim})
         return bekle(lambda: self._bul("cevrimici", no=n), 5)["var"]
 
-    def gonder(self, kime, msg, dosyalar=()):
-        return self.komut(**{"is": "gonder", "kime": kime, "msg": msg, "dosyalar": list(dosyalar)})
+    def gonder(self, kime, msg, dosyalar=(), beklet=False):
+        return self.komut(**{"is": "gonder", "kime": kime, "msg": msg, "dosyalar": list(dosyalar), "beklet": beklet})
 
     def sonuc(self, t):
         e = self._bul("sonuc", no=t)
@@ -328,6 +341,17 @@ class Android:
 
     def dur(self, t):
         self.komut(**{"is": "dur", "hangi": t})
+
+    def birakildi(self, t):
+        return (self._bul("birakildi", no=t) or {}).get("mid")
+
+    def birakilan_sonucu(self, mid):
+        return next((e["ev"]["ok"] for e in list(self.gelen) if e["tur"] == "olay"
+                     and e["ev"]["type"] == "held_done" and e["ev"]["msgId"] == mid), None)
+
+    def geri_al(self, mid):
+        n = self.komut(**{"is": "gerial", "msgId": mid})
+        return bekle(lambda: self._bul("gerial", no=n))["neden"] == ""
 
     def gec(self, t):
         return self._bul("gec", hangi=t) is not None
@@ -464,6 +488,17 @@ class Ortak:
         gidis(a, b, say="bir")
         time.sleep(0.3)
         self.assertEqual((len(k.kesilen), len(b.maskotlar())), (1, 1))
+        # yanıt kaybolduktan sonra internet 10 sn kesik kalırsa da ikizi çıkmamalı
+        kez.clear()
+        threading.Thread(target=lambda: (bekle(lambda: len(k.kesilen) > 1, 20), setattr(k, "kapali", True), k.hepsini_kopar(),
+                                         time.sleep(10), setattr(k, "kapali", False)), daemon=True).start()
+        t = a.gonder(b.id, maskot(a, say="iki"))
+        self.assertTrue(bekle(lambda: len(b.maskotlar()) > 1))
+        if self.KAYNAK != "yeni":                    # eski sunucu, gönderen kopukken gelen onayı saklamıyor
+            self.assertTrue(bekle(lambda: k.kapali) and bekle(lambda: not k.kapali and a.bagli(), 40))
+        b.onay(b.maskotlar()[1][0])
+        self.assertTrue(bekle(lambda: a.sonuc(t), 40))
+        self.assertTrue(a.sonuc(t)[0], a.sonuc(t))
 
     def test_arkadas_listesi(self):
         """SU-47: bağlanınca liste gelir (yeni sunucuda ayrı istek olmadan), kapalıyken silinen arkadaş da öğrenilir."""
@@ -488,17 +523,6 @@ class Ortak:
     def test_vazgecme(self):
         """SU-48: yüklenirken vazgeçince maskot hemen döner; indirilirken yalnızca yeni sunucuda; ulaştıysa "geç kaldın"."""
         self.sirayla(self.vazgec, ("yeni", "Android"))
-        # yanıt kaybolduktan sonra internet 10 sn kesik kalırsa da ikizi çıkmamalı
-        kez.clear()
-        threading.Thread(target=lambda: (bekle(lambda: len(k.kesilen) > 1, 20), setattr(k, "kapali", True), k.hepsini_kopar(),
-                                         time.sleep(10), setattr(k, "kapali", False)), daemon=True).start()
-        t = a.gonder(b.id, maskot(a, say="iki"))
-        self.assertTrue(bekle(lambda: len(b.maskotlar()) > 1))
-        if self.KAYNAK != "yeni":                    # eski sunucu, gönderen kopukken gelen onayı saklamıyor
-            self.assertTrue(bekle(lambda: k.kapali) and bekle(lambda: not k.kapali and a.bagli(), 40))
-        b.onay(b.maskotlar()[1][0])
-        self.assertTrue(bekle(lambda: a.sonuc(t), 40))
-        self.assertTrue(a.sonuc(t)[0], a.sonuc(t))
 
     def vazgec(self, surum):
         yeni, yavas = self.KAYNAK == "yeni", []
@@ -539,30 +563,6 @@ class Ortak:
         self.assertTrue(bekle(lambda: a.sonuc(t)))
         self.assertTrue(a.sonuc(t)[0])
 
-    def test_kimligi_baskasi_almis(self):
-        """SU-43: kimliğimi sunucuda başkası sahiplenmişse (403) istemci bunu öğrenir."""
-        self.sirayla(self.kimlik_alinmis, ("yeni", "Android"))
-
-    def kimlik_alinmis(self, surum):
-        kim = uuid.uuid4().hex
-        r = urllib.request.Request(self.url + "/friends", headers={"X-Id": kim, "X-Token": "h" * 32})
-        self.assertEqual(urllib.request.urlopen(r).status, 200)          # hırsız önce davrandı
-        if surum == "Android":
-            d = tempfile.mkdtemp(dir=ANA)
-            with open(os.path.join(d, "config.json"), "w") as f:
-                json.dump({"id": kim, "token": "b" * 32}, f)             # eski kurulumun ayarı: cloud_id yok
-            a = Android(self.url, surum, "Ali", d)
-        else:
-            a = PC(self.url, surum, "Ali", kim)
-        self.assertEqual(a.id, kim, "eski kurulumun kimliği değişti")
-        self.assertTrue(bekle(lambda: any(e["ev"]["type"] == "denied" for e in list(a.gelen) if "ev" in e), 15))
-
-    def sirayla(self, f, surumler):
-        """Verilen istemcilerin her biriyle, yan yana."""
-        hata, isler = {}, []
-
-        def biri(s):
-            try:
     def test_cevrimdisina_mesaj(self):
         """E-10: çevrimdışına bırakılan mesaj, arkadaş (eski sürüm de olsa) bağlanınca gider; eski sunucuda eskisi gibi seker."""
         self.sirayla(self.cevrimdisi, ("yeni", "Android"))
@@ -593,6 +593,30 @@ class Ortak:
         b.onay(mid)
         self.assertTrue(bekle(lambda: a.birakilan_sonucu(mid) is True), "gönderen öğrenemedi")
 
+    def test_kimligi_baskasi_almis(self):
+        """SU-43: kimliğimi sunucuda başkası sahiplenmişse (403) istemci bunu öğrenir."""
+        self.sirayla(self.kimlik_alinmis, ("yeni", "Android"))
+
+    def kimlik_alinmis(self, surum):
+        kim = uuid.uuid4().hex
+        r = urllib.request.Request(self.url + "/friends", headers={"X-Id": kim, "X-Token": "h" * 32})
+        self.assertEqual(urllib.request.urlopen(r).status, 200)          # hırsız önce davrandı
+        if surum == "Android":
+            d = tempfile.mkdtemp(dir=ANA)
+            with open(os.path.join(d, "config.json"), "w") as f:
+                json.dump({"id": kim, "token": "b" * 32}, f)             # eski kurulumun ayarı: cloud_id yok
+            a = Android(self.url, surum, "Ali", d)
+        else:
+            a = PC(self.url, surum, "Ali", kim)
+        self.assertEqual(a.id, kim, "eski kurulumun kimliği değişti")
+        self.assertTrue(bekle(lambda: any(e["ev"]["type"] == "denied" for e in list(a.gelen) if "ev" in e), 15))
+
+    def sirayla(self, f, surumler):
+        """Verilen istemcilerin her biriyle, yan yana."""
+        hata, isler = {}, []
+
+        def biri(s):
+            try:
                 f(s)
             except (Exception, AssertionError) as e:
                 hata[s] = repr(e)
