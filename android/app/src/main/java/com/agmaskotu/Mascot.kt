@@ -47,6 +47,8 @@ class MascotView(ctx: Context, private val m: Mascot) : View(ctx) {
     var topOff = 0
     var airPad = 0                     // havadayken çevresine eklenen görünmez yakalama payı
 
+    init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES }     // tıklama dinleyicisi yok: kendiliğinden atlanabilirdi
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent) = m.onTouch(e)
 
@@ -144,7 +146,8 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         }
     }
 
-    fun canSend() = isOwn && files.isNotEmpty() && !busy && !away
+    /** Arkadaştan gelip daha teslim edilmemiş dosya varken olmaz: hediye başkasına giderdi. */
+    fun canSend() = isOwn && files.isNotEmpty() && !busy && !away && !deliverPending && held.isEmpty()
     fun openSettings(send: Boolean = false) = s.openSettings(sendFiles = send)
 
     /** TalkBack'in okuyacağı kısa tanım. */

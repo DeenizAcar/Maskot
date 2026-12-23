@@ -22,7 +22,7 @@ CAN = {"name": "Can", "cloud": "c" * 32}
 
 class KisiSecme(Temel):
     def ac(self, **ayar):
-        super().ac(**{"contacts": [dict(ALI), dict(VELI), dict(CAN)], **ayar})
+        Temel.ac(self, **{"contacts": [dict(ALI), dict(VELI), dict(CAN)], **ayar})
         self.acilan = []
         asil = self.M.tk.Menu.tk_popup
         self.M.tk.Menu.tk_popup = lambda menu, x, y, *a: self.acilan.append(menu)     # gerçek menü testi bekletir
@@ -155,6 +155,49 @@ class KisiSecme(Temel):
         self.sec("Veli")
         self.ilerle(8)
         self.assertEqual(self.app.net.giden[0][2], [yol])
+
+
+class KisiSecmeSinir(Temel):
+    ac, yazilar = KisiSecme.ac, KisiSecme.yazilar
+
+    """Denetimde bulunan sınır durumları."""
+    def test_kalkista_geri_verilmez(self):
+        self.ac()
+        s = self.ayarlar(tab="Genel")
+        self.assertIsNone(self.app.send_files("Veli"))
+        s.give_back()
+        self.assertEqual(len(self.own.files), 1, "dosyasız uçup giderdi")
+        self.ilerle(8)
+        self.assertEqual(len(self.app.net.giden[0][2]), 1)
+
+    def test_yolda_silinen_kisinin_nedeni(self):
+        self.ac()
+        self.app.send_files("Veli")
+        self.app.cfg["contacts"] = [c for c in self.app.cfg["contacts"] if c["name"] != "Veli"]
+        yazilar = []
+        asil = self.app.toast
+        self.app.toast = lambda m, yazi, ms=2500: (yazilar.append(yazi), asil(m, yazi, ms))
+        self.ilerle(8)
+        self.assertIn("Veli artık kişilerinde yok", yazilar[-1])
+        self.assertEqual(len(self.own.files), 1)
+
+    def test_suruklerken_menu_acilmaz(self):
+        self.ac()
+        self.own.dragging = True
+        self.own.on_menu(olay())
+        self.assertFalse(self.acilan)
+
+    def test_cok_dosyada_dugmeler_sikismaz(self):
+        self.ac()
+        s = self.ayarlar(tab="Genel")
+        self.kok.update()
+        once = s.send_button.winfo_height()
+        self.own.files = [self.dosya(f"IMG_20261220_153005_HDR_uzun_bir_dosya_adi_{i}.jpg") for i in range(10)]
+        s.show_files()
+        self.kok.update()
+        self.assertTrue(s.send_button.winfo_ismapped())
+        self.assertEqual(s.send_button.winfo_height(), once)
+        self.assertIn("ve 7 dosya daha", s.files_label["text"])
 
 
 class KendiAksesuarim(Temel):
@@ -328,6 +371,36 @@ class Erisilebilirlik(Temel):
         olaylar.clear()
         erisim.sync(s.win)
         self.assertIn(0x8019, olaylar, "durum yazısı kendiliğinden okunmaz")
+
+    def test_isareti_kaldirilan_kutu(self):
+        """Tk değişkeni "0" yazısı döndürür; işaretsiz kutu işaretli okunuyordu."""
+        self.ac()
+        s = self.ayarlar(tab="Genel")
+        kutu = next(w for w in self.hepsi(s.win) if w.winfo_class() == "Checkbutton" and w["text"] == "Sesler")
+        for _ in range(2):
+            kutu.invoke()
+            self.assertEqual(bool(self.M.Access.describe(kutu, False)["state"] & 0x10), s.sounds_var.get())
+
+    def test_ctrl_tab_mesaj_kutusundan(self):
+        self.ac()
+        s = self.ayarlar(tab="Mesaj")
+        self.bas(s.msg_text, "<Control-Tab>")
+        self.assertEqual(s.current_tab, "Görünüm")
+        s.show("Mesaj")
+        self.bas(s.log_text, "<Control-Shift-Tab>")
+        self.assertEqual(s.current_tab, "Kişiler")
+
+    def test_listede_etkin_satir_ve_renkte_odak(self):
+        self.ac(contacts=[dict(ALI), dict(VELI), dict(CAN)], colors=["#123456"])
+        s = self.ayarlar()
+        s.listbox.selection_set(2)
+        s.refresh()
+        self.assertEqual(s.listbox.index("active"), 2)
+        s.show("Görünüm")
+        self.bas(s.custom_swatches["#123456"], "<Delete>")
+        for _ in range(20):
+            self.kok.update()
+        self.assertIn(s.win.focus_lastfor(), s.swatches.values())
 
     def test_sekmeler_klavyeyle(self):
         self.ac()

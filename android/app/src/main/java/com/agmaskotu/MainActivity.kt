@@ -601,7 +601,10 @@ class MainActivity : Activity(), AppState.CloudListener {
         ec.addView(head("Dosya"))
         filesText = tv("", 14f)
         ec.addView(filesText)
-        giveBackBtn = btn("Geri ver") { AppState.service?.giveBack(); refreshFiles() }
+        giveBackBtn = btn("Geri ver") {
+            AppState.service?.giveBack()?.let { why -> Toast.makeText(this, why, Toast.LENGTH_LONG).show() }
+            refreshFiles()
+        }
         sendBtn = btn("Gönder…") { chooseReceiver() }
         ec.addView(row(grow(btn("Dosya ver…") { pickFiles() }), grow(sendBtn), grow(giveBackBtn)))
         ec.addView(tv("\"Gönder…\" ya da maskota basılı tutmak: sağa/sola atanmamış arkadaşına da gider.", 12f).apply {

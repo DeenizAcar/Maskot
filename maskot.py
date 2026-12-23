@@ -915,7 +915,7 @@ def load_config(path):
     cfg.setdefault("open_links", True)    # gelen bağlantılar tarayıcıda kendiliğinden açılsın mı
     cfg.setdefault("sounds", True)        # küçük sesler (kısık)
     cfg.setdefault("autostart", True)     # Windows açılınca kendiliğinden başlasın
-    cfg.setdefault("own_hat_send", False) # kendi çizdiğim aksesuar arkadaşlarımın ekranında da görünsün
+    cfg["own_hat_send"] = cfg.get("own_hat_send") is True      # kendi çizdiğim aksesuar arkadaşlarımın ekranında da görünsün
     if not valid_color(cfg.get("color")):  # hazır renk adı ya da "#rrggbb"
         cfg["color"] = DEFAULT_COLOR
     cfg["colors"] = clean_colors(cfg.get("colors"))   # kaydedilmiş özel renkler
@@ -2227,6 +2227,8 @@ class Mascot:
 
     def on_menu(self, e):
         """Sağ tık: ayarlar. Ağzında dosya varsa önce "kime?" menüsü (sağ/sol kenara bağlı olmayan kişiler de)."""
+        if self.dragging:                             # sol tuş basılıyken menü bırakmayı yutardı
+            return
         if self.is_own and self.files and self.app.cfg["contacts"] and not self.app.project:
             self.app.send_menu(e.x_root, e.y_root)
         else:
@@ -2630,7 +2632,7 @@ class Access:
         else:
             name = ""
         if kind == "Checkbutton":
-            state = 0x10 if w.getvar(str(w.cget("variable"))) else 0
+            state = 0x10 if w.tk.getboolean(w.getvar(str(w.cget("variable")))) else 0      # Tk "0" yazısı döner
         elif kind in ("Entry", "TCombobox"):
             value = w.get()
         elif kind == "Text":
@@ -3010,6 +3012,8 @@ class Settings:
         for box in (self.msg_text, self.log_text):        # Tab yazı eklemesin, sıradakine geçsin
             box.bind("<Tab>", lambda e: (e.widget.tk_focusNext().focus_set(), "break")[1])
             box.bind("<Shift-Tab>", lambda e: (e.widget.tk_focusPrev().focus_set(), "break")[1])
+            box.bind("<Control-Tab>", lambda e: self.next_tab(1))      # yoksa yukarıdakiler Ctrl'lüyü de yakalar
+            box.bind("<Control-Shift-Tab>", lambda e: self.next_tab(-1))
         self.log_text.pack(fill="both", expand=True, pady=(6, 0))
         lt = self.log_text
         lt.tag_configure("meta_out", justify="right", foreground=UI_MUTED, font=UI_SMALL)
@@ -3157,10 +3161,14 @@ class Settings:
         self.show_files()
 
     def show_files(self):
-        names = ", ".join(os.path.basename(f) for f in self.mascot.files)
-        text = f"Ağzındaki dosyalar: {names[:300]}" if names else "Ağzında dosya yok."
+        files = [os.path.basename(f) for f in self.mascot.files]
+        text = "Ağzındaki dosyalar: " + ", ".join(f if len(f) <= 40 else f[:37] + "…" for f in files[:3])
+        text += f" ve {len(files) - 3} dosya daha" if len(files) > 3 else ""
+        text = text if files else "Ağzında dosya yok."
         if text != self.files_label["text"]:
             self.files_label.config(text=text)
+            if self.current_tab:                  # pencere açıkken uzadı: alttaki düğmeler sıkışmasın
+                self.fit()
 
     def give_files(self):
         """Klavyeyle dosya verme: maskotun üstüne bırakmakla aynı."""
@@ -3175,7 +3183,8 @@ class Settings:
 
     def send_files(self):
         b, own = self.send_button, self.app.own
-        why = ("Önce maskota bir dosya ver." if not own.files else
+        why = ("Maskotun şu an başka yerde; dönünce tekrar dene." if own.away else
+               "Önce maskota bir dosya ver." if not own.files else
                "Önce Kişiler sekmesinden bir arkadaş ekle (ve kaydet)." if not self.app.cfg["contacts"] else None)
         if why:
             messagebox.showinfo("Gönder", why, parent=self.win)
@@ -3229,6 +3238,7 @@ class Settings:
         self.colors.remove(color)
         self.render_colors()
         self.pick_color(DEFAULT_COLOR if self.color_var.get() == color else self.color_var.get())
+        {**self.swatches, **self.custom_swatches}[self.color_var.get()].focus_set()      # silinen düğmedeki odak kaybolmasın
 
     def render_colors(self):
         for c in self.custom_swatches.values():
@@ -3414,6 +3424,9 @@ class Settings:
             self.listbox.insert("end", f"  ⌂  {c['name']}  —  {c['addr']}{extra}")
         if sel is not None and sel < len(self.contacts):
             self.listbox.selection_set(sel)
+        if sel is not None and self.contacts:       # oklar kaldığı satırdan sürsün
+            self.listbox.activate(min(sel, len(self.contacts) - 1))
+            self.listbox.see("active")
         names = [self.NOBODY] + [c["name"] for c in self.contacts]
         for var, cb in self.side_vars.values():
             cb["values"] = names
@@ -3664,8 +3677,15 @@ class Settings:
     def give_back(self):
         m = self.mascot
         mine = [f for f in m.files if not is_received(f)]          # arkadaştan gelenler teslim edilecek
-        if not mine or not ask(self.win, "Geri ver", f"Maskotun ağzındaki {len(mine)} dosya çıkarılsın mı?\n"
+        gone = "Maskot şu an yolda ya da meşgul; birazdan tekrar dene."
+        if not mine or m.away or m.busy:
+            messagebox.showinfo("Geri ver", gone if mine else "Maskotun ağzında geri verilecek dosya yok.", parent=self.win)
+            return
+        if not ask(self.win, "Geri ver", f"Maskotun ağzındaki {len(mine)} dosya çıkarılsın mı?\n"
                                "Asıl dosyaların yerinde kalır; sürüklediğin yazılar silinir.", "Çıkar", "Vazgeç"):
+            return
+        if m.away or m.busy:                       # soru açıkken yola çıktı
+            messagebox.showinfo("Geri ver", gone, parent=self.win)
             return
         forget_made(mine)
         m.files = [f for f in m.files if f not in mine]
@@ -4817,7 +4837,8 @@ class App:
         if not c or self.contact_online(c) is False:      # çevrimdışı: dosyalar ağzında, geri seker
             def back():
                 m.arrive(to["side"], 0.3, 10, -4)
-                self.toast(m, f"{to['name']} çevrimdışı, gidemedim. Dosyalar ağzımda duruyor", 4000)
+                why = "çevrimdışı" if c else "artık kişilerinde yok"
+                self.toast(m, f"{to['name']} {why}, gidemedim. Dosyalar ağzımda duruyor", 4000)
             m.hide()
             self.root.after(900, back)
             return
@@ -4831,6 +4852,7 @@ class App:
         def board():
             m.rocket = 1 if side == "right" else -1
             m.vx = m.vy = 0
+            m.chute = False
             m.y -= ROCKET_H
             m.blink_until = time.time() + 0.3
             self.root.after(500, ignite)

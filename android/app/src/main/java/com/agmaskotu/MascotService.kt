@@ -566,9 +566,12 @@ class MascotService : Service() {
         }
     }
 
-    fun giveBack() {
+    /** Ağzındaki dosyaları bırakır; yoldayken ya da teslim edecekken olmaz (nedeni döner). */
+    fun giveBack(): String? {
+        if (own.files.isNotEmpty() && !own.canSend()) return "Maskot şu an yolda ya da meşgul, birazdan tekrar dene"
         FileUtil.deleteAll(own.files)
         own.files.clear()
+        return null
     }
 
     // ---------------------------------------------------- gönderme / alma
@@ -827,7 +830,8 @@ class MascotService : Service() {
         val m = own
         return when {
             m.away -> "Maskotun şu an başka yerde; dönünce tekrar dene"
-            m.busy || m.dragging || m.rocket != 0 || m.sayTo != null || m.sendTo != null -> "Maskot şu an meşgul, birazdan tekrar dene"
+            m.busy || m.dragging || m.rocket != 0 || m.sayTo != null || m.sendTo != null ||
+                m.deliverPending || m.held.isNotEmpty() -> "Maskot şu an meşgul, birazdan tekrar dene"
             c.cloud == null && parseAddr(c.addr) == null -> "Kişinin adresi geçersiz"
             else -> null
         }
@@ -861,7 +865,7 @@ class MascotService : Service() {
             m.hide()
             main.postDelayed({
                 m.arrive(to.side, 0.3f, 10f * k, -4f * k)
-                toast("${to.name} çevrimdışı, gidemedim. Dosyalar ağzımda duruyor")
+                toast("${to.name} ${if (c == null) "artık kişilerinde yok" else "çevrimdışı"}, gidemedim. Dosyalar ağzımda duruyor")
             }, 900)
             return
         }
