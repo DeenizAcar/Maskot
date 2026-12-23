@@ -173,7 +173,7 @@ class MascotService : Service() {
     /** Güncelleme kurulurken servis yeniden başlar: maskot evde, sahne yokken kurulmalı. */
     fun updateBlocker(): String? = when {
         own.away -> "Maskotun şu an arkadaşında; dönünce tekrar dene"
-        mascots.any { it.busy || it.deliverPending } -> "Maskot şu an meşgul, birazdan tekrar dene"
+        mascots.any { it.busy || it.deliverPending || it.sayText != null } -> "Maskot şu an meşgul, birazdan tekrar dene"
         else -> null
     }
 

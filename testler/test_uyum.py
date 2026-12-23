@@ -507,7 +507,9 @@ class AndroidEkran(unittest.TestCase):
 
     def test_guncelleme_kaydedilmemisi_sorar(self):
         """AN-19: güncelleme, kaydedilmemiş ayar ve yazılmış mesaj varken sormadan uygulamayı yeniden başlatıyordu."""
-        self.var(self.A, "startUpdate", r"draftGuard", r"dirty\(\)")
+        self.var(self.A, "startUpdate", r"if \(dirty\(\) \|\| msgEdit\.text\.isNotBlank\(\)\)\s+confirm\(")
+        self.var(self.S, "updateBlocker", r"it\.sayText != null")        # sırada bekleyen mesaj söylenmeden kurulmaz
+        self.var(self.A, "discard", r"refreshTo\(\)")
 
 
 if __name__ == "__main__":

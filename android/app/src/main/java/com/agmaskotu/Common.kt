@@ -173,12 +173,26 @@ class Config(private val file: File) {
         return list.firstOrNull { parseAddr(it.addr)?.first == ip }?.name
     }
 
-    /** Makine adıyla eklenmiş kişi: adı çözüp bakar (PC ile aynı). Ağ iş parçacığında çağrılmalı. */
-    fun contactByHost(ip: String): String? = contacts.firstOrNull { c ->
-        val host = if (c.cloud == null) parseAddr(c.addr)?.first else null
-        host != null && !host.all { it.isDigit() || it == '.' } &&
-            try { java.net.InetAddress.getAllByName(host).any { Net.cleanIp(it.hostAddress ?: "") == ip } } catch (_: Exception) { false }
-    }?.name
+    /** Makine adıyla eklenmiş kişi: adı çözüp bakar (PC ile aynı). Ağ iş parçacığında çağrılmalı.
+     *  Kapalı bilgisayarın adı uzun sürebilir: hepsi birden sorulur, en çok 6 sn beklenir (gönderen 30 sn'de vazgeçer). */
+    fun contactByHost(ip: String): String? {
+        val named = contacts.filter { c ->
+            val host = if (c.cloud == null) parseAddr(c.addr)?.first else null
+            host != null && !host.all { it.isDigit() || it == '.' }
+        }
+        val found = java.util.concurrent.LinkedBlockingQueue<String>()
+        for (c in named) kotlin.concurrent.thread(isDaemon = true) {
+            val ok = try { java.net.InetAddress.getAllByName(parseAddr(c.addr)!!.first).any { Net.cleanIp(it.hostAddress ?: "") == ip } }
+                     catch (_: Exception) { false }
+            found.put(if (ok) c.name else "")
+        }
+        val end = System.nanoTime() + 6_000_000_000L
+        repeat(named.size) {
+            val n = found.poll(maxOf(0L, end - System.nanoTime()), java.util.concurrent.TimeUnit.NANOSECONDS) ?: return null
+            if (n.isNotEmpty()) return n
+        }
+        return null
+    }
 
     fun uniqueName(name: String?, among: List<Contact> = contacts): String {
         val base = (name ?: "").trim().take(40).ifEmpty { "Arkadaş" }

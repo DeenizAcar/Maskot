@@ -921,6 +921,7 @@ def load_config(path):
     return cfg
 
 
+LOOKUP_LIMIT = 6           # sn: tanınmayan IP için makine adları en çok bu kadar aranır
 UNSAVED = {}               # yazılamayan ayarlar: yol → ayar (döngü yeniden dener)
 
 
@@ -1310,6 +1311,7 @@ def human_size(n):
 def ask(parent, title, text, yes, no):
     """Onay penceresi; düğme yazıları özel ("Sil" / "Vazgeç" gibi). Evet → True."""
     d = tk.Toplevel(parent)
+    d.withdraw()                                  # yeri belli olunca görünsün; yoksa Windows bazen köşede bırakıyor
     d.title(title)
     d.attributes("-topmost", True)
     d.resizable(False, False)
@@ -1328,8 +1330,9 @@ def ask(parent, title, text, yes, no):
     d.bind("<Escape>", lambda e: done(False))
     d.protocol("WM_DELETE_WINDOW", lambda: done(False))
     d.update_idletasks()
-    d.geometry(f"+{d.winfo_screenwidth() // 2 - d.winfo_width() // 2}"
-               f"+{d.winfo_screenheight() // 2 - d.winfo_height() // 2}")
+    d.geometry(f"+{(d.winfo_screenwidth() - d.winfo_reqwidth()) // 2}"
+               f"+{(d.winfo_screenheight() - d.winfo_reqheight()) // 2}")
+    d.deiconify()
     d.grab_set()
     d.focus_force()
     parent.wait_window(d)
@@ -2602,6 +2605,7 @@ class Settings:
         self.saved = self.snapshot_of(self.state_of(cfg, self.contacts))
 
         w = self.win = tk.Toplevel(app.root)
+        w.withdraw()                              # yeri belli olunca görünsün; yoksa Windows bazen köşede bırakıyor
         w.title("Maskot Ayarları")
         w.attributes("-topmost", True)
         w.resizable(False, False)
@@ -2619,13 +2623,22 @@ class Settings:
 
         mid = tk.Frame(w, bg=UI_BG)
         mid.pack(fill="both", expand=True)
-        nav = tk.Frame(mid, bg=UI_SIDE, width=128)
+        nav = tk.Frame(mid, bg=UI_SIDE, width=max(128, round(100 * ui_scale(w))))
         nav.pack(side="left", fill="y")
         nav.pack_propagate(False)
         self.content = tk.Frame(mid, bg=UI_BG, width=500,
                                 height=515 + 43 * max(0, (len(HATS) + 3) // 4 - 2))
         self.content.pack(side="left", fill="both")
         self.content.pack_propagate(False)
+        self.bar = ttk.Scrollbar(self.content, orient="vertical")            # yalnız sekme ekrana sığmayınca görünür
+        self.view = tk.Canvas(self.content, bg=UI_BG, highlightthickness=0, yscrollcommand=self.bar.set)
+        self.view.pack(side="left", fill="both", expand=True)
+        self.bar.config(command=self.view.yview)
+        self.sheet = tk.Frame(self.view, bg=UI_BG)
+        self.sheet.pack_propagate(False)
+        self.view.create_window(0, 0, anchor="nw", window=self.sheet)
+        w.bind("<MouseWheel>", self.on_wheel)
+        w.bind("<FocusIn>", self.on_focus)
         self.pages, self.nav_items, self.current_tab = {}, {}, None
         tk.Frame(nav, bg=UI_SIDE, height=8).pack()
         for name in self.TABS:
@@ -2639,7 +2652,7 @@ class Settings:
                 wd.bind("<Button-1>", lambda e, n=name: self.show(n))
             by_key(lbl, lambda n=name: self.show(n))
             self.nav_items[name] = (item, bar, lbl)
-            self.pages[name] = tk.Frame(self.content, bg=UI_BG, padx=22, pady=16)
+            self.pages[name] = tk.Frame(self.sheet, bg=UI_BG, padx=22, pady=16)
 
         self.build_contacts(self.pages["Kişiler"])
         self.build_message(self.pages["Mesaj"], to)
@@ -2662,8 +2675,10 @@ class Settings:
         self.fit()
         self.watch_dirty()
         w.update_idletasks()
-        w.geometry(f"+{w.winfo_screenwidth() // 2 - w.winfo_width() // 2}"
-                   f"+{w.winfo_screenheight() // 2 - w.winfo_height() // 2}")
+        left, top, right, bottom = self.app.primary                    # görev çubuğu hariç; başlık çubuğu da sığsın
+        w.geometry(f"+{(left + right - w.winfo_reqwidth()) // 2}"
+                   f"+{top + max(0, (bottom - top - round(32 * ui_scale(w)) - w.winfo_reqheight()) // 2)}")
+        w.deiconify()
         w.focus_force()
 
     def fit(self):
@@ -2671,10 +2686,41 @@ class Settings:
         self.win.update_idletasks()
         pages = self.pages.values()
         _, top, _, bottom = self.app.primary
-        # ekrana da sığsın (%175, %200): Kaydet görev çubuğunun altında kalmasın, mesaj listesi kısalsın
+        # ekrana da sığsın (%175, %200): Kaydet görev çubuğunun altında kalmasın; mesaj listesi kısalır, öbür sekmeler kaydırılır
         rest = self.win.winfo_reqheight() - self.content.winfo_reqheight() + round(40 * ui_scale(self.win))
-        self.content.config(width=max(500, *(p.winfo_reqwidth() for p in pages)),
-                            height=min(bottom - top - rest, max(515, *(p.winfo_reqheight() for p in pages))))
+        width, need = max(500, *(p.winfo_reqwidth() for p in pages)), max(515, *(p.winfo_reqheight() for p in pages))
+        height = min(bottom - top - rest, need)
+        self.content.config(width=width + (self.bar.winfo_reqwidth() if height < need else 0), height=height)
+        self.sheet_size = width, height
+        self.lay_out()
+
+    def lay_out(self):
+        """Açık sekme görünen yerden uzunsa kaydırma çubuğu çıkar."""
+        width, height = self.sheet_size
+        page = self.pages[self.current_tab]
+        page.update_idletasks()
+        long = self.current_tab != "Mesaj" and page.winfo_reqheight() > height
+        full = page.winfo_reqheight() if long else height
+        self.sheet.config(width=width, height=full)
+        self.view.config(scrollregion=(0, 0, width, full))
+        self.view.yview_moveto(0)
+        if long:
+            self.bar.pack(side="right", fill="y", before=self.view)
+        else:
+            self.bar.pack_forget()
+
+    def on_wheel(self, e):
+        if self.bar.winfo_ismapped() and not isinstance(e.widget, (tk.Text, tk.Listbox, ttk.Combobox, str)):
+            self.view.yview_scroll(-1 if e.delta > 0 else 1, "units")
+
+    def on_focus(self, e):
+        """Tab ile gelinen düğme görünmeyen yerdeyse oraya kaydır."""
+        if not self.bar.winfo_ismapped() or not str(e.widget).startswith(str(self.sheet) + "."):
+            return
+        y, h = e.widget.winfo_rooty() - self.sheet.winfo_rooty(), self.view.winfo_height()
+        top = self.view.canvasy(0)
+        if y < top or y + e.widget.winfo_height() > top + h:
+            self.view.yview_moveto(max(0, y - h // 3) / self.sheet.winfo_height())
 
     # ---------------------------------------------------- küçük parçalar
     def section(self, parent, title, sub=None, top=14):
@@ -2707,6 +2753,8 @@ class Settings:
             lbl.config(font=UI_BOLD if on else UI_FONT, highlightbackground=UI_BG if on else UI_SIDE)
         self.pages[name].pack(fill="both", expand=True)
         self.current_tab = name
+        if hasattr(self, "sheet_size"):
+            self.lay_out()
         if name == "Mesaj":
             self.msg_text.focus_set()
 
@@ -3506,6 +3554,8 @@ class App:
         if self.tools_ready and self.cfg["bubble"]:
             self.schedule_bubble(BUBBLE_FIRST_MS)
         self.update_declined = set()    # bu oturumda "Sonra" denen sürümler (bir daha sorma)
+        self.update_asking = False    # güncelleme sorusu açık: ikincisi açılmasın
+        self.no_host = {}             # çözülemeyen makine adı → yeniden sorulacağı an
         self.update_running = False
         self.cleanup_old_exe()
         set_autostart(self.cfg["autostart"])   # exe taşındıysa kayıttaki yolu da günceller
@@ -3567,6 +3617,7 @@ class App:
         """Monitör takılıp çıkarılırsa ya da yeri değişirse alanları yenile."""
         mons = monitors()
         if mons != self.monitors:
+            self.primary = work_area()
             self.set_monitors(mons)
             self.place_portals()
             for m in self.mascots:                   # artık olmayan bir ekranda kalmasın
@@ -3648,6 +3699,8 @@ class App:
         threading.Thread(target=run, daemon=True).start()
 
     def on_update_info(self, msg):
+        if self.update_asking or self.update_running:        # ekran kilitliyken biriken sonuçlar üst üste sormasın
+            return
         manual = msg.get("manual")
         parent = self.settings.win if self.settings else self.root
         if "error" in msg:
@@ -3672,14 +3725,19 @@ class App:
                 + (f"{notes}\n\n" if notes else "")
                 + f"Güncellersen Maskot.exe yenisiyle değiştirilir ({human_size(info['size'])} indirilir) "
                   "ve maskot yeniden başlar. Kişilerin, IP'ler ve renk korunur.")
-        if ask(parent, "Güncelleme", text, "Güncelle", "Sonra"):
+        self.update_asking = True
+        try:
+            yes = ask(parent, "Güncelleme", text, "Güncelle", "Sonra")
+        finally:
+            self.update_asking = False
+        if yes:
             self.start_update(info)
         else:
             self.update_declined.add(info["version"])
 
     def update_ready(self):
         """Maskot evde, hiçbir sahne/gönderim ve kaydedilmemiş bir şey yokken yeniden başlatmak güvenli."""
-        return (not self.own.away and not self.pending and not self.unsaved_text()
+        return (not self.own.away and not self.pending and not self.unsaved_text() and not UNSAVED
                 and not any(m.busy or m.deliver_pending or m.say_text for m in self.mascots))
 
     def unsaved_text(self):
@@ -3768,14 +3826,30 @@ class App:
             addr = self.cloud.lan.get(c.get("cloud"))
             if addr and addr[0] == ip:
                 return c["name"]
-        for a, name in lan:                      # makine adıyla eklenmiş ama hiçbir kenarda olmayan kişi: adını çöz
-            if a and not re.fullmatch(r"[\d.]+", a[0]):
-                try:
-                    if ip in socket.gethostbyname_ex(a[0])[2]:
-                        self.net.names[a[0]] = ip
-                        return name
-                except (OSError, ValueError):
-                    pass
+        # makine adıyla eklenmiş ama hiçbir kenarda olmayan kişi: adını çöz. Kapalı bir PC'nin adı 7 sn sürebilir:
+        # hepsi birden sorulur, gönderen vazgeçmeden (30 sn) yanıt verilir, bulunamayan ad bir süre sorulmaz.
+        hosts = {a[0]: name for a, name in lan
+                 if a and not re.fullmatch(r"[\d.]+", a[0]) and time.time() > self.no_host.get(a[0], 0)}
+        found = queue.Queue()
+
+        def look_up(host):
+            try:
+                ips = socket.gethostbyname_ex(host)[2]
+            except (OSError, ValueError):
+                ips = []
+                self.no_host[host] = time.time() + 30
+            found.put((host, ip in ips))
+        for host in hosts:
+            threading.Thread(target=look_up, args=(host,), daemon=True).start()
+        end = time.time() + LOOKUP_LIMIT
+        for _ in hosts:
+            try:
+                host, ok = found.get(timeout=max(0, end - time.time()))
+            except queue.Empty:
+                break
+            if ok:
+                self.net.names[host] = ip
+                return hosts[host]
         return None
 
     def contact_by_cloud(self, cid):

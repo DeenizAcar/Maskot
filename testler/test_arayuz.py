@@ -422,9 +422,60 @@ class YuksekDpi(Temel):
                 self.ac(olcek=olcek, colors=[f"#{i * 20:02x}ff78" for i in range(12)])
                 s = self.ayarlar()
                 self.assertLessEqual(s.win.winfo_reqheight() + 30 * olcek, 1040)
-                for ad in ("Kişiler", "Görünüm", "Genel"):
-                    self.assertLessEqual(s.pages[ad].winfo_reqheight(), s.content.winfo_reqheight(), ad)
+                self.assertLessEqual(s.win.winfo_rooty() + s.win.winfo_height(), self.app.primary[3], "Kaydet görev çubuğunun altında")
                 self.kapat()
+
+    def test_pencereler_ortada_acilir(self):
+        """UI-43: ayarlar ve onay pencereleri bazen ekranın köşesinde, Windows'un varsayılan yerinde açılıyordu."""
+        self.ac()
+        for _ in range(4):
+            s = self.ayarlar()
+            sol, _, sag, _ = self.app.primary
+            self.assertAlmostEqual(s.win.winfo_x() + s.win.winfo_width() / 2, (sol + sag) / 2, delta=12)
+            s.win.destroy()
+            self.app.settings = None
+        yer = []
+
+        def bak(d):
+            self.kok.update()
+            yer.append((d.winfo_viewable(), d.winfo_x() + d.winfo_width() / 2 - d.winfo_screenwidth() / 2))
+            d.destroy()
+        for _ in range(4):
+            self.kok.wait_window = bak
+            try:
+                self.asil_ask(self.kok, "Deneme", "Silinsin mi?", "Sil", "Vazgeç")
+            finally:
+                self.kok.__dict__.pop("wait_window", None)
+        self.assertTrue(all(g and abs(x) < 12 for g, x in yer), str(yer))
+
+    def test_kucuk_ekranda_sekmeler_kaydirilir(self):
+        """UI-33: pencere ekrana sığdırılınca düğmeler ezilmemeli; sekme kaydırılmalı, Tab ile gelinen düğme görünmeli."""
+        for olcek, ekran in ((2, (X0, 0, X0 + 1920, 984)), (1.5, (X0, 0, X0 + 1366, 696))):
+            with self.subTest(olcek=olcek):
+                self.ac(monitorler=[ekran], olcek=olcek, colors=[f"#{i * 20:02x}ff78" for i in range(12)])
+                self.own.files = [self.dosya("sunum.pptx")]
+                s = self.ayarlar()
+                for ad in s.TABS:
+                    s.show(ad)
+                    self.kok.update()
+                    for w in self.hepsi(s.pages[ad]):
+                        if w.winfo_ismapped() and not isinstance(w, (tk.Text, tk.Listbox, tk.Canvas)):
+                            self.assertGreaterEqual(w.winfo_height(), w.winfo_reqheight() - 2, f"{ad}: {w} ezildi")
+                    yazi = s.nav_items[ad][2]
+                    self.assertGreaterEqual(yazi.winfo_width(), yazi.winfo_reqwidth(), f"{ad}: sekme adı kesik")
+                s.show("Genel")
+                self.kok.update()
+                son = next(w for w in self.hepsi(s.pages["Genel"]) if isinstance(w, tk.Label) and w.cget("text") == "Güncellemeleri denetle")
+                son.focus_force()
+                son.event_generate("<FocusIn>")
+                self.kok.update()
+                self.assertLessEqual(son.winfo_rooty() + son.winfo_height(), s.view.winfo_rooty() + s.view.winfo_height(), "görünmüyor")
+                self.kapat()
+
+    def hepsi(self, w):
+        for c in w.winfo_children():
+            yield c
+            yield from self.hepsi(c)
 
     def test_yeni_proje_baloncugu(self):
         """UI-33: pikselle verilen baloncukta yazı kutusu ve hata yazısı kesiliyordu."""
@@ -650,6 +701,9 @@ class CikisVeOnay(Temel):
         self.app.bubble.entry.insert(0, "proje")
         self.assertFalse(self.app.update_ready(), "yazılmış proje adı")
         self.app.bubble.close(force=True)
+        self.M.UNSAVED["x"] = {}
+        self.assertFalse(self.app.update_ready(), "ayar daha diske yazılamadı")
+        self.M.UNSAVED.clear()
         self.gelsin(say="selam")
         self.ilerle(.1)
         self.assertFalse(self.app.update_ready(), "misafir mesajını daha söylemedi")
@@ -789,6 +843,19 @@ class TamEkran(Temel):
         self.tam_ekran = False
         self.ilerle(4)
         self.assertEqual((len(self.sorulan), len(self.uyarilar)), (1, 2))
+
+    def test_guncelleme_sorusu_birikmez(self):
+        """UI-30: ekran kilitliyken biriken güncelleme sonuçları üst üste pencere açmamalı."""
+        self.ac()
+        self.app.can_self_update = lambda: True
+        olay = {"type": "_update", "manual": False, "info": {"version": "99", "notes": "", "url": "x", "size": 1}}
+
+        def soru(yazi):
+            self.app.on_update_info(olay)
+            return False
+        self.cevap = soru
+        self.app.on_update_info(olay)
+        self.assertEqual(len(self.sorulan), 1)
 
     def test_bakis_hatadan_sonra_surer(self):
         """UI-31: ekran bilgisi okunurken bir kez hata çıkarsa tam ekran denetimi sonsuza dek ölmemeli."""

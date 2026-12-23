@@ -620,6 +620,32 @@ class TestUygulama(UygulamaTaban):
         self.assertEqual(a.contact_for("127.0.0.1", 5999), "Ali")
         self.assertIsNone(a.contact_for("10.9.8.7", 5999))
 
+    def test_yavas_ad_cozme(self):
+        """AG-36: kapalı PC'lerin adları uzun sürse de gönderen vazgeçmeden yanıt verilmeli (yoksa maskot ikiye çıkar)."""
+        a = self.ac(right=None)
+        a.cfg["contacts"] = [{"name": f"K{i}", "addr": f"kapali{i}"} for i in range(6)] + [{"name": "Ali", "addr": "ali-pc"}]
+        a.apply_peers()
+        asil, sorulan, m.LOOKUP_LIMIT = m.socket.gethostbyname_ex, [], 1
+
+        def coz(ad):
+            sorulan.append(ad)
+            if ad == "ali-pc":
+                return ad, [], ["10.1.1.1"]
+            time.sleep(1.5)
+            raise OSError("bulunamadı")
+        m.socket.gethostbyname_ex = coz
+        try:
+            t = time.time()
+            self.assertEqual(a.contact_for("10.1.1.1", 5999), "Ali")
+            self.assertIsNone(a.contact_for("10.9.9.9", 5999))
+            self.assertLess(time.time() - t, 2)
+            time.sleep(1.8)
+            sorulan.clear()
+            a.contact_for("10.9.9.9", 5999)
+            self.assertEqual(sorulan, ["ali-pc"], "bulunamayan ad hemen yeniden soruldu")
+        finally:
+            m.socket.gethostbyname_ex, m.LOOKUP_LIMIT = asil, 6
+
     def test_arkadas_listesinde_bozuk_ad(self):
         """AG-37: listedeki tek bir bozuk ad, sonraki kişilerin eklenmesini engellememeli."""
         a = self.ac()

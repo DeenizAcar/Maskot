@@ -219,11 +219,11 @@ class MainActivity : Activity(), AppState.CloudListener {
                 Toast.makeText(this, "Güncellenemedi: $err", Toast.LENGTH_LONG).show()
             }
         }
-        draftGuard {                                       // kurulunca uygulama yeniden başlar: yazılanlar sorulmadan gitmesin
-            if (dirty()) confirm("Kaydetmeden çıkılsın mı?\nUygulama güncellenirken yeniden başlar.", "Kaydetmeden güncelle", "Vazgeç") {
-                discard(); go()
-            } else go()
-        }
+        // kurulunca uygulama yeniden başlar: yazılanlar sorulmadan gitmesin (indirme başarısız olursa yerinde dursun)
+        if (dirty() || msgEdit.text.isNotBlank())
+            confirm("Kaydetmeden çıkılsın mı?\nUygulama güncellenirken yeniden başlar; kaydetmediğin ayarlar ve yazdığın mesaj gider.",
+                "Kaydetmeden güncelle", "Vazgeç") { go() }
+        else go()
     }
 
     override fun onResume() {
@@ -1017,7 +1017,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         AppState.service?.previewLook(cfg.color, cfg.hat)   // renk/aksesuar önizlemesini geri al
         loadWorking()
         setContentView(buildUi())                     // ekran da kaydedilmiş hâline dönsün
-        refreshPermission(); refreshAddr(); renderContacts(); refreshFiles()
+        refreshPermission(); refreshAddr(); renderContacts(); refreshFiles(); refreshTo()
     }
 
     /** Yazılıp gönderilmemiş mesaj varsa önce sor. */
