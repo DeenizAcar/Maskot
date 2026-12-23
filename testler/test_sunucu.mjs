@@ -632,6 +632,64 @@ const t0 = performance.now();
 let gecti = 0, kaldi = 0, atlandi = 0;
 async function calistir(t, sv) {
   try {
+test("SU-41 kod üç kelime ve sayı; eski iki kelimelik kod da geçerli", async (sv) => {
+  const k = (await new Istemci(sv).post("/pair/create")).j.code;
+  dogru(/^[a-z]+-[a-z]+-[a-z]+-[1-9]\d$/.test(k), k);
+  esit((await new Istemci(sv).post("/pair/join", { code: " " + k.toUpperCase().replaceAll("-", " ") })).durum, 200, "boşlukla ve büyük harfle");
+  const b = new Istemci(sv, "B"); await b.istek("GET", "/friends");
+  await koy(sv, "pairs", { "code:mavi-kum-77": { id: b.id, name: "B", exp: Date.now() + 60000 } }, "PAIRS");   // güncelleme anında bekleyen kod
+  esit((await new Istemci(sv).post("/pair/join", { code: "mavi-kum-77" })).durum, 200, "iki kelimelik");
+}, { depo: true });
+test("SU-45 günlükte kimlik, anahtar, ad ve mesaj yok", async () => {
+  const src = fs.readFileSync(path.join(KAYNAK, "src", "index.js"), "utf8");
+  const yazilan = [], f = new Function("console", src.match(/function logError[\s\S]*?\n}/)[0] + "; return logError;")({ error: (...a) => yazilan.push(a.join(" ")) });
+  const id = yeniKimlik(), msg = yeniKimlik();
+  f(`/_/file/${id}/${msg}/3`, new TypeError(`Cannot read "Ayşe'nin gizli sözü" of ${id}`));
+  f(`/send/to/${msg}`, new SyntaxError(`Unexpected token 'g', "gizli söz" is not valid JSON`));
+  f("/ws", undefined);
+  dogru(yazilan.length === 3 && !yazilan.some((y) => y.includes(id) || y.includes(msg) || /gizli/.test(y)), yazilan.join("\n"));
+  dogru(yazilan[0].includes("/_/file/…/…/3") && yazilan[0].includes("TypeError"), yazilan[0]);
+  esit(src.split("console.").length - 1, 1, "günlüğe yalnızca logError yazar");
+  const toml = fs.readFileSync(path.join(KAYNAK, "wrangler.toml"), "utf8");
+  dogru(/\[observability\]\s+enabled = true/.test(toml) && /\[observability\.logs\]\s+invocation_logs = false/.test(toml), "wrangler.toml");
+});
+test("SU-46 güncellemeden önce kalan 1 MB parçalı kayıtlar okunuyor ve siliniyor", async (sv) => {
+  const [a, b] = await cift(sv), id = yeniKimlik(), id2 = yeniKimlik(), M = 1048576;
+  const eski = (id, chunks, ready) => ({ [`in:${id}`]: { from: a.id, msg: { type: "mascot", files: [{ name: "x", size: 2 * M + 3 }] }, chunks, at: Date.now(), sentAt: Date.now(), ready } });
+  const d = ["a".repeat(M), "b".repeat(M), "son"];
+  await koy(sv, a.id, { [`out:${id}`]: { to: b.id, at: Date.now() }, [`out:${id2}`]: { to: b.id, at: Date.now() } });
+  await koy(sv, b.id, { ...eski(id, [3], true), ...Object.fromEntries(d.map((x, k) => [`c:${id}:0:${k}`, { $bayt: x }])) });
+  esit((await b.istek("GET", `/file/${id}/0`)).veri.toString() === d.join(""), true, "içerik");
+  await b.post("/ack", { msgId: id, ok: true });
+  // yarısı yüklenmişken sunucu güncellendi: kalan yeniden yüklenince de 1 MB'lık yazılır, silinince iz kalmaz
+  await koy(sv, b.id, { ...eski(id2, [null], false), [`c:${id2}:0:0`]: { $bayt: d[0] }, [`c:${id2}:0:1`]: { $bayt: d[1] } });
+  esit((await a.istek("PUT", `/send/file/${id2}/0`, Buffer.from(d.join("")))).durum, 200);
+  esit((await a.post("/send/commit", { msgId: id2 })).durum, 200);
+  esit((await b.istek("GET", `/file/${id2}/0`)).veri.toString() === d.join(""), true, "içerik 2");
+  await b.post("/ack", { msgId: id2, ok: true });
+  esit(Object.keys((await bak(sv, b.id)).kayit).filter((k) => /^(c|in):/.test(k)), []);
+}, { depo: true });
+test("SU-47 arkadaş listesi ilk olay olarak geliyor (yalnızca isteyen istemciye)", async (sv) => {
+  const [a, b] = await cift(sv);
+  esit(a.say("friends"), 0, "eski istemciye gitmez");
+  await gonder(a, b); b.ws.kopar(); b.olaylar = [];
+  const ws = await b.baglan({ "X-Proto": "2" });
+  esit(ws.basliklar["x-server"], "2", "X-Server başlığı");
+  dogru(await b.bekle("mascot"), "kaçan maskot");
+  esit(b.olaylar[0], { type: "friends", friends: { [a.id]: "Ali" } }, "ilk olay");
+  const y = new Istemci(sv); await y.baglan({ "X-Proto": "bozuk" }); await uyu(100);
+  esit(y.say("friends"), 0, "bozuk sürüm başlığı");
+});
+test("Onay: gönderene haber verilemezse kayıt silinmiyor, istemci yineleyebiliyor", async (sv) => {
+  const [a, b] = await cift(sv), id = await gonder(a, b, [Buffer.from("abc")]);
+  await fetch(`${sv.url}/_test/USER/${a.id}/boz`);
+  esit((await b.post("/ack", { msgId: id, ok: true })).durum, 503);
+  await fetch(`${sv.url}/_test/USER/${a.id}/duzelt`);
+  esit((await b.post("/ack", { msgId: id, ok: true })).durum, 200);
+  esit((await a.bekle("sent", (e) => e.msgId === id))?.ok, true);
+  esit(Object.keys((await bak(sv, b.id)).kayit).filter((k) => /^(c|in):/.test(k)), []);
+}, { depo: true });
+
     const ek = await t.fn(sv);
     gecti++;
     console.log(`GEÇTİ  ${t.ad}${ek ? `  [${ek}]` : ""}`);

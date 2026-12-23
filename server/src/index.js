@@ -99,6 +99,12 @@ const userStub = (env, id) => env.USER.get(env.USER.idFromName(id));
 const pairsStub = (env) => env.PAIRS.get(env.PAIRS.idFromName("pairs"));
 
 /** Nesneler arası çağrı (yalnızca sunucu içinde; dışarıdan /_/ yollarına erişilemez). */
+/** Hatayı günlüğe yaz. Günlükte kişisel veri kalmaz: yoldaki kimlikler ve hata metnindeki alıntılar silinir. */
+function logError(path, e) {
+  const text = String((e && e.stack) || e).replace(/(["'`]).*?\1/g, "…").replace(/[A-Za-z0-9]{24,}/g, "…").slice(0, 1500);
+  console.error(path.replace(/[A-Za-z0-9]{8,}/g, "…"), text);
+}
+
 async function call(stub, path, body) {
   const r = await stub.fetch("https://do" + path, {
     method: "POST", body: JSON.stringify(body || {}), headers: { "content-type": "application/json" },
@@ -129,7 +135,7 @@ export default {
       return await userStub(env, (await r.json()).to).fetch(`https://do/_/file/${id}/${m[1]}/${m[2]}`,
         { method: "PUT", body: req.body });
     } catch (e) {                          // günlük sınır doldu ya da nesne aşırı yüklü
-      console.error(url.pathname, e);
+      logError(url.pathname, e);
       return err("sunucu şu an yanıt veremiyor, biraz sonra dene", 503);
     }
   },
@@ -154,7 +160,7 @@ export class User extends DurableObject {
       if (!(await this.authed(req))) return err("anahtar yanlış", 403);
       return await this.external(req, p);
     } catch (e) {
-      console.error(p, e);                 // ayrıntı günlükte kalsın, istemciye gitmesin
+      logError(p, e);                      // ayrıntı günlükte kalsın, istemciye gitmesin
       if (String(e && e.message).includes("SQLITE_FULL")) return err("sunucudaki kutu dolu, biraz sonra dene", 507);
       return err("sunucuda hata oldu, biraz sonra dene", 500);
     }
