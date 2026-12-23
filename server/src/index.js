@@ -105,8 +105,9 @@ function normalCode(s) {
 
 /** Hatayı günlüğe yaz. Günlükte kişisel veri kalmaz: yoldaki kimlikler ve hata metnindeki alıntılar silinir. */
 function logError(path, e) {
-  const text = String((e && e.stack) || e).replace(/(["'`]).*?\1/g, "…").replace(/[A-Za-z0-9]{24,}/g, "…").slice(0, 1500);
-  console.error(path.replace(/[A-Za-z0-9]{8,}/g, "…"), text);
+  const o = Object(e), code = String(o.message).match(/SQLITE_[A-Z]+/);
+  const at = String(o.stack).replace(String(o.message), "").split("\n").filter((l) => /^ +at [^"'`]*:\d+:\d+\)?$/.test(l)).slice(0, 8);
+  console.error(path.replace(/[A-Za-z0-9]{8,}/g, "…"), String(o.name || typeof e).slice(0, 40), code ? code[0] : "", at.join("\n"));
 }
 
 const userStub = (env, id) => env.USER.get(env.USER.idFromName(id));
@@ -290,6 +291,10 @@ export class User extends DurableObject {
     }
     for await (const [k, v] of this.records("out:")) {
       if (v.at <= old) await this.ctx.storage.delete(k); else next = Math.min(next, v.at);
+    try { await this.cleanup(); } catch (e) { logError("alarm", e); throw new Error("alarm"); }     // Cloudflare yeniden dener
+  }
+
+  async cleanup() {
     }
     if (next < Infinity) await this.ctx.storage.setAlarm(next + MSG_TTL);
   }
@@ -310,7 +315,8 @@ export class User extends DurableObject {
     const fr = await this.friends();
     for await (const [k, v] of this.records("in:")) {
       const msgId = k.slice(3);
-      if (v.ready && own(fr, v.from) && Date.now() - v.sentAt < RESEND_TTL && !this.fetching.has(msgId)) {
+      if (v.ready && own(fr, v.from) && Date.now() - v.sentAt < RESEND_TTL
+          && (proto >= 2 || !this.fetching.has(msgId))) {     // yeni istemci aynısını tanır; eskisinde ikizi olurdu
         ws.send(this.mascotEvent(msgId, v, fr[v.from]));
       }
     }
@@ -321,11 +327,11 @@ export class User extends DurableObject {
 
   async webSocketClose(ws, code) {
     try { ws.close(code === 1005 ? 1000 : code, "bye"); } catch { /* zaten kapalı */ }
-    if (!this.online(ws)) await this.broadcastPresence(ws);
+    if (!this.online(ws)) await this.broadcastPresence(ws).catch((e) => logError("close", e));
   }
 
   async webSocketError(ws) {
-    if (!this.online(ws)) await this.broadcastPresence(ws);
+    if (!this.online(ws)) await this.broadcastPresence(ws).catch((e) => logError("close", e));
   }
 
   // ---- istemciden gelenler
@@ -352,7 +358,7 @@ export class User extends DurableObject {
       const proto = Number(req.headers.get("X-Proto")) || 1;
       pair[1].serializeAttachment({ at: Date.now(), dead: phone ? PHONE_DEAD : PING_DEAD });
       if (proto >= 2) pair[1].send(JSON.stringify({ type: "friends", friends: await this.friends() }));
-      await this.resend(pair[1]);
+      await this.resend(pair[1], proto);
       this.ctx.waitUntil(this.broadcastPresence());
       return new Response(null, { status: 101, webSocket: pair[0], headers: { "X-Server": String(SERVER) } });
     }
@@ -431,7 +437,21 @@ export class User extends DurableObject {
       if (!out) return err("gönderim yok", 404);
       if (out.ok !== undefined) return json({ ok: true });   // zaten teslim alınmış
       const r = await call(userStub(this.env, out.to), "/_/deliver", { from: me, msgId });
-      if (r.status !== 200) await this.ctx.storage.delete(`out:${msgId}`);
+      if (r.status >= 400 && r.status < 500) await this.ctx.storage.delete(`out:${msgId}`);     // 5xx: istemci yeniden dener
+      return json(r.data, r.status);
+    }
+
+    if (post && p === "/send/cancel") {
+      const key = `out:${msgId}`;
+      let out = await this.ctx.storage.get(key);
+      if (!out) return err("gönderim yok", 404);
+      let r = { status: 409 };
+      if (out.ok === undefined) {
+        r = await call(userStub(this.env, out.to), "/_/cancel", { from: me, msgId });
+        out = (await this.ctx.storage.get(key)) || out;
+      }
+      if (out.ok !== undefined) return json({ error: "zaten ulaşmış", ok: out.ok }, 409);
+      if (r.status === 200) await this.ctx.storage.delete(key);
       return json(r.data, r.status);
     }
 
@@ -620,6 +640,13 @@ export class Pairs extends DurableObject {
       await this.ensureAlarm();
       return json({ code, minutes: CODE_TTL / 60000 });
     }
+    try { return await this.handle(req); } catch (e) {
+      logError(new URL(req.url).pathname, e);
+      return err("sunucuda hata oldu, biraz sonra dene", 500);
+    }
+  }
+
+  async handle(req) {
     if (p === "/_/take") {
       // kurulum kimliği bedava olduğundan sınır genel IP'ye de konur
       const fk = `fail:${b.net}`, f = b.net ? await st.get(fk) : null;
@@ -655,3 +682,7 @@ export class Pairs extends DurableObject {
     if (left) await this.ctx.storage.setAlarm(now + CODE_TTL);
   }
 }
+    try { await this.cleanup(); } catch (e) { logError("alarm", e); throw new Error("alarm"); }
+  }
+
+  async cleanup() {

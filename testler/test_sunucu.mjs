@@ -647,7 +647,11 @@ test("SU-45 günlükte kimlik, anahtar, ad ve mesaj yok", async () => {
   f(`/_/file/${id}/${msg}/3`, new TypeError(`Cannot read "Ayşe'nin gizli sözü" of ${id}`));
   f(`/send/to/${msg}`, new SyntaxError(`Unexpected token 'g', "gizli söz" is not valid JSON`));
   f("/ws", undefined);
-  dogru(yazilan.length === 3 && !yazilan.some((y) => y.includes(id) || y.includes(msg) || /gizli/.test(y)), yazilan.join("\n"));
+  f("/_/begin", new SyntaxError(`Unexpected token 'g', ..."Ayse","x":gizli}" is not valid JSON`));
+  f("/_/begin", new Error('ilk satır "gizli\n    at gizli söz\n    at ' + id));
+  f("/_/begin", new Error("SQLITE_TOOBIG gizli"));
+  dogru(yazilan[5].includes("SQLITE_TOOBIG"), yazilan[5]);
+  dogru(yazilan.length === 6 && !yazilan.some((y) => y.includes(id) || y.includes(msg) || /gizli/.test(y)), yazilan.join("\n"));
   dogru(yazilan[0].includes("/_/file/…/…/3") && yazilan[0].includes("TypeError"), yazilan[0]);
   esit(src.split("console.").length - 1, 1, "günlüğe yalnızca logError yazar");
   const toml = fs.readFileSync(path.join(KAYNAK, "wrangler.toml"), "utf8");

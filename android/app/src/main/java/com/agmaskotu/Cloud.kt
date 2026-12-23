@@ -177,7 +177,7 @@ class Cloud(
         }
         connected = true
         main.post { onEvent(JSONObject().put("type", "connected")) }
-        for (mid in owed.keys.toList()) owed.remove(mid)?.let { ack(mid, it) }
+        settle()
 
         s.soTimeout = 75000                       // 30 sn'de bir ping atıyoruz; 75 sn ses yoksa bağlantı ölü
         val pinger = thread(isDaemon = true) {
@@ -194,6 +194,7 @@ class Cloud(
         try {
             while (running) {
                 val b0 = readByte(inp)
+                    settle()
                 val b1 = readByte(inp)
                 val op = b0 and 0x0F
                 var len = (b1 and 0x7F).toLong()
@@ -282,7 +283,7 @@ class Cloud(
                 val info = arr.optJSONObject(i) ?: JSONObject()
                 val f = uniqueFile(dir, safeName(info.optString("name", "dosya")))
                 if (info.optBoolean("folder")) folders.add(f.name)
-                fetch("/file/$msgId/$i", f, info.optLong("size", -1), started)
+                fetch("/file/$msgId/$i", f, info.optLong("size", -1), pace)
                 files.add(f)
             }
             if (files.isNotEmpty()) Net.received(dir, files, folders)
@@ -291,12 +292,24 @@ class Cloud(
             ack(msgId, false)
             return
         }
+            val pace = Pace(ev.optJSONObject("msg"), total)
         main.post { onMascot(ev, files) }
     }
 
-    /** Dosyayı indirir. Bağlantı koparsa iki kez daha dener; boyutu tutmayan dosya sağlam sayılmaz (PC ile aynı).
-     *  started: iniş ne zaman başladı. Baştan indirmek gönderenin beklediği süreyi aşacaksa denenmez (maskot ikiye çıkardı). */
-    private fun fetch(path: String, dest: File, size: Long, started: Long) {
+    /** Kopan iniş baştan denensin mi? Gönderenin beklediği süreyi aşacaksa hayır: vazgeçerdi, maskot ikiye çıkardı (PC ile aynı). */
+    private inner class Pace(msg: JSONObject?, private val total: Long) {
+        private val start = now()
+        var got = 0L                               // inen bayt
+        var done = 0L                              // biten dosyalar
+        private val limit = patience(if (msg?.has("sid") == true) total else 0) - 20_000      // 0.8.9 öncesi ("sid" yok) dosya boyuna bakmaz
+        fun canRetry(wait: Long): Boolean {
+            val spent = now() - start
+            return spent < 30_000 || spent + wait + (total - done).toDouble() * spent / maxOf(got, 1) < limit
+        }
+    }
+
+    /** Dosyayı indirir. Bağlantı koparsa iki kez daha dener; boyutu tutmayan dosya sağlam sayılmaz (PC ile aynı). */
+    private fun fetch(path: String, dest: File, size: Long, pace: Pace) {
         for (wait in longArrayOf(2000, 5000, -1)) {
             var status = 0
             try {
@@ -305,13 +318,12 @@ class Cloud(
                     c.auth()
                     status = c.responseCode
                     if (status != 200) throw IOException("indirilemedi ($status)")
-                    c.inputStream.use { inp -> dest.outputStream().use { inp.copyTo(it, 65536) } }
+                    c.inputStream.use { inp -> dest.outputStream().use { Net.copyCounted(inp, it) { n -> pace.got += n } } }
                 } finally { c.disconnect() }
                 if (size >= 0 && dest.length() != size) throw IOException("yarım indi")
                 return
             } catch (e: IOException) {
-                if (wait < 0 || status in 300..499               // 404: sunucuda artık yok
-                    || System.currentTimeMillis() - started > 150_000) throw e
+                if (wait < 0 || status in 300..499 || !pace.canRetry(wait)) throw e      // 404: sunucuda artık yok
                 Thread.sleep(wait)
             }
         }
@@ -321,8 +333,9 @@ class Cloud(
     fun ack(msgId: String, ok: Boolean) {
         synchronized(taken) { taken[msgId] = ok; if (taken.size > 100) taken.remove(taken.keys.first()) }
         thread(isDaemon = true) {
+                pace.done += maxOf(0L, size)
             for (wait in longArrayOf(2000, 5000, 15000, 30000, 0)) {
-                if (request("POST", "/ack", JSONObject().put("msgId", msgId).put("ok", ok)).status in 1..499) break
+                if (request("POST", "/ack", JSONObject().put("msgId", msgId).put("ok", ok)).status in intArrayOf(200, 401, 403, 413)) break   // ötekiler geçici olabilir
                 Thread.sleep(wait)
                 if (wait == 0L) owed[msgId] = ok
             }
@@ -341,6 +354,8 @@ class Cloud(
             val count = progress?.let { p -> { n: Long -> sent += n; p(n) } }
             if (addr != null && Net.sendDirect(addr, JSONObject(msg.toString()), files, 1500, count)) {
                 main.post { done(true) }
+    /** Ulaştırılamamış onayları yeniden yolla (bağlanınca ve her pingde). */
+    private fun settle() { for (mid in owed.keys.toList()) owed.remove(mid)?.let { ack(mid, it) } }
                 return@thread
             }
             if (sent > 0) progress?.invoke(-sent)  // doğrudan yol yarıda kaldıysa yüzde baştan saysın

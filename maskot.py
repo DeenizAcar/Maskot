@@ -80,7 +80,6 @@ CLOUD_SEND_TIMEOUT = 300      # internetten giden maskot bu kadar sn içinde tes
 SLOW_NET = 100_000            # ... artı dosyaların yavaş (bayt/sn) bir internetle inme süresi
 MAX_LINE = 4 * 1024 * 1024    # ağdan gelen tek satırlık mesaj en çok bu kadar bayt
 RETRY_WAITS = (2, 5)          # kopan indirme ve onay bu aralarla (sn) yeniden denenir
-FETCH_RETRY_LIMIT = 150       # iniş bu kadar sn sürdükten sonra koparsa baştan denenmez (eski gönderenler 300 sn bekliyor)
 AWAY_OFFLINE = 120            # maskotum arkadaştayken onun programı bu kadar sn kapalı kalırsa eve döner
 AWAY_MAX = 45 * 60            # ne olursa olsun bu kadar sn sonra eve döner
 PING_EVERY = 4                # aynı ağdaki kişi açık mı diye bu kadar sn'de bir bakılır
@@ -1568,7 +1567,24 @@ def open_url(req, timeout):
     class Stay(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *a):
             return None
-    return urllib.request.build_opener(Stay).open(req, timeout=timeout)
+    global _OPENER
+    _OPENER = _OPENER or urllib.request.build_opener(Stay)     # bir kez: her seferinde sertifikaları okumak ~150 ms
+    return _OPENER.open(req, timeout=timeout)
+
+
+_OPENER = None
+
+
+class Pace:
+    """Kopan iniş baştan denensin mi? Gönderenin beklediği süreyi aşacaksa hayır: vazgeçerdi, maskot ikiye çıkardı."""
+    def __init__(self, msg, total):
+        self.start, self.total, self.got, self.done = time.time(), total, 0, 0       # got: inen bayt, done: biten dosyalar
+        # 0.8.9'dan önceki gönderenler ("sid" yollamazlar) dosya boyuna bakmadan 300 sn bekler
+        self.limit = CLOUD_SEND_TIMEOUT + (total / SLOW_NET if msg.get("sid") else 0) - 20
+
+    def can_retry(self, wait):
+        spent = time.time() - self.start
+        return spent + wait + (self.total - self.done) * spent / max(self.got, 1) < self.limit or spent < 30
 
 
 class Cloud:
@@ -1653,8 +1669,7 @@ class Cloud:
                         self._event({"type": "friends", "friends": r.get("friends")}, asked)
                 self.connected = True
                 self.inbox.put({"type": "_cloud", "ev": {"type": "connected"}})
-                for mid in list(self.owed):
-                    self.ack(mid, self.owed.pop(mid))
+                self._settle()
                 ws.settimeout(10)
                 last_rx = last_ping = time.time()
                 while True:
@@ -1669,6 +1684,7 @@ class Cloud:
                     try:
                         text = ws.recv()
                     except websocket.WebSocketTimeoutException:
+                        self._settle()
                         continue
                     last_rx = time.time()
                     if text and text != "pong":
@@ -1745,12 +1761,13 @@ class Cloud:
                 raise OSError("diskte yer yok")
             for i, info in enumerate(files):
                 path = unique_path(tmp, safe_name(info.get("name", "")))
-                self._fetch(f"/file/{ev['msgId']}/{i}", path, info.get("size"), started)
+                self._fetch(f"/file/{ev['msgId']}/{i}", path, info.get("size"), pace)
                 paths.append(path)
                 if info.get("folder") is True:
                     folders.append(path)
         except Exception as e:
             print("dosya indirilemedi:", repr(e), file=sys.stderr)
+            pace = Pace(ev["msg"], sum(int(i.get("size") or 0) for i in files))
             if tmp:
                 shutil.rmtree(tmp, ignore_errors=True)
             self.ack(ev.get("msgId"), False)
@@ -1759,32 +1776,33 @@ class Cloud:
         keep_note(tmp, folders)
         self.inbox.put({"type": "_cloud_mascot", "ev": ev, "paths": paths, "tmp": tmp})
 
-    def _fetch(self, path, dest, size, started):
-        """Dosyayı indirir. Bağlantı koparsa iki kez daha dener; boyutu tutmayan dosya sağlam sayılmaz.
-        started: iniş ne zaman başladı. Baştan indirmek gönderenin beklediği süreyi aşacaksa denenmez (maskot ikiye çıkardı)."""
+    def _fetch(self, path, dest, size, pace):
+        """Dosyayı indirir. Bağlantı koparsa iki kez daha dener; boyutu tutmayan dosya sağlam sayılmaz."""
         import http.client
         import urllib.request
         for wait in (*RETRY_WAITS, None):
             try:
                 req = urllib.request.Request(self.url + path, headers=self.headers())
                 with open_url(req, 60) as r, open(dest, "wb") as out:
-                    shutil.copyfileobj(r, out, 256 * 1024)
+                    while data := r.read(256 * 1024):
+                        out.write(data)
+                        pace.got += len(data)
                 if size is not None and os.path.getsize(dest) != size:
                     raise OSError("dosya eksik indi")
                 return
             except (OSError, http.client.HTTPException) as e:
-                if (wait is None or getattr(e, "code", 500) < 500      # 404: sunucuda artık yok
-                        or time.time() - started > FETCH_RETRY_LIMIT):
+                if wait is None or getattr(e, "code", 500) < 500 or not pace.can_retry(wait):      # 404: sunucuda artık yok
                     raise
                 time.sleep(wait)
 
     def ack(self, msg_id, ok):
+                pace.done += int(size or 0)
         """Teslim aldığımızı bildirir; ulaşmazsa gönderenin maskotu boşuna geri döner, o yüzden yeniden dener."""
         self.taken[msg_id] = ok
         def run():
             for wait in (*RETRY_WAITS, 15, 30, 0):
                 status, _ = self.request("POST", "/ack", {"msgId": msg_id, "ok": ok})
-                if 0 < status < 500:
+                if status in (200, 401, 403, 413):   # ötekiler (429, 5xx, giriş sayfası) geçici olabilir
                     return
                 time.sleep(wait)
             self.owed[msg_id] = ok
@@ -1798,6 +1816,11 @@ class Cloud:
                 self.inbox.put({"type": "_sent", "token": token, "ok": True})
                 return
             if token in PROGRESS:            # doğrudan yol yarıda kaldıysa yüzde baştan saysın
+    def _settle(self):
+        """Ulaştırılamamış onayları yeniden yolla (bağlanınca ve her pingde)."""
+        for mid in list(self.owed):
+            self.ack(mid, self.owed.pop(mid))
+
                 PROGRESS[token][0] = 0
             try:
                 why = self._send_cloud(to, msg, paths, token)

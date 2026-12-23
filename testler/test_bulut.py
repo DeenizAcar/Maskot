@@ -45,6 +45,7 @@ def kapat():
 
 
 atexit.register(kapat)
+tempfile.tempdir = ANA                         # PC istemcisinin indirdikleri de burada dursun, sonunda silinsin
 
 
 def git(*a):
