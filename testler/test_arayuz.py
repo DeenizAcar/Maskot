@@ -27,6 +27,7 @@ Testler DOĞRU davranışı bekler. Rapor: docs/raporlar/hata-listesi.md. Sını
     Birikme             UI-21, UI-27  bağlantı etiketleri ve geçici klasörler birikiyor
     Klavye              UI-23  düğmelere klavyeyle ulaşılamıyor
     YenidenEslesme      UI-28  silinip kaydedilmeden yeniden eşleşen kişi kaybediliyor
+UI-29 ve sonrası 0.8.9'da bulundu; numarası testin açıklamasında yazar.
     Saglam              bulgu değil: çalışan davranışlar bozulmasın diye
 """
 import ctypes
@@ -241,12 +242,14 @@ class AltF4(Temel):
         self.cevap = False
         self.wm_close(self.app.portals["right"][0])
         self.app.net.online["right"] = True
+        self.assertTrue(self.app.portals["right"][0].winfo_exists(), "Alt+F4 şeridi yok etti")
         self.assertTrue(self.canli(), "şerit kapanınca ana döngü öldü")
 
     def test_yeni_proje_baloncugu(self):
         self.ac()
         self.app.open_bubble(auto=False)
         self.wm_close(self.app.bubble.win)
+        self.assertIsNone(self.app.bubble, "baloncuk gitti ama program açık sanıyor: bir daha açılmaz")
         self.assertTrue(self.canli(), "baloncuk Alt+F4 ile kapanınca ana döngü öldü")
 
     def test_mesaj_baloncugu(self):
@@ -255,7 +258,22 @@ class AltF4(Temel):
         self.assertTrue(self.ilerle(8, dek=lambda: any(m.say_bubble for m in self.app.mascots)))
         m = self.misafirler()[0]
         self.wm_close(m.say_bubble.win)
+        self.ilerle(1)
+        self.assertIsNone(m.say_bubble, "baloncuk gitti ama misafir hâlâ konuşuyor: evine dönmez")
         self.assertTrue(self.canli(), "mesaj baloncuğu Alt+F4 ile kapanınca ana döngü öldü")
+
+
+    def test_gonderim_yuzdesi(self):
+        """UI-29: yüzde yazısı kapatılınca döngü her karede hata verip gelen her şeyi durdurmamalı."""
+        self.ac()
+        self.app.pending["t"] = (self.own, "right", .5, 8, 0, False)
+        self.M.PROGRESS["t"] = [10, 100, self.simdi - 5, "Ali"]
+        self.ilerle(.2)
+        self.assertTrue(self.app.progress_win)
+        self.wm_close(self.app.progress_win[0])
+        self.M.PROGRESS["t"][0] = 50
+        self.app.show_progress()
+        self.assertTrue(self.app.progress_win[0].winfo_exists())
 
 
 class BozukMesaj(Temel):
@@ -356,6 +374,24 @@ class AsilDosya(Temel):
         self.assertEqual([os.path.normpath(f) for f in self.own.files], [asil], "yutulan dosya gönderilmek üzere ağzında kalmalı")
 
 
+    def test_adi_benzeyen_klasordeki_asil_dosya(self):
+        """UI-32: "maskot_" ile başlayan kendi klasöründen sürüklenen dosya "arkadaştan geldi" sanılmamalı."""
+        self.ac()
+        self.app.net.online["right"] = True
+        for ad in ("maskot_belgeler", "maskot_projeler1", "maskot_abcd1234"):
+            d = os.path.join(self.klasor, ad)
+            os.makedirs(d)
+            asil = os.path.join(d, "onemli.txt")
+            open(asil, "w").close()
+            self.own.files = [asil]
+            self.app.send_away(self.own, "right")
+            self.ilerle(2)
+            self.assertTrue(os.path.exists(asil), f"{ad}: asıl dosya İndirilenler'e taşındı")
+            self.assertEqual(self.app.net.giden[-1][2], [asil], f"{ad}: dosya gönderilmedi")
+            self.app.on_sent(self.app.net.giden[-1][3], True)
+            self.app.own.away = False
+
+
 class YuksekDpi(Temel):
     def sigar(self, olcek):
         self.ac(olcek=olcek, name="Pıtırcık", colors=[f"#{i * 20:02x}ff78" for i in range(12)])
@@ -379,6 +415,34 @@ class YuksekDpi(Temel):
     def test_150(self):
         self.sigar(1.5)
 
+    def test_kaydet_ekranda_kalir(self):
+        """UI-33: %175 ve %200'de pencere ekrandan uzun olup Kaydet'i görev çubuğunun altında bırakmamalı."""
+        for olcek in (1.75, 2):
+            with self.subTest(olcek=olcek):
+                self.ac(olcek=olcek, colors=[f"#{i * 20:02x}ff78" for i in range(12)])
+                s = self.ayarlar()
+                self.assertLessEqual(s.win.winfo_reqheight() + 30 * olcek, 1040)
+                for ad in ("Kişiler", "Görünüm", "Genel"):
+                    self.assertLessEqual(s.pages[ad].winfo_reqheight(), s.content.winfo_reqheight(), ad)
+                self.kapat()
+
+    def test_yeni_proje_baloncugu(self):
+        """UI-33: pikselle verilen baloncukta yazı kutusu ve hata yazısı kesiliyordu."""
+        for olcek in (1, 1.25, 1.5, 2):
+            with self.subTest(olcek=olcek):
+                self.ac(olcek=olcek)
+                self.app.open_bubble(auto=False)
+                b, self.app.bubble.touched = self.app.bubble, True
+                b.canvas.itemconfig(b.err, text="Sadece harf, rakam, - _ . (en çok 100 karakter)")
+                self.kok.update()
+                kutu = [b.canvas.bbox(i) for i in b.canvas.find_all() if b.canvas.type(i) in ("text", "window")]
+                self.assertLessEqual(max(k[2] for k in kutu), b.win.winfo_width(), "sağı kesiliyor")
+                self.assertGreaterEqual(b.entry.winfo_height(), b.entry.winfo_reqheight() - 1, "kutudaki yazı kesiliyor")
+                for i, k in enumerate(kutu):
+                    for n in kutu[i + 1:]:
+                        self.assertFalse(k[0] < n[2] - 2 and n[0] < k[2] - 2 and k[1] < n[3] - 2 and n[1] < k[3] - 2, f"üst üste: {k} {n}")
+                self.kapat()
+
 
 class TeslimatVeMesaj(Temel):
     def test_inmek_uzereyken_mesaj(self):
@@ -396,6 +460,59 @@ class TeslimatVeMesaj(Temel):
         self.ilerle(40)
         self.assertFalse(self.own.held, "dosya maskotun başında takılı kaldı")
         self.assertEqual(self.inenler(), ["gelen.txt"], "arkadaşın gönderdiği dosya kayboldu")
+
+
+class BozukBaglanti(Temel):
+    """UI-34: ayrıştırılamayan adres ("https://[abc") sahneyi kilitliyordu."""
+    def test_gelen_baglanti(self):
+        self.ac()
+        yol = self.dosya("x.url", gelen=True)
+        with open(yol, "w") as f:
+            f.write("[InternetShortcut]\nURL=https://[abc\n")
+        self.gelsin(_paths=[yol])
+        self.ilerle(40)
+        self.assertFalse(self.own.busy, "maskotum sonsuza dek meşgul")
+        self.assertFalse([m for m in self.misafirler() if not m.away], "misafir burada takılı kaldı")
+
+    def test_sonucu_gosterirken_hata(self):
+        self.ac()
+        self.app.folder_bump = lambda: 1 / 0
+        self.gelsin(_paths=[self.dosya("a.txt", gelen=True)])
+        self.ilerle(40)
+        self.assertFalse(self.own.busy, "gösterim hatası maskotları kilitledi")
+
+    def test_suruklenen_yazi(self):
+        self.ac()
+        self.own.on_drop_enter(olay())
+        self.own.on_drop(olay(self.own.x, self.own.y, data="https://[abc"))
+        self.ilerle(1)
+        self.assertEqual((len(self.own.files), self.own.mouth_open), (1, False))
+        self.M.forget_made(self.own.files)
+
+
+class Mesgul(Temel):
+    def test_klasor_beklenmeyen_hatayla_paketlenemezse(self):
+        """UI-35: yalnızca dosya hataları yakalanıyordu; başka hata maskotu sonsuza dek meşgul bırakıyordu."""
+        self.ac()
+
+        def bozuk(yol):
+            raise RuntimeError("beklenmeyen")
+        self.M.zip_folder = bozuk
+        k = os.path.join(self.klasor, "klasor")
+        os.makedirs(k)
+        self.birak(self.own, k)
+        for _ in range(40):
+            gercek_zaman.sleep(.02)
+            self.ilerle(.05)
+        self.assertEqual((self.own.busy, self.own.mouth_open), (False, False))
+
+    def test_zipliyorken_gelen_misafir(self):
+        """UI-36: maskotum "Claude" yazısına zıplarken gelen teslimat onu beklememeli (fiziği kapalı, yürüyemez)."""
+        self.ac()
+        self.gelsin(y=.95, _paths=[self.dosya("gelen.txt", gelen=True)])
+        self.own.scripted = True                              # havada; konunca uzun süre yazının üstünde kalacak
+        self.ilerle(12)
+        self.assertEqual(self.inenler(), ["gelen.txt"], "misafir, zıplayan maskotu bekleyip durdu")
 
 
 class KenarSeridi(Temel):
@@ -515,6 +632,69 @@ class CikisVeOnay(Temel):
         self.assertEqual([c["name"] for c in s.contacts], ["Veli"], "Ali yerine başka kişi silindi")
 
 
+    def test_guncelleme_yazilanlari_silmez(self):
+        """UI-37: güncelleme inince program, kaydedilmemiş ayar ya da yarım yazı varken yeniden başlamamalı."""
+        self.ac()
+        self.ilerle(1)
+        self.assertTrue(self.app.update_ready())
+        s = self.ayarlar()
+        self.assertTrue(self.app.update_ready())
+        s.name_var.set("Yeni")
+        self.assertFalse(self.app.update_ready(), "kaydedilmemiş ayar")
+        s.name_var.set("")
+        s.msg_text.insert("1.0", "yarım mesaj")
+        self.assertFalse(self.app.update_ready(), "gönderilmemiş mesaj")
+        s.msg_text.delete("1.0", "end")
+        s.close()
+        self.app.open_bubble(auto=False)
+        self.app.bubble.entry.insert(0, "proje")
+        self.assertFalse(self.app.update_ready(), "yazılmış proje adı")
+        self.app.bubble.close(force=True)
+        self.gelsin(say="selam")
+        self.ilerle(.1)
+        self.assertFalse(self.app.update_ready(), "misafir mesajını daha söylemedi")
+
+    def test_cikista_yazilmis_proje_adi(self):
+        """UI-37: çıkarken "Yeni proje" kutusundaki yazı da sorulmalı."""
+        self.ac()
+        self.app.open_bubble(auto=False)
+        self.app.bubble.entry.insert(0, "proje")
+        self.kok.destroy = lambda: self.uyarilar.append("KAPANDI")
+        self.cevap = lambda yazi: "silinsin" not in yazi
+        self.app.quit()
+        self.assertNotIn("KAPANDI", self.uyarilar)
+        self.cevap = True
+        self.app.quit()
+        self.assertIn("KAPANDI", self.uyarilar)
+
+    def test_gecmis_silinirken_gelen_mesaj(self):
+        """UI-38: silme sorusu açıkken gelen mesaj, sorulan sayıya dahil değildi: silinmemeli."""
+        self.ac(msg_log=[{"id": "1", "dir": "in", "who": "Ali", "text": "eski", "t": 1}])
+        s = self.ayarlar()
+        self.cevap = lambda yazi: (self.app.log_message("in", "Ali", "yeni", True), True)[1]
+        s.clear_log()
+        self.assertEqual([e["text"] for e in self.app.cfg["msg_log"]], ["yeni"])
+
+    def test_yoldayken_geri_ver(self):
+        """UI-39: gönderilmekte olan paket "Geri ver" ile silinmemeli."""
+        self.ac()
+        yol = self.M.text_to_file("sürüklenen yazı")
+        self.addCleanup(shutil.rmtree, os.path.dirname(yol), True)
+        self.own.files = [yol]
+        s = self.ayarlar()
+        self.app.send_away(self.own, "right")
+        s.give_back()
+        self.assertTrue(os.path.exists(yol), "gönderilen dosya yarıda silindi")
+
+    def test_kod_yanitinda_alan_eksikse(self):
+        """UI-40: 200 ama içi boş yanıt sessizce geçilmemeli."""
+        self.ac()
+        s = self.ayarlar()
+        s.code_created(200, {})
+        s.code_joined(200, {})
+        self.assertEqual(len(self.uyarilar), 2)
+
+
 class Donma(Temel):
     def test_kod_olustur_pencereyi_dondurmaz(self):
         self.ac()
@@ -579,6 +759,47 @@ class TamEkran(Temel):
         self.tam_ekran = False
         self.ilerle(10)
         self.assertFalse(o.dragging, "maskot havada asılı kaldı")
+
+    def test_tam_ekranda_baslayan_da_gizli(self):
+        """UI-14: tam ekran sürerken başlayan uçuş, klasör ve yazı da görünmemeli."""
+        self.ac()
+        self.tam_ekran = True
+        self.ilerle(1)
+        var = set(self.kok.winfo_children())
+        self.app.fly_doc((X0, 300), (X0 + 900, 300), 300, 10, lambda: None)
+        self.app.show_folder(X0 + 300, 500)
+        self.app.toast(self.own, "yazı", 8000)
+        self.kok.update()
+        yeni = [w for w in self.kok.winfo_children() if w not in var]
+        self.assertEqual((len(yeni), [w for w in yeni if self.gorunen(w)]), (2, []))
+
+    def test_kendiliginden_cikan_pencere_bekler(self):
+        """UI-30: güncelleme sorusu ve hata kutusu oyunun üstüne açılmamalı, sonra yine de sorulmalı."""
+        self.ac()
+        self.app.can_self_update = lambda: True
+        self.cevap = False
+        self.tam_ekran = True
+        self.ilerle(1)
+        self.app.inbox.put({"type": "_update", "manual": False,
+                            "info": {"version": "99", "notes": "", "url": "x", "size": 1}})
+        self.app.inbox.put({"type": "_error", "text": "Port açılamadı"})
+        self.app.show_failed(["a.txt: disk dolu"])
+        self.ilerle(10)
+        self.assertEqual((self.sorulan, self.uyarilar), ([], []), "tam ekranın üstüne pencere açıldı")
+        self.tam_ekran = False
+        self.ilerle(4)
+        self.assertEqual((len(self.sorulan), len(self.uyarilar)), (1, 2))
+
+    def test_bakis_hatadan_sonra_surer(self):
+        """UI-31: ekran bilgisi okunurken bir kez hata çıkarsa tam ekran denetimi sonsuza dek ölmemeli."""
+        self.ac()
+        asil = self.M.monitors
+        self.M.monitors = lambda: 1 / 0
+        self.ilerle(4)
+        self.M.monitors = asil
+        self.tam_ekran = True
+        self.ilerle(1)
+        self.assertTrue(self.app.fs_hidden, "tam ekran artık fark edilmiyor")
 
     def test_uzaktaki_maskot_geri_gelmez(self):
         self.ac()
@@ -664,6 +885,23 @@ class Agiz(Temel):
         self.app.inbox.put({"type": "_sent", "token": self.app.net.giden[0][3], "ok": True})
         self.ilerle(.5)
         self.assertEqual(len(o.files), 1, "yutulan dosya gönderilmeden ağzından silindi")
+
+    def test_donerken_agzindaki_kaybolmaz(self):
+        """UI-41: yoldayken yutulan dosya maskot arkadaştan dönünce de ağzında olmalı (dosyalı ve dosyasız dönüş)."""
+        for gelen in (False, True):
+            with self.subTest(gelen=gelen):
+                self.ac()
+                self.app.net.online["right"] = True
+                o, asil = self.own, self.dosya("benim.txt")
+                o.x, o.y, o.vx = X0 + 1915, 600, 30
+                self.birak(o, asil)
+                self.ilerle(1)
+                self.app.on_sent(self.app.net.giden[0][3], True)
+                self.gelsin(owner=self.app.cfg["id"], _paths=[self.dosya("gelen.txt", gelen=True)] if gelen else [])
+                self.ilerle(30)
+                self.assertEqual([os.path.normpath(f) for f in o.files], [asil])
+                self.assertEqual(self.inenler(), ["gelen.txt"] if gelen else [])
+                self.kapat()
 
     def test_silinmis_dosya_nedeni_soylenir(self):
         self.ac()
@@ -813,8 +1051,51 @@ class Klavye(Temel):
             gorulen.add(str(w))
             if w.winfo_class() in ("Label", "Button", "TButton"):
                 yazilar.append(w.cget("text"))
-        for ad in ("Kaydet", "İptal", "Ekle"):
+        for ad in ("Kaydet", "İptal", "Ekle", *s.TABS):
             self.assertIn(ad, yazilar)
+
+    def bas(self, w, tus):
+        w.focus_force()
+        w.update()
+        w.event_generate(tus)
+        self.kok.update()
+
+    def test_enter_ve_bosluk_basar(self):
+        """UI-23: odaklanan düğme Enter ve boşlukla çalışmalı."""
+        self.ac()
+        s = self.ayarlar()
+        n = []
+        b = self.M.ui_button(s.win, "Deneme", lambda: n.append(1))
+        b.pack()
+        self.bas(b, "<Return>")
+        self.bas(b, "<space>")
+        self.assertEqual(len(n), 2)
+
+    def test_secimler_klavyeyle(self):
+        """UI-42: sekme, renk, boyut ve aksesuar da klavyeyle seçilebilmeli; özel renk Delete ile silinmeli."""
+        self.ac(colors=["#112233"])
+        s = self.ayarlar()
+        self.bas(s.nav_items["Görünüm"][2], "<Return>")
+        self.assertEqual(s.current_tab, "Görünüm")
+        self.bas(s.swatches["mavi"], "<space>")
+        self.bas(s.size_items["buyuk"], "<Return>")
+        self.bas(s.hat_items["tac"], "<Return>")
+        self.assertEqual((s.color_var.get(), s.size_var.get(), s.hat_var.get()), ("mavi", "buyuk", "tac"))
+        self.bas(s.custom_swatches["#112233"], "<Delete>")
+        self.assertEqual((len(self.sorulan), s.colors), (1, []))
+
+    def test_onayda_enter(self):
+        """UI-42: onay penceresinde Tab ile gelinen düğme Enter ile basılmalı."""
+        self.ac()
+        for yazi, sonuc in (("Sil", True), ("Vazgeç", False)):
+            def bas(yazi=yazi):
+                d = [w for w in self.kok.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+                b = next(c for f in d.winfo_children() for c in f.winfo_children() if c.cget("text") == yazi)
+                self.bas(b, "<Return>")
+                if d.winfo_exists():
+                    d.destroy()
+            tk.Misc.after(self.kok, 50, bas)
+            self.assertIs(self.asil_ask(self.kok, "Deneme", "?", "Sil", "Vazgeç"), sonuc)
 
 
 class YenidenEslesme(Temel):

@@ -382,19 +382,23 @@ def safe_name(name, default="dosya"):
     name = BAD_NAME_RE.sub("_", re.split(r"[\\/]", clean(str(name)))[-1]).strip().rstrip(". ")
     if DEVICE_RE.match(name):
         name = "_" + name
-    if len(name) > 150:                       # Windows yolu 260 harfle sınırlı; uzantı korunur
+    raw = name.encode("utf-16-le")            # Windows'un harf sayısı: emoji iki sayılır
+    if len(raw) > 300:                        # Windows yolu 260 harfle sınırlı; uzantı korunur
         ext = os.path.splitext(name)[1][:20]
-        name = name[:150 - len(ext)].rstrip(". ") + ext
+        name = raw[:300 - len(ext.encode("utf-16-le"))].decode("utf-16-le", "ignore").rstrip(". ") + ext
     return name or default
 
 
 # Çift tıklayınca program çalıştırabilen türler: "internetten geldi" diye işaretlenir, Windows açmadan önce sorar
 RUNNABLE_EXT = set(""".exe .msi .msix .appx .bat .cmd .com .scr .pif .ps1 .vbs .vbe .js .jse .wsf .wsh .hta .jar .lnk
-    .reg .cpl .msc .chm .iso .img .vhd .vhdx .docm .xlsm .pptm .xll""".split())
+    .reg .cpl .msc .chm .iso .img .vhd .vhdx .docm .xlsm .pptm .xll .msp .mst .msixbundle .appxbundle .appinstaller
+    .application .appref-ms .gadget .settingcontent-ms .diagcab .rdp .scf .inf .wsc .sct .psm1 .psd1 .py .pyw .pyz .xlam .dotm
+    .ppam .potm .ppsm .xltm .zip .rar .7z .cab .tar .gz .tgz .bz2 .xz .zst""".split())     # arşiv: Windows işareti içindekilere taşır
 
 
 def mark_from_web(path):
-    if os.path.splitext(path)[1].lower() in RUNNABLE_EXT:
+    ext = os.path.splitext(path)[1].lower()
+    if ext in RUNNABLE_EXT or ext == ".url" and not url_of(path):      # .url web dışında bir şeyi de (file://) açabilir
         try:
             with open(path + ":Zone.Identifier", "w") as f:
                 f.write("[ZoneTransfer]\nZoneId=3\n")
@@ -415,6 +419,7 @@ def unzip_folder(src, folder):
         shutil.rmtree(dest, ignore_errors=True)
         dest = unique_path(folder, os.path.basename(src))
         shutil.move(src, dest)
+        mark_from_web(dest)
         return dest
     for base, _, files in os.walk(dest):
         for f in files:
@@ -423,10 +428,16 @@ def unzip_folder(src, folder):
     return dest
 
 
+def is_transfer(folder):
+    """Aktarım için açtığımız geçici klasör mü? Yalnızca ada bakılmaz: kullanıcının "maskot_belgeler" klasörü olabilir."""
+    folder = os.path.abspath(folder)
+    return (re.fullmatch(r"maskot_[a-z0-9_]{8}", os.path.basename(folder)) is not None
+            and os.path.normcase(os.path.dirname(folder)) == os.path.normcase(os.path.abspath(tempfile.gettempdir())))
+
+
 def is_received(path):
     """Arkadaştan gelip geçici klasörde bekleyen dosya mı (kullanıcının kendi dosyası değil)?"""
-    folder = os.path.basename(os.path.dirname(path))
-    return folder.startswith("maskot_") and not folder.startswith("maskot_out_")
+    return is_transfer(os.path.dirname(path))
 
 
 def unreadable(paths):
@@ -447,8 +458,11 @@ OWNER_ID = ""              # bu kurulum: aynı bilgisayardaki başka kopyanın d
 
 def keep_note(tmp, folders):
     if tmp:
-        with open(tmp + ".json", "w", encoding="utf-8") as f:
-            json.dump({"id": OWNER_ID, "folders": [os.path.basename(p) for p in folders]}, f)
+        try:
+            with open(tmp + ".json", "w", encoding="utf-8") as f:
+                json.dump({"id": OWNER_ID, "folders": [os.path.basename(p) for p in folders]}, f)
+        except OSError as e:                  # disk doldu: not yazılamasa da inen dosya teslim edilir
+            print("aktarım notu yazılamadı:", e, file=sys.stderr)
 
 
 def discard(paths):
@@ -456,7 +470,7 @@ def discard(paths):
     for p in paths:
         RECEIVED_FOLDERS.discard(p)
         folder = os.path.dirname(p)
-        if os.path.basename(folder).startswith("maskot_"):
+        if is_transfer(folder):
             shutil.rmtree(folder, ignore_errors=True)
             if os.path.exists(folder + ".json"):
                 os.remove(folder + ".json")
@@ -464,7 +478,7 @@ def discard(paths):
 
 def drop_empty(folder):
     """Boşalan geçici aktarım klasörünü ve notunu siler."""
-    if os.path.basename(folder).startswith("maskot_") and not os.listdir(folder):
+    if is_transfer(folder) and not os.listdir(folder):
         os.rmdir(folder)
         if os.path.exists(folder + ".json"):
             os.remove(folder + ".json")
@@ -743,6 +757,14 @@ def split_links(text):
     return [(t, u) for t, u in out if t]
 
 
+def host_of(url):
+    """Adresteki sunucu adı; ayrıştırılamayan adreste ("https://[abc") boş."""
+    try:
+        return urllib.parse.urlparse(url).netloc.replace("www.", "")
+    except ValueError:
+        return ""
+
+
 def text_to_file(text):
     """Sürüklenen yazıdan dosya: tek satırlık bağlantıysa .url (çift tıkla tarayıcıda açılır), değilse .txt."""
     text = text.strip()
@@ -755,7 +777,7 @@ def text_to_file(text):
     else:
         url = None
     if url:
-        host = urllib.parse.urlparse(url).netloc.replace("www.", "") or "baglanti"
+        host = host_of(url) or "baglanti"
         path = os.path.join(tmp, re.sub(r"[^\w.-]", "_", host)[:60] + ".url")
         with open(path, "w", encoding="utf-8") as f:
             f.write(f"[InternetShortcut]\nURL={url}\n")
@@ -842,8 +864,15 @@ def load_config(path):
     cfg = {}
     if os.path.exists(path):
         try:
-            with open(path, encoding="utf-8-sig") as f:   # -sig: Not Defteri'nin BOM'u sorun olmasın
-                cfg = json.load(f)
+            for wait in (0.2, 0.5, 1, 0):         # açılışta virüs tarayıcısı ya da yedekleme dosyayı bir an tutabilir
+                try:
+                    with open(path, encoding="utf-8-sig") as f:   # -sig: Not Defteri'nin BOM'u sorun olmasın
+                        cfg = json.load(f)
+                    break
+                except OSError:
+                    if not wait:                  # boş ayarla açılıp kişilerin üstüne yazma
+                        raise
+                    time.sleep(wait)
             if not isinstance(cfg, dict):
                 raise ValueError("ayar dosyası bir nesne değil")
         except ValueError as e:               # bozuk dosya: program açılsın, eskisi kenarda dursun
@@ -892,22 +921,33 @@ def load_config(path):
     return cfg
 
 
-def save_config(path, cfg):
+UNSAVED = {}               # yazılamayan ayarlar: yol → ayar (döngü yeniden dener)
+
+
+def save_config(path, cfg, waits=(0.05, 0.2, 0)):
     # önce geçici dosyaya yaz, sonra tek hamlede değiştir: kaydederken elektrik
     # gitse bile eski ayarlar (IP'ler) bozulmaz
     # Kaydedilemezse (disk dolu, dosya kilitli) False döner; o anki iş (gelen maskot, mesaj) yarıda kalmaz.
     tmp = path + ".tmp"
-    for wait in (0.05, 0.2, 0):
+    for wait in waits:
         try:
             with open(tmp, "w", encoding="utf-8", errors="replace") as f:
                 json.dump(cfg, f, indent=2, ensure_ascii=False)
             os.replace(tmp, path)
+            UNSAVED.pop(path, None)
             return True
         except OSError as e:                  # virüs tarayıcısı dosyayı bir an tutmuş olabilir
             error = e
             time.sleep(wait)
     print("ayarlar kaydedilemedi:", error, file=sys.stderr)
+    UNSAVED[path] = cfg
     return False
+
+
+def retry_save():
+    """Yazılamamış ayar varsa bir kez daha dener."""
+    for path, cfg in list(UNSAVED.items()):
+        save_config(path, cfg, (0,))
 
 
 def own_hats_dir(cfg_path):
@@ -1281,8 +1321,10 @@ def ask(parent, title, text, yes, no):
     def done(v):
         result["v"] = v
         d.destroy()
-    tk.Button(row, text=no, width=14, command=lambda: done(False)).pack(side="right", padx=4)
-    tk.Button(row, text=yes, width=14, command=lambda: done(True)).pack(side="right", padx=4)
+    for label, v in ((no, False), (yes, True)):
+        b = tk.Button(row, text=label, width=14, command=lambda v=v: done(v))
+        b.pack(side="right", padx=4)
+        b.bind("<Return>", lambda e, v=v: (done(v), "break")[1])      # Tab ile gelinen düğmeye Enter
     d.bind("<Escape>", lambda e: done(False))
     d.protocol("WM_DELETE_WINDOW", lambda: done(False))
     d.update_idletasks()
@@ -1519,13 +1561,17 @@ class Network:
                         while chunk := fh.read(256 * 1024):
                             s.sendall(chunk)
                             add_progress(token, len(chunk))
-                return s.makefile("rb").readline(16).strip() == b"ok"
+                return read_line(s, 16, 30)[0].strip() == b"ok"
         except (OSError, ValueError):            # ValueError: port 65535'ten büyük, bozuk makine adı
             return False
 
     def send_mascot(self, addr, msg, paths, token):
         def run():
-            ok = self.send_direct(addr, msg, paths, token=token)
+            try:
+                ok = self.send_direct(addr, msg, paths, token=token)
+            except Exception as e:               # ne olursa olsun maskot geri gelsin
+                print("gönderilemedi:", repr(e), file=sys.stderr)
+                ok = False
             self.inbox.put({"type": "_sent", "token": token, "ok": ok, "why": None if ok else unreadable(paths)})
         threading.Thread(target=run, daemon=True).start()
 
@@ -2213,7 +2259,12 @@ class Mascot:
             files = [p for p in items if os.path.isfile(p)]
             folders = [p for p in items if os.path.isdir(p)]
         elif data.strip():                            # dosya değil: sürüklenen yazı ya da bağlantı
-            files, folders = [text_to_file(data)], []
+            try:
+                files, folders = [text_to_file(data)], []
+            except OSError as ex:                     # geçici klasöre yazılamadı (disk dolu)
+                self.mouth_open = False
+                self.app.toast(self, f"Yutamadım: {ex.strerror or ex}", 4000)
+                return e.action
         else:
             self.mouth_open = False
             return e.action
@@ -2247,8 +2298,8 @@ class Mascot:
         def work():
             try:
                 result["zips"] = [zip_folder(f) for f in folders]
-            except (OSError, ValueError) as ex:
-                result["error"] = str(ex)
+            except Exception as ex:                   # ne olursa olsun done() çalışsın, maskot meşgul kalmasın
+                result["error"] = str(ex) or repr(ex)
             self.app.inbox.put({"type": "_call", "fn": done})
 
         def done():
@@ -2489,6 +2540,18 @@ UI_H2 = ("Segoe UI", 11, "bold")
 UI_SMALL = ("Segoe UI", 9)
 
 
+def ui_scale(w):
+    """Windows ölçeği (%150 → 1.5): yazılar kendiliğinden büyür, pikselle verilen ölçüler bununla çarpılır."""
+    return float(w.tk.call("tk", "scaling")) * 72 / 96
+
+
+def by_key(w, command, **look):
+    """Tıklanabilir yazı ya da resim klavyeyle de çalışsın: Tab ile gelinir, Enter ya da boşlukla basılır."""
+    w.config(takefocus=1, highlightthickness=1, highlightcolor=UI_TEXT, **look)
+    for key in ("<Return>", "<space>"):
+        w.bind(key, lambda e: (command(), "break")[1])
+
+
 def ui_button(parent, text, command, kind="normal", width=None):
     """Düz, modern düğme. kind: normal / accent (turuncu) / danger (kırmızı yazı) / link."""
     bg, fg, hover = {"normal": (UI_CARD, UI_TEXT, "#f1ece6"),
@@ -2496,14 +2559,12 @@ def ui_button(parent, text, command, kind="normal", width=None):
                      "danger": (UI_BG, UI_DANGER, "#f6e3e3"),
                      "link": (parent["bg"], "#3d7fd9", parent["bg"])}[kind]
     b = tk.Label(parent, text=text, bg=bg, fg=fg, font=UI_BOLD if kind == "accent" else UI_FONT,
-                 padx=12, pady=5, cursor="hand2", highlightthickness=1, takefocus=1, highlightcolor=UI_TEXT,
-                 highlightbackground=UI_LINE if kind == "normal" else bg)
+                 padx=12, pady=5, cursor="hand2")
+    by_key(b, command, highlightbackground=UI_LINE if kind == "normal" else bg)
     if width:
         b.config(width=width)
     b.bind("<Enter>", lambda e: b.config(bg=hover))
     b.bind("<Leave>", lambda e: b.config(bg=bg))
-    for key in ("<Return>", "<space>"):              # Tab ile gelinip klavyeden basılabilir
-        b.bind(key, lambda e: command())
     b.bind("<ButtonRelease-1>", lambda e: command() if b.winfo_containing(e.x_root, e.y_root) is b else None)
     return b
 
@@ -2576,6 +2637,7 @@ class Settings:
             lbl.pack(side="left", fill="x", expand=True)
             for wd in (item, lbl):
                 wd.bind("<Button-1>", lambda e, n=name: self.show(n))
+            by_key(lbl, lambda n=name: self.show(n))
             self.nav_items[name] = (item, bar, lbl)
             self.pages[name] = tk.Frame(self.content, bg=UI_BG, padx=22, pady=16)
 
@@ -2608,8 +2670,11 @@ class Settings:
         """İçerik alanı en büyük sekmeye göre: %125, %150 ölçekte de hiçbir şey kesilmesin."""
         self.win.update_idletasks()
         pages = self.pages.values()
+        _, top, _, bottom = self.app.primary
+        # ekrana da sığsın (%175, %200): Kaydet görev çubuğunun altında kalmasın, mesaj listesi kısalsın
+        rest = self.win.winfo_reqheight() - self.content.winfo_reqheight() + round(40 * ui_scale(self.win))
         self.content.config(width=max(500, *(p.winfo_reqwidth() for p in pages)),
-                            height=max(515, *(p.winfo_reqheight() for p in pages)))
+                            height=min(bottom - top - rest, max(515, *(p.winfo_reqheight() for p in pages))))
 
     # ---------------------------------------------------- küçük parçalar
     def section(self, parent, title, sub=None, top=14):
@@ -2639,7 +2704,7 @@ class Settings:
             for wd in (item, lbl):
                 wd.config(bg=UI_BG if on else UI_SIDE)
             bar.config(bg=UI_ACCENT if on else UI_SIDE)
-            lbl.config(font=UI_BOLD if on else UI_FONT)
+            lbl.config(font=UI_BOLD if on else UI_FONT, highlightbackground=UI_BG if on else UI_SIDE)
         self.pages[name].pack(fill="both", expand=True)
         self.current_tab = name
         if name == "Mesaj":
@@ -2783,6 +2848,7 @@ class Settings:
                          highlightthickness=1, highlightbackground=UI_LINE)
             b.pack(side="left", padx=(0, 6))
             b.bind("<Button-1>", lambda e, k=key: (self.size_var.set(k), self.on_look_change()))
+            by_key(b, lambda k=key: (self.size_var.set(k), self.on_look_change()))
             self.size_items[key] = b
         tk.Label(row, text="(bu ekrandaki maskotlar)", font=UI_SMALL, bg=UI_BG, fg=UI_MUTED).pack(side="left")
 
@@ -2801,6 +2867,7 @@ class Settings:
                          cursor="hand2", highlightthickness=1, highlightbackground=UI_LINE)
             b.grid(row=i // 4, column=i % 4, padx=(0, 6), pady=(0, 8), sticky="ew")
             b.bind("<Button-1>", lambda e, k=key: (self.hat_var.set(k), self.on_look_change()))
+            by_key(b, lambda k=key: (self.hat_var.set(k), self.on_look_change()))
             self.hat_items[key] = b
         ui_button(self.hat_head, "Kendi aksesuarlarım…", self.open_own_hats, "link").pack(side="right")
 
@@ -2815,6 +2882,7 @@ class Settings:
         if plus:
             c.create_text(17, 17, text="+", font=("Segoe UI", 13, "bold"), fill=UI_MUTED, tags="plus")
         c.bind("<Button-1>", lambda e: command())
+        by_key(c, command, highlightbackground=UI_BG)
         c.tip = tip
         return c
 
@@ -2900,7 +2968,8 @@ class Settings:
         self.custom_swatches = {}
         for i, color in enumerate(self.colors):
             c = self.swatch(self.custom_row, color, color, lambda k=color: self.pick_color(k), grid=(i // 6, i % 6))
-            c.bind("<Button-3>", lambda e, k=color: self.delete_color(k))
+            for how in ("<Button-3>", "<Delete>"):
+                c.bind(how, lambda e, k=color: self.delete_color(k))
             self.custom_swatches[color] = c
 
     def on_name_change(self):
@@ -2918,7 +2987,7 @@ class Settings:
             c.itemconfig("ring", outline=UI_ACCENT if key == color else "")
         custom = color not in PALETTES
         self.color_name.config(text=(f"Özel renk {color}" if custom else palette_of(color)[0])
-                               + ("  ·  silmek için renge sağ tıkla" if self.colors else ""))
+                               + ("  ·  silmek için sağ tıkla ya da Delete" if self.colors else ""))
         size = self.size_var.get()
         self.app.apply_size(size)
         for b, on in [(b, k == hat) for k, b in self.hat_items.items()] + \
@@ -3011,11 +3080,12 @@ class Settings:
         lt.see("end")
 
     def clear_log(self):
-        n = len(self.app.cfg["msg_log"])
-        if not n:
+        old = list(self.app.cfg["msg_log"])
+        if not old:
             return
-        if ask(self.win, "Mesaj geçmişi", f"{n} mesajlık geçmiş silinsin mi?\nBu geri alınamaz.", "Sil", "Vazgeç"):
-            self.app.cfg["msg_log"] = []
+        if ask(self.win, "Mesaj geçmişi", f"{len(old)} mesajlık geçmiş silinsin mi?\nBu geri alınamaz.", "Sil", "Vazgeç"):
+            # soru açıkken gelen mesaj kalır: silinmesi sorulmadı
+            self.app.cfg["msg_log"] = [e for e in self.app.cfg["msg_log"] if not any(e is o for o in old)]
             save_config(self.app.cfg_path, self.app.cfg)
             self.refresh_messages()
 
@@ -3204,7 +3274,7 @@ class Settings:
             if self.app.settings is self:
                 self.refresh()
                 self.app.root.after(0, lambda: then(*result))      # ileti kutusu döngüyü tutmasın
-            elif path == "/pair/join" and result[0] == 200:
+            elif path == "/pair/join" and result[0] == 200 and result[1].get("id"):
                 self.app.add_cloud_contact(result[1]["id"], result[1].get("name"))
         self.app.in_background(lambda: self.app.cloud.request("POST", path, body), done)
 
@@ -3212,7 +3282,7 @@ class Settings:
         self.ask_server("/pair/create", {"name": self.app.cloud.name}, self.code_created)
 
     def code_created(self, status, r):
-        if status != 200:
+        if status != 200 or not r.get("code"):
             messagebox.showerror("Eşleşme", f"Kod alınamadı: {r.get('error', '')}", parent=self.win)
             return
         self.copy(r["code"])
@@ -3230,7 +3300,7 @@ class Settings:
         self.ask_server("/pair/join", {"code": code, "name": self.app.cloud.name}, self.code_joined)
 
     def code_joined(self, status, r):
-        if status != 200:
+        if status != 200 or not r.get("id"):
             messagebox.showerror("Eşleşme", r.get("error") or "Eşleşilemedi", parent=self.win)
             return
         name = self.app.add_cloud_contact(r["id"], r.get("name"))
@@ -3310,6 +3380,10 @@ class Settings:
         if not mine or not ask(self.win, "Geri ver", f"Maskotun ağzındaki {len(mine)} dosya çıkarılsın mı?\n"
                                "Asıl dosyaların yerinde kalır; sürüklediğin yazılar silinir.", "Çıkar", "Vazgeç"):
             return
+        if m.away:                                 # yolda: gönderilmekte olan dosya elinden alınamaz
+            if self.files_label:
+                self.files_label.config(text="Maskotun yolda; dosyalar şu an gönderiliyor.")
+            return
         forget_made(mine)
         m.files = [f for f in m.files if f not in mine]
         if self.files_label:
@@ -3343,7 +3417,7 @@ class Settings:
             self.app.unperch(own)
         if not save_config(self.app.cfg_path, cfg):
             messagebox.showerror("Ayarlar", "Ayar dosyasına yazılamadı (disk dolu ya da dosya kilitli olabilir).\n"
-                                 "Değişiklikler program kapanana kadar geçerli.", parent=self.win)
+                                 "Değişiklikler geçerli; birkaç saniyede bir yeniden denenecek.", parent=self.win)
         set_autostart(cfg["autostart"])
         self.app.apply_peers()
         if removed:
@@ -3515,8 +3589,10 @@ class App:
 
     def check_fullscreen(self):
         """Yarım saniyede bir: önde tam ekran bir şey (oyun, video, sunum) varsa her şeyi gizle."""
+        self.root.after(500, self.check_fullscreen)   # önce sıradaki kurulur: tek bir hata bu bakışı bitirmesin
         self.monitor_check += 1
         if self.monitor_check % 6 == 0:               # 3 sn'de bir
+            retry_save()
             self.watch_monitors()
         fs = fullscreen_active() or screen_locked()   # kilitliyken gelen mesaj da kilit açılınca söylenir
         if fs != self.fs_hidden:
@@ -3529,7 +3605,13 @@ class App:
                 except tk.TclError:
                     pass
             self.wake()
-        self.root.after(500, self.check_fullscreen)
+
+    def when_visible(self, fn):
+        """Kendiliğinden çıkan pencere (güncelleme, hata) oyunun, filmin üstüne açılmasın: tam ekran bitince."""
+        if self.fs_hidden:
+            self.root.after(2000, self.when_visible, fn)
+        else:
+            fn()
 
     # ---------------------------------------------------- otomatik güncelleme
     @staticmethod
@@ -3596,9 +3678,15 @@ class App:
             self.update_declined.add(info["version"])
 
     def update_ready(self):
-        """Maskot evde ve hiçbir sahne/gönderim yokken yeniden başlatmak güvenli."""
-        return (not self.own.away and not self.pending
-                and not any(m.busy or m.deliver_pending for m in self.mascots))
+        """Maskot evde, hiçbir sahne/gönderim ve kaydedilmemiş bir şey yokken yeniden başlatmak güvenli."""
+        return (not self.own.away and not self.pending and not self.unsaved_text()
+                and not any(m.busy or m.deliver_pending or m.say_text for m in self.mascots))
+
+    def unsaved_text(self):
+        """Kaydedilmemiş ayar, gönderilmemiş mesaj, yarım form ya da yazılmış proje adı var mı?"""
+        s = self.settings
+        return bool(s and (s.snapshot() != s.saved or s.draft()) or self.root.tk.call("grab", "current")
+                    or self.bubble and self.bubble.entry.get().strip())
 
     def start_update(self, info):
         self.update_running = True
@@ -3618,9 +3706,12 @@ class App:
                 self.inbox.put({"type": "_update_failed", "text": str(e)})
         threading.Thread(target=run, daemon=True).start()
 
-    def install_update(self, new):
-        if not self.update_ready():                 # maskot gezmede ya da teslimat sürüyor: bekle
-            self.root.after(2000, lambda: self.install_update(new))
+    def install_update(self, new, told=False):
+        if not self.update_ready():                 # maskot gezmede, teslimat sürüyor ya da yarım yazı var: bekle
+            if not told and self.unsaved_text():
+                self.toast(self.own, "Yazdıklarını kaydedince ya da kapatınca güncelleyeceğim", 5000)
+                told = True
+            self.root.after(2000, lambda: self.install_update(new, told))
             return
         exe = sys.executable
         old = exe + ".old"
@@ -3677,6 +3768,14 @@ class App:
             addr = self.cloud.lan.get(c.get("cloud"))
             if addr and addr[0] == ip:
                 return c["name"]
+        for a, name in lan:                      # makine adıyla eklenmiş ama hiçbir kenarda olmayan kişi: adını çöz
+            if a and not re.fullmatch(r"[\d.]+", a[0]):
+                try:
+                    if ip in socket.gethostbyname_ex(a[0])[2]:
+                        self.net.names[a[0]] = ip
+                        return name
+                except (OSError, ValueError):
+                    pass
         return None
 
     def contact_by_cloud(self, cid):
@@ -3684,7 +3783,7 @@ class App:
 
     def unique_name(self, name, contacts=None):
         names = {c["name"] for c in (contacts if contacts is not None else self.cfg["contacts"])}
-        base, n = (name or "Arkadaş").strip()[:40] or "Arkadaş", 2
+        base, n = str(name or "").strip()[:40] or "Arkadaş", 2
         name = base
         while name in names:
             name, n = f"{base} {n}", n + 1
@@ -3819,6 +3918,11 @@ class App:
         if ask(parent, "Çıkış", "Programdan çıkmak istiyor musunuz?", "Çık", "Vazgeç"):
             if self.settings and not self.settings.may_close():        # kaydedilmemiş ayar, gönderilmemiş mesaj
                 return
+            if self.bubble:                      # yazılmış proje adı varsa sorar
+                self.bubble.close()
+                if self.bubble:
+                    return
+            retry_save()
             self.root.destroy()
 
     # ---------------------------------------------------- döngü
@@ -3917,6 +4021,8 @@ class App:
                 self.progress_win[0].destroy()
                 self.progress_win = None
             return
+        if self.progress_win and not self.progress_win[0].winfo_exists():      # Alt+F4 ile kapatılmış
+            self.progress_win = None
         token, (sent, total, _, who) = found
         side = self.pending[token][1]
         pct = min(100, int(sent * 100 / total))
@@ -4125,16 +4231,17 @@ class App:
                         self.toast(self.own, "Buradayım! Zaten açığım :)", 3000)
                     self.open_settings(self.own)
                 elif t == "_error":
-                    self.root.after(0, lambda s=msg["text"]: messagebox.showerror("Ağ hatası", s, parent=self.root))
+                    self.root.after(0, self.when_visible, lambda s=msg["text"]: messagebox.showerror("Ağ hatası", s, parent=self.root))
                 # güncelleme pencereleri döngünün dışında açılsın (açıkken maskotlar donmasın)
                 elif t == "_call":                # yeni proje sahnesinin iş parçacığından gelen istek
                     msg["fn"]()
                 elif t == "_update":
-                    self.root.after(0, lambda m=msg: self.on_update_info(m))
+                    show = lambda m=msg: self.on_update_info(m)
+                    self.root.after(0, show if msg.get("manual") else lambda s=show: self.when_visible(s))
                 elif t == "_update_downloaded":
                     self.root.after(0, lambda p=msg["path"]: self.install_update(p))
                 elif t == "_update_failed":
-                    self.root.after(0, lambda s=msg["text"]: self.on_update_failed(s))
+                    self.root.after(0, self.when_visible, lambda s=msg["text"]: self.on_update_failed(s))
             except Exception as e:
                 print("mesaj işlenemedi:", e, file=sys.stderr)
 
@@ -4262,9 +4369,9 @@ class App:
         else:
             m.home = (msg["_from"], int(num("port", DEFAULT_PORT, 1, 65535)))
         m.came_from = side
-        m.files = msg.get("_paths", [])
+        m.files = m.files + msg.get("_paths", [])      # ağzında yoldayken yuttuğu dosya olabilir
         m.arrive(side, num("y", 0.5, 0, 1), num("vx", 8, -60, 60), num("vy", 0, -60, 60))
-        if m.files:
+        if msg.get("_paths"):
             m.deliver_pending = True
 
     # ---------------------------------------------------- teslimat sahnesi
@@ -4278,7 +4385,7 @@ class App:
         host = self.own
         if host is not carrier and host.perched:  # misafiri karşılamak için yazının üstünden iner
             self.unperch(host)
-        if (host is carrier or host.away or host.dragging or host.busy):
+        if (host is carrier or host.away or host.dragging or host.busy or host.scripted):
             host = None
         if host is None:                         # karşılayan yok: kendisi klasöre koyar
             self.spit_to_self(carrier)
@@ -4362,12 +4469,16 @@ class App:
         """Maskotum mesajdan döndü: arkadaşım baloncuğa dokunduysa mesaj "görüldü" olur."""
         e = next((e for e in self.cfg["msg_log"] if msg.get("said") and e.get("id") == msg["said"]
                   and e.get("dir") == "out"), None)
-        if not e or msg.get("seen") is not True:
+        if not e:
             return
-        e.update(ok=True, seen=True)
+        e["ok"] = True                           # söyleyip döndüyse gitmiştir ("teslim alınmadı" denmiş olsa da)
+        if msg.get("seen") is True:
+            e["seen"] = True
         save_config(self.cfg_path, self.cfg)
         if self.settings:
             self.settings.refresh_messages()
+        if not e.get("seen"):
+            return
         self.root.after(1500, lambda: self.toast(self.own, f"{e.get('who')} mesajını gördü ✓✓", 4000))
 
     def contact_online(self, c):
@@ -4489,7 +4600,9 @@ class App:
             files = m.held
 
             def landed():                            # büyük klasör açılırken maskotlar donmasın
-                self.in_background(lambda: self.save_files(files), saved_all)
+                # sahnenin sonu önceden kurulur: sonucu gösterirken hata çıksa da maskotlar kilitli kalmaz
+                self.in_background(lambda: self.save_files(files),
+                                   lambda result: (self.root.after(300, after), saved_all(result)))
 
             def saved_all(result):
                 saved, failed = result
@@ -4500,7 +4613,7 @@ class App:
                 links = [u for u in map(url_of, saved) if u] if self.cfg.get("open_links") and not quiet else []
                 others = [p for p in saved if not url_of(p)] if links else saved
                 if links:                            # gelen bağlantılar doğrudan tarayıcıda açılır
-                    host = urllib.parse.urlparse(links[0]).netloc.replace("www.", "")
+                    host = host_of(links[0])
                     self.toast_at(fx + fw / 2, fy - (30 if others else 0),
                                   f"Bağlantı açıldı: {host}" if len(links) == 1 else f"{len(links)} bağlantı açıldı",
                                   6000)
@@ -4514,7 +4627,6 @@ class App:
                     if self.auto_open and not quiet:
                         self.root.after(900, lambda: self.open_received(others))
                 m.blink_until = time.time() + 0.3
-                self.root.after(300, after)
             m.held = []
             self.fly_doc((hx, hy), (fx + fw / 2, fy + fh / 2), frames=22, arc=50, then=landed)
         m.walk_to(stand, lambda: self.root.after(200, drop))
@@ -4557,7 +4669,8 @@ class App:
 
     def show_failed(self, failed):
         if failed:
-            self.root.after(0, lambda: messagebox.showerror("Kaydedilemedi", "\n\n".join(failed), parent=self.root))
+            self.root.after(0, self.when_visible,
+                            lambda: messagebox.showerror("Kaydedilemedi", "\n\n".join(failed), parent=self.root))
 
     def save_files(self, paths):
         """Gelenleri İndirilenler'e taşır: (kaydedilenler, hata yazıları). Kaydedilemeyen dosya silinmez."""
@@ -4830,26 +4943,28 @@ class Bubble:
         w.attributes("-topmost", True)
         w.attributes("-transparentcolor", TRANSPARENT)
         w.protocol("WM_DELETE_WINDOW", self.close)
-        c = tk.Canvas(w, width=BUBBLE_W, height=BUBBLE_H, bg=TRANSPARENT, highlightthickness=0)
+        k = max(1, ui_scale(w))
+        W, H = self.W, self.H = round(BUBBLE_W * k), round(BUBBLE_H * k)
+        c = tk.Canvas(w, width=W, height=H, bg=TRANSPARENT, highlightthickness=0)
         c.pack()
-        body_b = BUBBLE_H - BUBBLE_TAIL
-        c.create_rectangle(2, 2, BUBBLE_W - 2, body_b, fill="#fdfdfd", outline="#2b2b2b", width=3)
+        body_b = H - BUBBLE_TAIL
+        c.create_rectangle(2, 2, W - 2, body_b, fill="#fdfdfd", outline="#2b2b2b", width=3)
         # kuyruk: sol alttan başa doğru
-        c.create_polygon(22, body_b - 2, 42, body_b - 2, 8, BUBBLE_H - 1,
+        c.create_polygon(22, body_b - 2, 42, body_b - 2, 8, H - 1,
                          fill="#fdfdfd", outline="#2b2b2b", width=3)
         c.create_line(24, body_b - 1, 41, body_b - 1, fill="#fdfdfd", width=3)
         c.create_text(12, 9, anchor="nw", text="Yeni proje mi? Repo adını yaz:",
                       font=("Segoe UI", 9, "bold"), fill="#2b2b2b")
-        close = c.create_text(BUBBLE_W - 12, 8, anchor="ne", text="✕", font=("Segoe UI", 9),
+        close = c.create_text(W - 12, 8, anchor="ne", text="✕", font=("Segoe UI", 9),
                               fill="#888")
         c.tag_bind(close, "<Button-1>", lambda e: self.close())
         self.entry = tk.Entry(w, font=("Segoe UI", 10), relief="solid", bd=1, width=24)
-        c.create_window(12, 30, anchor="nw", window=self.entry, width=BUBBLE_W - 64, height=24)
+        c.create_window(12, round(30 * k), anchor="nw", window=self.entry, width=W - round(64 * k), height=round(24 * k))
         send = tk.Label(w, text="➤", font=("Segoe UI", 13, "bold"), fg="#d97757", bg="#fdfdfd",
                         cursor="hand2")
-        c.create_window(BUBBLE_W - 14, 42, anchor="e", window=send)
+        c.create_window(W - 14, round(42 * k), anchor="e", window=send)
         send.bind("<Button-1>", lambda e: self.send())
-        self.err = c.create_text(12, 57, anchor="nw", text="", font=("Segoe UI", 8), fill="#b00020")
+        self.err = c.create_text(12, round(57 * k), anchor="nw", text="", font=("Segoe UI", 8), fill="#b00020")
         self.canvas = c
         self.entry.bind("<Return>", lambda e: self.send())
         self.entry.bind("<Escape>", lambda e: self.close())
@@ -4871,11 +4986,11 @@ class Bubble:
     def place(self):
         m = self.m
         x = m.x + SPRITE_W - 14
-        y = m.y - BUBBLE_H + 8
+        y = m.y - self.H + 8
         l, t, r, _ = m.area()
-        x = max(l, min(r - BUBBLE_W, x))
+        x = max(l, min(r - self.W, x))
         y = max(t, y)
-        geo = f"{BUBBLE_W}x{BUBBLE_H}+{int(x)}+{int(y)}"
+        geo = f"{self.W}x{self.H}+{int(x)}+{int(y)}"
         if geo != self.geo:
             self.geo = geo
             self.win.geometry(geo)

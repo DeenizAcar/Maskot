@@ -27,6 +27,7 @@ Bulgular: docs/raporlar/hata-listesi.md. "AG-.." yazan testler DÜZELTİLMİŞ h
     AG-26 test_surum_karsilastirma, test_exe_olmayan_guncelleme
     AG-27 test_calistirilabilir_isaretlenir        AG-28 test_yonlendirme_izlenmez
     AG-29 test_bozuk_olay_baglantiyi_dusurmez
+AG-30 ve sonrası 0.8.9'da bulundu (orada başarısız); numarası testin açıklamasında yazar.
 Kalanlar bekçidir: bugün geçer, bozulursa haber verir.
 """
 import contextlib
@@ -282,6 +283,15 @@ class TestDinleyici(Taban):
                 p = self.gelen()["_paths"][0]
                 self.assertIn(os.path.basename(p), os.listdir(os.path.dirname(p)))    # gizli akış değil, gerçek dosya
                 self.assertEqual(os.path.splitext(p)[1], os.path.splitext(ad.replace(":gizli", "_gizli"))[1])
+        for ad in ("CON", "con.txt", "NUL.tar.gz", "com1.log", "LPT9", "aux .txt"):
+            with self.subTest(ad=ad):
+                self.assertEqual(m.safe_name(ad), "_" + ad)
+        self.assertEqual([m.safe_name(ad) for ad in ("console.txt", "com.txt")], ["console.txt", "com.txt"])
+
+    def test_emojili_uzun_ad(self):
+        """AG-30: Windows'un sınırı 255 harftir ve emoji iki sayılır; 150 emojili ad yüzünden dosya geri çevriliyordu."""
+        self.assertEqual(yolla(self.port, maskot(files=[{"name": "😀" * 150 + ".png", "size": 3}]), b"abc"), b"ok\n")
+        self.assertTrue(self.gelen()["_paths"][0].endswith("😀.png"))
 
     def test_ic_alanlar_disaridan_gelemez(self):
         """AG-22: "_home" maskotun döneceği adresi belirler; ağdan gelen mesaj bunu yazamamalı."""
@@ -294,6 +304,50 @@ class TestDinleyici(Taban):
         r = self.gelen(3)
         self.assertIsNotNone(r, f"_sent hiç gelmedi: {IPLIK_HATA}")
         self.assertEqual((r["type"], r["ok"]), ("_sent", False))
+
+    def test_beklenmeyen_gonderim_hatasi(self):
+        """AG-31: aynı ağdaki yolda ağ dışı bir hata sonucu yutuyor, maskot kayboluyordu."""
+        self.net.send_mascot(("127.0.0.1", self.port), {"type": {1}}, [], "t1")      # JSON'a çevrilemez: TypeError
+        r = self.gelen(3)
+        self.assertIsNotNone(r, f"_sent hiç gelmedi: {IPLIK_HATA}")
+        self.assertIs(r["ok"], False)
+
+    def test_not_yazilamazsa_dosya_gelir(self):
+        """AG-32: "ok" dendikten sonra kurtarma notu yazılamazsa (disk doldu) inen dosya silinmemeli."""
+        asil = m.json.dump
+
+        def dolu(*a, **k):
+            raise OSError(28, "No space left on device")
+        m.json = types.SimpleNamespace(**{**vars(json), "dump": dolu})
+        try:
+            self.assertEqual(yolla(self.port, maskot(files=[{"name": "a.txt", "size": 3}]), b"abc"), b"ok\n")
+            r = self.gelen()
+        finally:
+            m.json = json
+        self.assertIs(m.json.dump, asil)
+        self.assertIsNotNone(r, "alındı denilen maskot ve dosyası kayboldu")
+        self.assertTrue(os.path.exists(r["_paths"][0]))
+
+    def test_damla_damla_onay(self):
+        """AG-33: "ok" yerine damla damla bayt yollayan, gönderimi en çok 30 sn bekletebilir (16 × 30 sn değil)."""
+        kotu = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(kotu.close)
+
+        def damla():
+            with contextlib.suppress(OSError):
+                c = kotu.accept()[0]
+                for _ in range(12):
+                    c.sendall(b"x")
+                    time.sleep(0.25)
+                c.close()
+        threading.Thread(target=damla, daemon=True).start()
+        asil, t = m.read_line, time.time()
+        m.read_line = lambda c, sinir, sn: asil(c, sinir, sn / 60)      # testte 30 sn yerine 0,5 sn
+        try:
+            self.assertFalse(m.Network.send_direct(kotu.getsockname(), maskot(), []))
+        finally:
+            m.read_line = asil
+        self.assertLess(time.time() - t, 2)
 
     def test_damla_damla_yanit(self):
         """AG-20: yanıtını damla damla veren kişi, öbür kenarın çevrimiçi bilgisini durdurmamalı."""
@@ -409,6 +463,7 @@ class TestUygulama(UygulamaTaban):
                 if not canli:
                     self.app.tick()              # sonraki deneme için yeniden başlat
                 self.assertTrue(canli, f"tick döngüsü durdu: {self.tkhata}")
+                self.assertNotIn("hatası", self.stderr.getvalue())     # döngü hatayı yutup sürse de değer hiç girmemeli
 
     def test_dongu_istisnadan_sonra_surer(self):
         """AG-02"""
@@ -474,6 +529,18 @@ class TestUygulama(UygulamaTaban):
         finally:
             k.CloseHandle(h)
 
+    def test_kilit_kalkinca_ayar_yazilir(self):
+        """AG-34: yazılamayan ayar, dosya serbest kalınca kendiliğinden yazılmalı (sonraki değişikliği beklemeden)."""
+        a = self.ac()
+        asil = os.replace
+        m.os.replace = lambda *x: (_ for _ in ()).throw(PermissionError("kilitli"))
+        try:
+            a.cfg["name"] = "Pıtır"
+            self.assertFalse(m.save_config(self.cfg_yol, a.cfg))
+        finally:
+            m.os.replace = asil
+        self.assertTrue(self.don(6, lambda: "Pıtır" in open(self.cfg_yol, encoding="utf-8").read()), "hiç yeniden denenmedi")
+
     # ---- kendi maskotum
     def test_arkadas_kapaninca_maskot_doner(self):
         """AG-03: maskotum arkadaşımdayken onun programı kapanırsa maskotum bir süre sonra eve dönmeli."""
@@ -513,6 +580,16 @@ class TestUygulama(UygulamaTaban):
         self.assertIs(a.cfg["msg_log"][-1]["ok"], True)
         self.assertFalse([y for y in self.yazi if "gitmedi" in y])
 
+    def test_gitmedi_denen_mesaj_iletilmisse(self):
+        """AG-35: önce "gitmedi" denmiş mesaj söylenip maskot döndüyse (dokunulmamış olsa da) "iletildi" olmalı."""
+        a = self.ac()
+        for goruldu in (False, True):
+            with self.subTest(goruldu=goruldu):
+                mid = a.log_message("out", "Ali", "selam", False)
+                a.receive({**maskot(owner=BEN, said=mid, seen=goruldu), "_from": "127.0.0.1", "_sender": "Ali", "_paths": []})
+                e = a.cfg["msg_log"][-1]
+                self.assertEqual((e["ok"], bool(e.get("seen"))), (True, goruldu))
+
     def test_kaynak_yoksa_dogru_neden(self):
         """AG-23: dosya silinmişse "kişilerinde ekli mi?" denmemeli."""
         a = self.ac()
@@ -534,6 +611,20 @@ class TestUygulama(UygulamaTaban):
         a.cfg["contacts"] = [{"name": "Ali", "addr": f"localhost:{self.port}"}]
         a.apply_peers()
         self.assertTrue(self.don(7, lambda: a.contact_for("127.0.0.1", 5999) == "Ali"))
+
+    def test_kenarda_olmayan_makine_adi(self):
+        """AG-36: makine adıyla eklenen kişi sağa/sola atanmamışsa hiç yoklanmaz, IP'si bilinmez: yine de tanınmalı."""
+        a = self.ac(right=None)
+        a.cfg["contacts"] = [{"name": "Yok", "addr": "olmayan-makine.invalid"}, {"name": "Ali", "addr": "localhost:5050"}]
+        a.apply_peers()
+        self.assertEqual(a.contact_for("127.0.0.1", 5999), "Ali")
+        self.assertIsNone(a.contact_for("10.9.8.7", 5999))
+
+    def test_arkadas_listesinde_bozuk_ad(self):
+        """AG-37: listedeki tek bir bozuk ad, sonraki kişilerin eklenmesini engellememeli."""
+        a = self.ac()
+        a.on_cloud_event({"type": "friends", "friends": {"ece12345": "Ece", "x1": 5, "x2": None, "x3": "Can"}, "at": time.time()})
+        self.assertLessEqual({"Ece", "Can"}, {c["name"] for c in a.cfg["contacts"]})
 
     def test_bozuk_arkadas_listesi_kimseyi_silmez(self):
         """AG-10"""
@@ -638,6 +729,29 @@ class TestKayit(UygulamaTaban):
             json.dump({"server": "http://127.0.0.1:9", "contacts": [{"name": "Ali", "addr": "127.0.0.1:5999"}], "autostart": False,
                        "sounds": False, "claude_jump": False, **ek}, f)
         self.yeniden_ac()
+
+    def test_acilista_kilitli_ayar(self):
+        """AG-38: ayar dosyası açılışta bir an kilitliyse program açılmalı; kilit sürerse boş ayarla üstüne yazmamalı."""
+        yol, kez = self.dosya("config.json", json.dumps({"contacts": [{"name": "Ali", "addr": "1.2.3.4"}]}).encode()), []
+
+        def ac(y, *a, **k):
+            if y == yol and len(kez) < sinir:
+                kez.append(1)
+                raise PermissionError("kilitli")
+            return open(y, *a, **k)
+        m.open = ac
+        self.addCleanup(lambda: delattr(m, "open"))
+        sinir = 1
+        self.assertEqual([c["name"] for c in m.load_config(yol)["contacts"]], ["Ali"])
+        sinir = 99
+        m.time = types.SimpleNamespace(**{**vars(time), "sleep": lambda sn: None})
+        try:
+            with self.assertRaises(OSError):
+                m.load_config(yol)
+        finally:
+            m.time = time
+        with open(yol, encoding="utf-8") as f:
+            self.assertIn("Ali", f.read())
 
     def test_bozuk_ayar_dosyasi_yedeklenir(self):
         yol = self.dosya("config.json", b'{"contacts": [{"na')
@@ -758,6 +872,11 @@ class TestBulut(Taban):
         self.olay([("..\\..\\a.txt", 3)])
         r = self.al()
         self.assertEqual([os.path.basename(p) for p in r["paths"]], ["a.txt"])
+
+    def test_ic_alanlar_buluttan_da_gelemez(self):
+        """AG-22: aynı kural internet yolunda da geçerli."""
+        self.c._event({"type": "mascot", "msgId": "3" * 32, "from": "ece12345", "msg": maskot(_home=["10.1.2.3", 80], _paths=["C:/x"])})
+        self.assertFalse([k for k in self.al()["ev"]["msg"] if k.startswith("_")])
 
     def test_ayni_olay_iki_kez(self):
         """AG-19"""
@@ -887,6 +1006,33 @@ class TestYardimcilar(Taban):
                 setattr(a, ad, types.MethodType(getattr(m.App, ad), a))
         yol = a.save_files([self.dosya("kur.exe", b"MZ")])[0][0]
         self.assertTrue(os.path.exists(yol + ":Zone.Identifier"))
+
+    def kaydet(self, *yollar):
+        """Dosyaları gerçek save_files ile kaydeder; "internetten geldi" işareti olanların adları."""
+        a = types.SimpleNamespace(downloads=os.path.join(self.klasor, "inen"))
+        saved, failed = m.App.save_files(a, yollar)
+        self.assertEqual(failed, [])
+        tum = [os.path.join(b, f) for s in saved for b, _, fs in os.walk(s) for f in fs] + [s for s in saved if os.path.isfile(s)]
+        return {os.path.basename(p) for p in tum if os.path.exists(p + ":Zone.Identifier")}
+
+    def test_klasordeki_program_da_isaretlenir(self):
+        """AG-27: klasörle gelen program da işaretlenmeli."""
+        z = os.path.join(self.klasor, "Oyun.zip")
+        with zipfile.ZipFile(z, "w") as f:
+            f.writestr("oku.txt", "x")
+            f.writestr("alt/kur.exe", "MZ")
+        m.RECEIVED_FOLDERS.add(z)
+        self.assertEqual(self.kaydet(z), {"kur.exe"})
+
+    def test_arsiv_ve_kisayol_isaretlenir(self):
+        """AG-39: arşiv işaretlenmezse içinden çıkan program da uyarısız açılır; web dışı .url program çalıştırabilir."""
+        bozuk = self.dosya("Klasör.zip", b"PK bozuk")
+        m.RECEIVED_FOLDERS.add(bozuk)                          # açılamayan klasör: zip olarak kaydedilir
+        self.assertEqual(self.kaydet(
+            self.dosya("oyun.zip"), self.dosya("oyun.RAR"), self.dosya("a.py"), self.dosya("b.msp"), self.dosya("foto.jpg"),
+            self.dosya("kotu.url", b"[InternetShortcut]\nURL=file:///C:/x.exe\n"), bozuk,
+            self.dosya("site.url", b"[InternetShortcut]\nURL=https://x.com/\n")),
+            {"oyun.zip", "oyun.RAR", "a.py", "b.msp", "kotu.url", "Klasör.zip"})
 
 
 def yan_yana():
