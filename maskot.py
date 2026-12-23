@@ -883,6 +883,11 @@ def load_config(path):
     if not isinstance(cfg.get("id"), str) or not cfg["id"]:        # bu kurulumun maskotunu tanımak için
         cfg["id"] = uuid.uuid4().hex
         changed = True
+    if not isinstance(cfg.get("cloud_id"), str) or not cfg["cloud_id"]:
+        # sunucudaki kimliğim. Eskiden "id" ile aynıydı: "id" her maskotla (owner) gider, hiç internete çıkmamış birininki
+        # sunucuda başkası tarafından sahiplenilebilirdi. Eski kurulumun kimliği (ve eşleşmeleri) değişmez.
+        cfg["cloud_id"] = uuid.uuid4().hex if changed else cfg["id"]
+        changed = True
     if not isinstance(cfg.get("token"), str) or not cfg["token"]:  # sunucuda bu kurulumun gizli anahtarı (paylaşılmaz)
         cfg["token"] = uuid.uuid4().hex + uuid.uuid4().hex
         changed = True
@@ -1576,7 +1581,7 @@ class Cloud:
     def __init__(self, cfg, port, inbox):
         server = cfg.get("server")
         self.url = (server if isinstance(server, str) and server else CLOUD_URL).rstrip("/")
-        self.id, self.token = cfg["id"], cfg["token"]
+        self.id, self.token = cfg.get("cloud_id") or cfg["id"], cfg["token"]
         self.port, self.inbox = port, inbox
         self.name = str(cfg.get("my_name") or os.environ.get("USERNAME") or socket.gethostname())[:40]
         self.connected = False
@@ -1671,6 +1676,9 @@ class Cloud:
                             self._event(clean(json.loads(text)), asked)
                         except Exception as e:       # bozuk tek bir olay bağlantıyı koparmasın
                             print("olay işlenemedi:", repr(e), file=sys.stderr)
+            except websocket.WebSocketBadStatusException as e:
+                if e.status_code == 403:             # bu kimlik sunucuda başkasının
+                    self.inbox.put({"type": "_cloud", "ev": {"type": "denied"}})
             except Exception:
                 pass
             finally:
@@ -3773,6 +3781,10 @@ class App:
             name = self.remove_cloud_contact(ev["id"])
             if name:
                 self.toast(self.own, f"{name} eşleşmeyi kaldırdı", 4000)
+        elif t == "denied":                      # kimliğimi sunucuda başkası almış: hiç eşleşmem yoksa yenisiyle bağlan
+            if self.cloud.id == self.cfg["id"] and not any(c.get("cloud") for c in self.cfg["contacts"]):
+                self.cfg["cloud_id"] = self.cloud.id = uuid.uuid4().hex
+                save_config(self.cfg_path, self.cfg)
         elif t == "friends":                     # bağlanınca: kapalıyken olanları eşitle
             server = ev.get("friends")
             if not isinstance(server, dict):     # bozuk yanıt: kimseyi silme
@@ -4169,8 +4181,9 @@ class App:
                "v": PROTOCOL_VERSION, "app": APP_VERSION, "color": m.color,
                # kendi çizimi sadece bu bilgisayarda: karşıya aksesuarsız gider
                "hat": DEFAULT_HAT if m.hat.startswith(OWN_PREFIX) else m.hat, "mname": m.mname,      # 0.8: aksesuar ve ad (karşıda da görünür)
-               "cloud": self.cfg["id"],           # internet kişisiysem dönüş adresim
                "sid": token}                      # 0.8.9: bu gidişin kimliği (iki kez gelirse karşısı anlasın)
+        if isinstance(addr, str):
+            msg["cloud"] = self.cloud.id          # internet kişisine: aynı ağdan doğrudan giderse dönüş adresim
         msg.update(extra or {})
         c = self.contact_by_cloud(addr) if isinstance(addr, str) else None
         m.trip = m.say_to["name"] if m.say_to else c["name"] if c else self.cfg.get(side)

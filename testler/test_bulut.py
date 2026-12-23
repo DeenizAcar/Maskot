@@ -186,9 +186,9 @@ def bekle(kosul, sn=10):
 
 
 class PC:
-    def __init__(self, url, surum, ad):
+    def __init__(self, url, surum, ad, kimlik=None):
         self.mk, self.ad, self.surum = modul(surum), ad, surum
-        self.cfg = {"server": url, "id": uuid.uuid4().hex, "token": uuid.uuid4().hex * 2, "my_name": ad}
+        self.cfg = {"server": url, "id": uuid.uuid4().hex, "cloud_id": kimlik or uuid.uuid4().hex, "token": uuid.uuid4().hex * 2, "my_name": ad}
         self.kutu, self.gelen = queue.Queue(), []
         self.c = self.mk.Cloud(self.cfg, 5999, self.kutu)
         self.id = getattr(self.c, "id", None) or self.cfg["id"]
@@ -464,6 +464,24 @@ class Ortak:
         self.assertEqual(listeler()[-1], {b.id: "Ayşe"})
         self.assertEqual(any(y == "/friends" for _, y, _ in k.gecen), self.KAYNAK != "yeni")
 
+    def test_kimligi_baskasi_almis(self):
+        """SU-43: kimliğimi sunucuda başkası sahiplenmişse (403) istemci bunu öğrenir."""
+        self.sirayla(self.kimlik_alinmis, ("yeni", "Android"))
+
+    def kimlik_alinmis(self, surum):
+        kim = uuid.uuid4().hex
+        r = urllib.request.Request(self.url + "/friends", headers={"X-Id": kim, "X-Token": "h" * 32})
+        self.assertEqual(urllib.request.urlopen(r).status, 200)          # hırsız önce davrandı
+        if surum == "Android":
+            d = tempfile.mkdtemp(dir=ANA)
+            with open(os.path.join(d, "config.json"), "w") as f:
+                json.dump({"id": kim, "token": "b" * 32}, f)             # eski kurulumun ayarı: cloud_id yok
+            a = Android(self.url, surum, "Ali", d)
+        else:
+            a = PC(self.url, surum, "Ali", kim)
+        self.assertEqual(a.id, kim, "eski kurulumun kimliği değişti")
+        self.assertTrue(bekle(lambda: any(e["ev"]["type"] == "denied" for e in list(a.gelen) if "ev" in e), 15))
+
     def sirayla(self, f, surumler):
         """Verilen istemcilerin her biriyle, yan yana."""
         hata, isler = {}, []
@@ -482,6 +500,38 @@ class Ortak:
         self.assertEqual(hata, {})
 
 
+class TestKimlik(unittest.TestCase):
+    """SU-43: sunucudaki kimlik, her maskotla giden "owner"dan ayrı (sunucu gerekmez)."""
+    def ayar(self, **o):
+        yol = os.path.join(tempfile.mkdtemp(dir=ANA), "config.json")
+        if o:
+            with open(yol, "w") as f:
+                json.dump(o, f)
+        cfg = modul("yeni").load_config(yol)
+        with open(yol, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["cloud_id"], cfg["cloud_id"], "kaydedilmedi")
+        return yol, cfg
+
+    def test_yeni_ve_eski_kurulum(self):
+        yol, cfg = self.ayar()
+        self.assertNotEqual(cfg["cloud_id"], cfg["id"])
+        self.assertEqual(modul("yeni").load_config(yol)["cloud_id"], cfg["cloud_id"])
+        self.assertEqual(self.ayar(id="e" * 32, token="t" * 64)[1]["cloud_id"], "e" * 32, "eski kurulumun eşleşmeleri kaybolurdu")
+
+    def test_alinmis_kimlik_yenilenir(self):
+        from types import SimpleNamespace as N
+        mk = modul("yeni")
+        for kisi, degisir in (([], True), ([{"name": "Ece", "cloud": "ece12345"}], False)):
+            yol, cfg = self.ayar(id="e" * 32, token="t" * 64, contacts=kisi)
+            app = N(cfg=cfg, cfg_path=yol, cloud=N(id=cfg["cloud_id"]), update_edges=lambda: None, settings=None, own=None)
+            try:
+                mk.App.on_cloud_event(app, {"type": "denied"})
+            except AttributeError as e:
+                print(e)
+            self.assertEqual(app.cloud.id != "e" * 32, degisir)
+            self.assertEqual(mk.load_config(yol)["cloud_id"], app.cloud.id)
+
+
 class TestYeni(Ortak, unittest.TestCase):
     KAYNAK, PORT = "yeni", 8790
 
@@ -495,7 +545,7 @@ if __name__ == "__main__":
         akis.reconfigure(encoding="utf-8", errors="replace")
     if len(sys.argv) == 1:                     # iki sunucu yan yana, ayrı süreçlerde
         surec = [subprocess.Popen([sys.executable, os.path.abspath(__file__), s], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                 for s in ("TestYeni", "TestCanlininKopyasi")]
+                 for s in ("TestYeni", "TestCanlininKopyasi", "TestKimlik")]
         for p in surec:
             print(p.communicate()[0].decode("utf-8", "replace"))
         kapat()

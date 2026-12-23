@@ -412,7 +412,7 @@ export class User extends DurableObject {
       msg.files = files;
       if (JSON.stringify(msg).length > MAX_MSG) return err("mesaj çok uzun", 413);
       const msgId = crypto.randomUUID().replace(/-/g, "");
-      const r = await call(userStub(this.env, to), "/_/begin", { from: me, msgId, msg });
+      const r = await call(userStub(this.env, to), "/_/begin", { from: me, msgId, msg, net: netKey(req.headers.get("X-Ip"), 3) });
       if (r.status !== 200) return json({ error: r.data.error || "ulaşılamadı" }, 409);
       await this.ctx.storage.put(`out:${msgId}`, { to, at: Date.now() });
       await this.ensureAlarm();

@@ -223,7 +223,7 @@ class Protokol(unittest.TestCase):
     def pc_yazan(self):
         g = self.pc_govde("_launch")
         i = g.index('msg = {"type": "mascot"')
-        return set(re.findall(r'"(\w+)":', g[i:g.index("msg.update", i)])) | {"files"}
+        return set(re.findall(r'"(\w+)":', g[i:g.index("msg.update", i)].replace('msg["cloud"] =', '"cloud":'))) | {"files"}
 
     def kt_yazan(self):
         s = KT["MascotService.kt"]

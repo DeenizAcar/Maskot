@@ -33,7 +33,7 @@ public class Kosu {
         taban.setAccessible(true);
         taban.set(c, a[0]);
         c.start();
-        yaz(new JSONObject(Map.of("tur", "hazir", "id", cfg.getId())));
+        yaz(new JSONObject(Map.of("tur", "hazir", "id", cfg.getCloudId())));
         BufferedReader gir = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         for (String s; (s = gir.readLine()) != null; ) {
             JSONObject k = new JSONObject(s);

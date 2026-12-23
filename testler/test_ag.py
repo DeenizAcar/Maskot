@@ -804,6 +804,7 @@ class TestBulut(Taban):
             def close(self):
                 kapandi.append(1)
             settimeout = send = lambda self, x: None
+            getheaders = lambda self: {}
         self.b.kural["/friends"] = lambda i: i.yanit({"friends": {}})
         m.websocket = types.SimpleNamespace(create_connection=lambda *a, **k: Ws(), WebSocketTimeoutException=Zaman)
         eski = sys.modules.get("websocket")

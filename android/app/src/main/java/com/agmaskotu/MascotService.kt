@@ -484,6 +484,10 @@ class MascotService : Service() {
         when (ev.optString("type")) {
             "paired" -> toast("${addCloudContact(ev.optString("id"), ev.optString("name"))} ile eşleştik!")
             "unpaired" -> removeCloudContact(ev.optString("id"))?.let { toast("$it eşleşmeyi kaldırdı") }
+            "denied" -> if (cfg.cloudId == cfg.id && cfg.contacts.none { it.cloud != null }) {
+                cfg.cloudId = UUID.randomUUID().toString().replace("-", "")     // kimliğimi başkası almış, eşleşmem de yok: yenisiyle bağlan
+                cfg.save()
+            }
             "friends" -> {                        // bağlanınca: kapalıyken olanları eşitle
                 val server = ev.optJSONObject("friends") ?: JSONObject()
                 val at = ev.optLong("at")
@@ -616,10 +620,10 @@ class MascotService : Service() {
         val msg = JSONObject().put("type", "mascot").put("owner", m.owner).put("port", cfg.port)
             .put("y", yr.toDouble()).put("vx", (vx / k).toDouble()).put("vy", (vy / k).toDouble())
             .put("v", Ver.PROTOCOL).put("app", Ver.APP).put("color", m.color)
-            .put("cloud", cfg.id)                      // internet kişisiysem dönüş adresim
             .put("hat", m.hat).put("mname", m.mname)   // 0.8: aksesuar ve ad
         val sid = UUID.randomUUID().toString().replace("-", "")
         msg.put("sid", sid)                        // 0.8.9: bu gidişin kimliği (iki kez gelirse karşısı anlasın)
+        if (cloudId != null) msg.put("cloud", cfg.cloudId)       // internet kişisine: aynı ağdan doğrudan giderse dönüş adresim
         if (say != null) msg.put("say", say.text).put("say_id", say.mid)
         if (returning && m.sayId.isNotEmpty()) msg.put("said", m.sayId).put("seen", m.saySeen)   // 0.8.7: görüldü mü
         val who = (if (cloudId != null) cfg.contactByCloud(cloudId)?.name else cfg.contactBySide(side)?.name) ?: "Arkadaşın"

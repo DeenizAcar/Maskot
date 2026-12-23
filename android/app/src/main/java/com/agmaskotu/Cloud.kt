@@ -73,7 +73,7 @@ class Cloud(
 
     private fun HttpURLConnection.auth() {
         instanceFollowRedirects = false           // gizli anahtar başka adrese gitmesin
-        setRequestProperty("X-Id", cfg.id)
+        setRequestProperty("X-Id", cfg.cloudId)
         setRequestProperty("X-Token", cfg.token)
         setRequestProperty("User-Agent", "AgMaskotu/${Ver.APP} (Android)")
         connectTimeout = 15000
@@ -159,10 +159,11 @@ class Cloud(
         val key = Base64.encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP)
         val req = "GET /ws HTTP/1.1\r\nHost: ${url.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
             "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n" +
-            "X-Id: ${cfg.id}\r\nX-Token: ${cfg.token}\r\nUser-Agent: AgMaskotu/${Ver.APP} (Android)\r\n" +
+            "X-Id: ${cfg.cloudId}\r\nX-Token: ${cfg.token}\r\nUser-Agent: AgMaskotu/${Ver.APP} (Android)\r\n" +
             "X-Name: ${URLEncoder.encode(name, "UTF-8").replace("+", "%20")}\r\nX-Lan: ${lanAddr()}\r\nX-Proto: 2\r\n\r\n"
         out.write(req.toByteArray()); out.flush()
         val status = Net.readLine(inp)?.trim() ?: throw EOFException()
+        if (status.contains(" 403")) main.post { onEvent(JSONObject().put("type", "denied")) }     // bu kimlik sunucuda başkasının
         if (!status.contains(" 101")) throw IOException("el sıkışma reddedildi: $status")
         var server = 1
         while (true) {
