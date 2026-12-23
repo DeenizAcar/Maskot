@@ -5410,6 +5410,189 @@ class QuickBox:
         return True
 
 
+def claude_settings_path():
+    return os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude"),
+                        "settings.json")
+
+
+def git_bash():
+    """Claude Code'un komutları çalıştırdığı Git Bash; yoksa None (o zaman PowerShell kullanır)."""
+    git = shutil.which("git")
+    near = [os.path.dirname(os.path.dirname(git))] if git else []
+    folders = near + [os.path.join(os.environ[v], "Git") for v in ("PROGRAMFILES", "PROGRAMFILES(X86)") if v in os.environ]
+    paths = [os.environ.get("CLAUDE_CODE_GIT_BASH_PATH", "")] + [os.path.join(f, "bin", "bash.exe") for f in folders]
+    return next((p for p in paths if p and os.path.isfile(p)), None)
+
+
+class ClaudeNews:
+    """Claude Code işini bitirince (ya da izin bekleyince) maskot haber verir (Y-22). Claude Code'un "hook"u
+    haberi küçük bir dosyaya yazar; maskot saniyede bir o dosyaya bakar, okur ve siler. Program kapalıysa
+    hook sessizce geçer. Hook yalnızca kullanıcı onaylayınca kurulur, var olan hook'lara dokunulmaz."""
+    EVENTS = ("Stop", "Notification")
+    WAITING = ("permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input")
+
+    def __init__(self, app):
+        self.app, self.next, self.tries = app, 0, 0
+        self.path = os.path.join(os.path.dirname(os.path.abspath(app.cfg_path)), "claude-haber.json")
+        self.pending, self.count = None, 0             # söylenecek haber (en sonuncusu) ve kaç haber biriktiği
+        self.drop()                                    # program kapalıyken gelmiş eski haber
+
+    def drop(self):
+        try:
+            os.remove(self.path)
+        except OSError:
+            pass
+
+    # ---- hook'u kurma ve kaldırma
+    def command(self):
+        path = self.path.replace(os.sep, "/")
+        if git_bash():
+            return "{ cat > '" + path.replace("'", "'\\''") + "'; } 2>/dev/null || true"
+        return "try { $input | Set-Content -Encoding utf8 -LiteralPath '" + path.replace("'", "''") + "' } catch {}; exit 0"
+
+    def handler(self):
+        h = {"type": "command", "command": self.command(), "async": True, "timeout": 10}
+        return h if git_bash() else {**h, "shell": "powershell"}
+
+    @staticmethod
+    def read():
+        """Claude Code ayarları. Okunamıyorsa ya da biçimi beklendiği gibi değilse ValueError."""
+        path = claude_settings_path()
+        if not os.path.exists(path):
+            return {}
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+        hooks = data.get("hooks", {}) if isinstance(data, dict) else None
+        if not isinstance(hooks, dict) or not all(isinstance(hooks.get(e, []), list) for e in ClaudeNews.EVENTS):
+            raise ValueError("beklenmeyen biçim")
+        return data
+
+    @staticmethod
+    def write(data):
+        path = os.path.realpath(claude_settings_path())
+        if os.path.exists(path):
+            shutil.copy2(path, path + ".maskot-yedek")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".maskot-tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, path)
+
+    def ours(self, h):
+        name = self.path.replace(os.sep, "/").replace("'", "")
+        return isinstance(h, dict) and name in str(h.get("command", "")).replace("'\\''", "").replace("'", "")
+
+    def without(self, data):
+        """Bizim eklediklerimiz çıkarılmış hâli; başkasının hiçbir satırı değişmez."""
+        data = copy.deepcopy(data)
+        hooks = data.get("hooks", {})
+        for e in self.EVENTS:
+            groups = []
+            for g in hooks.get(e, []):
+                if isinstance(g, dict) and isinstance(g.get("hooks"), list) and any(map(self.ours, g["hooks"])):
+                    g["hooks"] = [h for h in g["hooks"] if not self.ours(h)]
+                    if not g["hooks"]:
+                        continue
+                groups.append(g)
+            if e in hooks and not groups and hooks[e]:
+                del hooks[e]
+            elif e in hooks:
+                hooks[e] = groups
+        if "hooks" in data and not hooks:
+            del data["hooks"]
+        return data
+
+    def installed(self):
+        try:
+            data = self.read()
+            return data != self.without(data)
+        except (OSError, ValueError):
+            return False
+
+    def install(self, parent):
+        try:
+            self.read()
+            new = {e: [{"hooks": [self.handler()]}] for e in self.EVENTS}
+            shown = "\n".join(f'"{e}": {json.dumps(v[0], ensure_ascii=False)}' for e, v in new.items())
+            path = claude_settings_path()
+            if not ask(parent, "Claude habercisi", "Claude Code işini bitirince ya da senden izin bekleyince maskot "
+                       f"zıplayıp haber verir. Bunun için şu dosyaya:\n{path}\n\n\"hooks\" bölümüne şunlar eklenecek:\n\n"
+                       f"{shown}\n\nVar olan hook'ların ve ayarların değişmez; dosyanın önceki hâli "
+                       "settings.json.maskot-yedek olarak saklanır. Buradan istediğin an kaldırabilirsin.", "Ekle", "Vazgeç"):
+                return
+            data = self.without(self.read())           # soru açıkken dosya değişmiş olabilir: yeniden oku
+            hooks = data.setdefault("hooks", {})
+            for e, groups in new.items():
+                hooks.setdefault(e, []).extend(groups)
+            self.write(data)
+        except (OSError, ValueError) as e:
+            self.failed(parent, e)
+
+    def uninstall(self, parent):
+        try:
+            if ask(parent, "Claude habercisi", "Maskotun Claude Code ayarlarına eklediği iki hook silinsin mi?\n"
+                   "Öbür hook'ların ve ayarların kalır.", "Sil", "Vazgeç"):
+                self.write(self.without(self.read()))
+        except (OSError, ValueError) as e:
+            self.failed(parent, e)
+
+    @staticmethod
+    def failed(parent, e):
+        messagebox.showerror("Claude habercisi", f"{claude_settings_path()}\n\nbu dosya okunamadı ya da yazılamadı, "
+                             f"hiçbir şey değiştirilmedi:\n{e}", parent=parent)
+
+    # ---- haberler
+    def step(self):
+        now = time.time()
+        if now >= self.next:
+            self.next = now + 1
+            if os.path.exists(self.path):
+                self.fetch()
+        if self.pending:
+            self.tell()
+
+    def fetch(self):
+        try:
+            with open(self.path, encoding="utf-8-sig", errors="replace") as f:
+                data = json.load(f)
+        except (OSError, ValueError):                  # daha yazılıyor olabilir: birkaç saniye bekle
+            self.tries += 1
+            if self.tries > 5:
+                self.tries = 0
+                self.drop()
+            return
+        self.tries = 0
+        self.drop()
+        if not isinstance(data, dict):
+            return
+        if data.get("hook_event_name") == "Stop":
+            text = "Claude işini bitirdi"
+        elif data.get("notification_type") in self.WAITING:
+            text = "Claude senden cevap bekliyor"
+        else:
+            return
+        folder = os.path.basename(str(data.get("cwd") or "").replace("\\", "/").rstrip("/"))
+        self.pending, self.count = text + (f"  ·  {folder[:40]}" if folder else ""), self.count + 1
+
+    def tell(self):
+        a, o = self.app, self.app.own
+        if a.extras.quiet() or a.fs_hidden or (not o.away and (o.dragging or o.scripted or o.rocket or o.say_to)):
+            return
+        text = self.pending + (f"  ({self.count} haber)" if self.count > 1 else "")
+        self.pending, self.count = None, 0
+        a.sound("mesaj")
+        if o.away:                                     # maskot gezmede: yazı ana ekranın sağ altında çıkar
+            _, _, r, b = a.primary
+            a.toast_at(r, b, text, 6000)
+            return
+        if not o.busy and o.on_ground():
+            o.vy = -13
+            a.root.after(900, lambda: o.on_ground() and not (o.busy or o.dragging or o.away) and setattr(o, "vy", -9))
+            a.wake()
+        a.toast(o, text, 6000)
+
+
 class Extras:
     """App'in yeni özellikleri: tıklama, döngüdeki küçük işler, çıkış denetimi."""
 
@@ -5418,6 +5601,7 @@ class Extras:
         self.quick = None             # açık hızlı mesaj kutusu
         self.click_timer = None
         self.held = [dict(h, paths=[]) for h in app.cfg["quiet_held"]]     # sessizken gelenler, geliş sırasıyla
+        self.news = ClaudeNews(app)
 
     # ---- App'ten gelen çağrılar
     def windows(self):
@@ -5431,6 +5615,7 @@ class Extras:
             self.quiet_end()
         if self.held:
             self.show_held()
+        self.news.step()
 
     def idle(self):
         """Program yeniden başlayabilir mi (yarım kalan bir şey yok)?"""
@@ -5578,6 +5763,29 @@ class ExtraPage:
         self.quiet_row = tk.Frame(p, bg=UI_BG)
         self.quiet_row.pack(fill="x", pady=(8, 0))
         self.draw_quiet()
+
+        settings.section(p, "Claude habercisi", "Claude Code işini bitirince ya da senden izin bekleyince maskot zıplayıp "
+                                                "haber verir. Kurmadan önce ne ekleneceğini gösterir.")
+        self.news_row = tk.Frame(p, bg=UI_BG)
+        self.news_row.pack(fill="x", pady=(8, 0))
+        self.draw_news()
+
+    def draw_news(self):
+        for w in self.news_row.winfo_children():
+            w.destroy()
+        news = self.app.extras.news
+
+        def do(fn):
+            fn(self.s.win)
+            self.draw_news()
+        if news.installed():
+            tk.Label(self.news_row, text="● Kurulu", bg=UI_BG, fg=UI_OK, font=UI_FONT).pack(side="left", padx=(0, 10))
+            ui_button(self.news_row, "Kaldır…", lambda: do(news.uninstall)).pack(side="left")
+        elif os.path.isdir(os.path.dirname(claude_settings_path())):
+            ui_button(self.news_row, "Kur…", lambda: do(news.install)).pack(side="left")
+        else:
+            tk.Label(self.news_row, text="Bu bilgisayarda Claude Code bulunamadı.", bg=UI_BG, fg=UI_MUTED,
+                     font=UI_FONT).pack(side="left")
 
     def draw_quiet(self):
         for w in self.quiet_row.winfo_children():

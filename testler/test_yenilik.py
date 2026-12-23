@@ -262,5 +262,133 @@ class Y05RahatsizEtme(Temel):
             self.assertFalse(self.app.extras.quiet(), deger)
 
 
+class Y22ClaudeHabercisi(Temel):
+    def ac(self, var=None, **k):
+        d = tempfile.mkdtemp(prefix="maskot_claude_")
+        self.addCleanup(ta.shutil.rmtree, d, True)
+        self.ayar = os.path.join(d, "settings.json")
+        if var is not None:
+            with open(self.ayar, "w", encoding="utf-8") as f:
+                f.write(var if isinstance(var, str) else json.dumps(var, ensure_ascii=False))
+        r = super().ac(**k)
+        self.M.claude_settings_path = lambda: self.ayar
+        self.haber = self.app.extras.news.path
+        self.yazilar = []
+        self.app.toast = lambda m, yazi, ms=0: self.yazilar.append(yazi)
+        self.ilerle(2)
+        return r
+
+    def oku(self):
+        with open(self.ayar, encoding="utf-8") as f:
+            return json.load(f)
+
+    def gelsin_haber(self, **veri):
+        with open(self.haber, "w", encoding="utf-8") as f:
+            json.dump(veri, f)
+
+    VAR = {"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "benim.exe"}]}],
+                                      "PreToolUse": [{"matcher": "Bash", "hooks": []}]}, "ğ": "ü"}
+
+    def test_kur_ve_kaldir_eskileri_korur(self):
+        self.ac(self.VAR)
+        n = self.app.extras.news
+        self.assertFalse(n.installed())
+        n.install(self.kok)
+        self.assertIn(n.command(), self.sorulan[0], "eklenecek komut önceden gösterilmeli")
+        self.assertIn(self.ayar, self.sorulan[0])
+        c = self.oku()
+        self.assertTrue(n.installed())
+        self.assertEqual(c["hooks"]["Stop"][0], self.VAR["hooks"]["Stop"][0])
+        self.assertEqual((len(c["hooks"]["Stop"]), len(c["hooks"]["Notification"])), (2, 1))
+        self.assertEqual((c["model"], c["ğ"], c["hooks"]["PreToolUse"]), ("opus", "ü", self.VAR["hooks"]["PreToolUse"]))
+        with open(self.ayar + ".maskot-yedek", encoding="utf-8") as f:
+            self.assertEqual(json.load(f), self.VAR)
+        n.install(self.kok)                                     # iki kez kurulmaz
+        self.assertEqual(len(self.oku()["hooks"]["Stop"]), 2)
+        n.uninstall(self.kok)
+        self.assertEqual(self.oku(), self.VAR)
+
+    def test_vazgecince_dokunmaz(self):
+        self.ac(self.VAR)
+        self.cevap = False
+        self.app.extras.news.install(self.kok)
+        self.assertEqual(self.oku(), self.VAR)
+        self.assertFalse(os.path.exists(self.ayar + ".maskot-yedek"))
+
+    def test_dosya_yoksa_olusur(self):
+        self.ac()
+        self.app.extras.news.install(self.kok)
+        self.assertEqual(list(self.oku()), ["hooks"])
+        self.app.extras.news.uninstall(self.kok)
+        self.assertEqual(self.oku(), {})
+
+    def test_bozuk_dosyaya_dokunmaz(self):
+        for bozuk in ("{ // not\n}", "[]", '{"hooks": []}', '{"hooks": {"Stop": {}}}'):
+            self.ac(bozuk)
+            self.app.extras.news.install(self.kok)
+            with open(self.ayar, encoding="utf-8") as f:
+                self.assertEqual(f.read(), bozuk)
+            self.assertTrue(self.uyarilar)
+
+    def test_komut_gercekten_calisir(self):
+        """Kurulan komut, Claude Code'un kullandığı kabukta girdiyi haber dosyasına yazar ve hep 0 döner."""
+        import subprocess
+        self.ac()
+        kabuk = self.M.git_bash()
+        if not kabuk:
+            self.skipTest("Git Bash yok")
+        komut = self.app.extras.news.command()
+        r = subprocess.run([kabuk, "-c", komut], input='{"hook_event_name": "Stop", "cwd": "C:/x/Deneme"}'.encode(), capture_output=True)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"", b""))
+        self.ilerle(3)
+        self.assertEqual(self.yazilar, ["Claude işini bitirdi  ·  Deneme"])
+        ta.shutil.rmtree(os.path.dirname(self.haber))            # maskot kaldırılmış: hata vermeden geçmeli
+        r = subprocess.run([kabuk, "-c", komut], input=b"{}", capture_output=True)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"", b""))
+
+    def test_haber_ziplatir_ve_silinir(self):
+        self.ac()
+        self.gelsin_haber(hook_event_name="Stop", cwd="C:\\GitHub\\Maskot", last_assistant_message="gizli")
+        self.ilerle(3, dek=lambda: self.yazilar)
+        self.assertLess(self.own.vy, 0)
+        self.assertEqual(self.yazilar, ["Claude işini bitirdi  ·  Maskot"])
+        self.assertFalse(os.path.exists(self.haber))
+
+    def test_yalniz_kullaniciyi_bekleyen_bildirim(self):
+        self.ac()
+        for tur, beklenen in (("auth_success", 0), ("idle_prompt", 0), ("permission_prompt", 1)):
+            self.gelsin_haber(hook_event_name="Notification", notification_type=tur, cwd="C:/a/b")
+            self.ilerle(3)
+            self.assertEqual(len(self.yazilar), beklenen, tur)
+        self.assertIn("bekliyor", self.yazilar[0])
+
+    def test_sessizde_bekler(self):
+        self.ac()
+        self.app.extras.quiet_for(30)
+        self.yazilar.clear()
+        for _ in range(2):
+            self.gelsin_haber(hook_event_name="Stop", cwd="C:/a/b")
+            self.ilerle(3)
+        self.assertEqual(self.yazilar, [])
+        self.ilerle(1800)
+        self.assertEqual([y for y in self.yazilar if "Claude" in y], ["Claude işini bitirdi  ·  b  (2 haber)"])
+
+    def test_bozuk_haber(self):
+        self.ac()
+        for veri in ("", "{", "[1]", '{"cwd": 5, "hook_event_name": "Stop"}'):
+            with open(self.haber, "w") as f:
+                f.write(veri)
+            self.ilerle(12)
+            self.assertFalse(os.path.exists(self.haber), veri)
+        self.assertEqual(self.hatalar, [])
+        self.assertTrue(self.canli())
+
+    def test_eski_haber_acilista_atilir(self):
+        self.ac()
+        self.gelsin_haber(hook_event_name="Stop", cwd="C:/a/b")
+        self.M.ClaudeNews(self.app)
+        self.assertFalse(os.path.exists(self.haber))
+
+
 if __name__ == "__main__":
     unittest.main()
