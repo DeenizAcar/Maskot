@@ -486,6 +486,75 @@ class Y07PanodanYedirme(Temel):
         self.assertEqual([son[i:i + 3] for i in range(0, 80, 4)], [px[i:i + 3] for i in range(0, 80, 4)])
 
 
+class Y09SonGelenler(Temel):
+    def bekle(self, kosul):
+        for _ in range(150):
+            self.ilerle(0.3)
+            if kosul():
+                return
+            time.sleep(0.02)
+        self.fail("olmadı")
+
+    def test_gelen_dosya_listeye_yazilir(self):
+        self.ac()
+        self.gelsin(_paths=[self.dosya("resim.txt", gelen=True)])
+        self.bekle(lambda: self.app.cfg["inbox_log"])
+        e, = self.app.cfg["inbox_log"]
+        self.assertEqual((e["who"], os.path.basename(e["path"])), ("Ali", "resim.txt"))
+        self.assertEqual(e["path"], os.path.join(self.indirilen, "resim.txt"))
+        with open(self.app.cfg_path, encoding="utf-8") as f:
+            self.assertEqual(len(json.load(f)["inbox_log"]), 1)
+        self.assertEqual(self.M.SENT_BY, {})
+
+    def ornek(self, *adlar):
+        os.makedirs(self.indirilen, exist_ok=True)
+        yollar = [os.path.join(self.indirilen, a) for a in adlar]
+        for y in yollar:
+            with open(y, "w") as f:
+                f.write("x")
+        self.app.extras.log_saved(yollar)
+        return yollar
+
+    def test_acma(self):
+        """Belge açılır; program çalıştırabilen tür yalnızca klasöründe gösterilir."""
+        self.ac()
+        acilan, gosterilen = [], []
+        self.M.os.startfile = acilan.append
+        self.M.subprocess.Popen = lambda a, **k: gosterilen.append(a[-1])
+        belge, prog, kisayol = self.ornek("a.pdf", "kur.EXE", "x.url")
+        x = self.app.extras
+        self.assertTrue(x.open_logged(belge) and x.open_logged(prog) and x.open_logged(kisayol))
+        self.assertEqual((acilan, gosterilen), ([belge], [prog, kisayol]))     # .url içinde web adresi yok: açılmaz
+        os.remove(belge)
+        self.assertFalse(x.open_logged(belge))
+
+    def test_sekme(self):
+        self.ac()
+        a, b = self.ornek("a.txt", "b.txt")
+        os.remove(a)
+        s = self.ayarlar(tab="Gelenler")
+        yazi = s.got.list.get("1.0", "end")
+        self.assertLess(yazi.index("b.txt"), yazi.index("a.txt"))              # yeni olan üstte
+        self.assertEqual(yazi.count("yerinde yok"), 1)
+        self.assertEqual(s.snapshot(), s.saved)
+        self.cevap = False
+        s.got.clear()
+        self.assertEqual(len(self.app.cfg["inbox_log"]), 2)
+        self.cevap = True
+        s.got.clear()
+        self.assertEqual(self.app.cfg["inbox_log"], [])
+        self.assertTrue(os.path.exists(b))                                     # dosyaya dokunulmaz
+        self.assertEqual(self.hatalar, [])
+
+    def test_sinir_ve_bozuk_ayar(self):
+        self.ac(inbox_log=[1, {"path": 3}, {"who": "Ali", "path": "C:/yok.txt", "t": "x", "size": "?"}])
+        self.assertEqual(len(self.app.cfg["inbox_log"]), 1)
+        self.ayarlar(tab="Gelenler")
+        self.ornek(*[f"d{i}.txt" for i in range(self.M.INBOX_LOG_MAX + 3)])
+        self.assertEqual(len(self.app.cfg["inbox_log"]), self.M.INBOX_LOG_MAX)
+        self.assertEqual(self.hatalar, [])
+
+
 class Uyum(unittest.TestCase):
     """Android'deki karşılıklar (Extras.kt) PC ile aynı mı? Kotlin yazı olarak okunur."""
     with open(os.path.join(ta.KOK, "android", "app", "src", "main", "java", "com", "agmaskotu", "Extras.kt"), encoding="utf-8") as _f:

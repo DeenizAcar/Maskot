@@ -88,6 +88,7 @@ class MainActivity : Activity(), AppState.CloudListener {
     private lateinit var giveBackBtn: Button
     private lateinit var saveBtn: Button
     private lateinit var extraCard: ExtraCard
+    private val inboxCard by lazy { InboxCard(this, cfg) }
     private var askedNotif = false
     private val dp get() = resources.displayMetrics.density
 
@@ -573,6 +574,7 @@ class MainActivity : Activity(), AppState.CloudListener {
             setTextColor(0xFF8A8178.toInt()) })
         ec.addView(btn("Güncellemeleri denetle") { checkUpdate(manual = true) })
         addCard(col, ec)
+        addCard(col, inboxCard.build())
         addCard(col, extraCard.build())
 
         saveBtn = accentBtn("Kaydet") { save() }
@@ -791,6 +793,7 @@ class MainActivity : Activity(), AppState.CloudListener {
     }
 
     override fun messagesChanged() = renderMessages()
+    override fun inboxChanged() = inboxCard.refresh()
 
     override fun messageBounced(name: String, text: String) {
         AppState.bouncedDraft = null
@@ -878,7 +881,7 @@ class MainActivity : Activity(), AppState.CloudListener {
     }
 
     // ---------------------------------------------------- kişiler
-    private fun confirm(msg: String, yes: String, no: String, onYes: () -> Unit) {
+    fun confirm(msg: String, yes: String, no: String, onYes: () -> Unit) {
         AlertDialog.Builder(this).setMessage(msg)
             .setPositiveButton(yes) { _, _ -> onYes() }
             .setNegativeButton(no, null)

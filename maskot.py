@@ -352,6 +352,7 @@ FOLDER_SCALE = 5
 FOLDER_ZIPS = set()        # bizim oluşturduğumuz klasör zip'leri (gönderilince silinir)
 MADE_FILES = set()         # bizim oluşturduğumuz geçici dosyalar (zip, .txt, .url)
 RECEIVED_FOLDERS = set()   # gelen, klasör olarak açılacak zip'ler
+SENT_BY = {}               # gelen dosyanın yolu → kimden geldiği ("Gelenler" listesi için)
 
 
 def file_infos(paths):
@@ -2538,7 +2539,7 @@ def paint_sprite(c, s, left, bottom, color, hat):
 
 class Settings:
     NOBODY = "(kimse)"
-    TABS = ("Kişiler", "Mesaj", "Görünüm", "Genel", "Ekstra")
+    TABS = ("Kişiler", "Mesaj", "Gelenler", "Görünüm", "Genel", "Ekstra")
     STATE_KEYS = ("right", "left", "color", "colors", "size", "hat", "name", "bubble", "claude_jump", "open_links", "sounds",
                   "autostart")
 
@@ -2596,6 +2597,7 @@ class Settings:
         self.build_look(self.pages["Görünüm"])
         self.build_general(self.pages["Genel"])
         self.extra = ExtraPage(self, self.pages["Ekstra"])
+        self.got = InboxPage(self, self.pages["Gelenler"])
 
         tk.Frame(w, bg=UI_LINE, height=1).pack(fill="x")
         foot = tk.Frame(w, bg=UI_BG, padx=16, pady=10)
@@ -4247,6 +4249,7 @@ class App:
                 discard(msg.get("_paths", []))
                 return
             self.received.append(sid)
+        SENT_BY.update((p, msg.get("_sender") or "") for p in msg.get("_paths", []))
         side = self.side_of(msg.get("_sender"))
         owner = msg.get("owner") or uuid.uuid4().hex   # çok eski sürüm göndermeyebilir
         if owner == self.cfg["id"]:
@@ -4519,6 +4522,7 @@ class App:
             def saved_all(result):
                 saved, failed = result
                 self.show_failed(failed)
+                self.extras.log_saved(saved)
                 self.folder_bump()
                 self.folder_saved = saved
                 quiet = self.fs_hidden               # tam ekranda (oyun, video) araya pencere girmesin
@@ -4573,6 +4577,7 @@ class App:
         """Sahne oynatmadan kaydeder ve yazıyla söyler."""
         def then(result):
             saved, failed = result
+            self.extras.log_saved(saved)
             if saved:
                 self.folder_saved = saved
                 name = os.path.basename(saved[0]) if len(saved) == 1 else f"{len(saved)} dosya"
@@ -4598,6 +4603,7 @@ class App:
                     shutil.move(p, dest)
                     mark_from_web(dest)
                 saved.append(dest)
+                SENT_BY[dest] = SENT_BY.pop(p, "")
                 drop_empty(os.path.dirname(p))
             except Exception as e:
                 failed.append(f"{os.path.basename(p)}: {e}" + (f"\nDosya burada duruyor: {p}" if os.path.exists(p) else ""))
@@ -5248,6 +5254,7 @@ EXTRA_DEFAULTS = {
 EXTRA_KEYS = tuple(EXTRA_DEFAULTS)
 QUIET_CHOICES = ((30, "30 dakika"), (60, "1 saat"), (180, "3 saat"))      # rahatsız etme süreleri (dk) (Y-05)
 QUIET_MAX = 24 * 3600         # saat değişse bile sessizlik bundan uzun sürmez
+INBOX_LOG_MAX = 30            # "Gelenler" listesinde tutulan dosya sayısı (Y-09)
 QUICK_IDLE = 30               # dokunulmayan, boş mesaj kutusu bu kadar sn sonra kapanır
 
 
@@ -5262,6 +5269,9 @@ def clean_extras(cfg):
     held = cfg.get("quiet_held")                    # sessizken gelen, daha gösterilmemiş mesajlar
     cfg["quiet_held"] = [h for h in held if isinstance(h, dict) and isinstance(h.get("who"), str)
                          and isinstance(h.get("text"), str)] if isinstance(held, list) else []
+    log = cfg.get("inbox_log")                      # son gelen dosyalar: {"who", "path", "size", "t"}
+    cfg["inbox_log"] = [e for e in log if isinstance(e, dict) and isinstance(e.get("path"), str)
+                        and isinstance(e.get("who"), str)][-INBOX_LOG_MAX:] if isinstance(log, list) else []
 
 
 MOON = [
@@ -5759,6 +5769,44 @@ class Extras:
                   or not a.cfg["contacts"]):
             self.quick = QuickBox(a)
 
+    # ---- son gelenler (Y-09)
+    def log_saved(self, saved):
+        """Kaydedilen dosyalar listeye yazılır (dosyanın kendisi İndirilenler'dedir, burada yalnızca yolu durur)."""
+        cfg = self.app.cfg
+        for p in saved:
+            try:
+                size = None if os.path.isdir(p) else os.path.getsize(p)
+            except OSError:
+                size = None
+            cfg["inbox_log"].append({"who": SENT_BY.pop(p, ""), "path": p, "size": size, "t": int(time.time())})
+        if saved:
+            del cfg["inbox_log"][:-INBOX_LOG_MAX]
+            save_config(self.app.cfg_path, cfg)
+            if self.app.settings:
+                self.app.settings.got.refresh()
+
+    def open_logged(self, path):
+        """Listedeki dosyayı açar. Program çalıştırabilen türler açılmaz, klasöründe gösterilir. Yoksa False."""
+        if not os.path.exists(path):
+            return False
+        url = url_of(path)
+        if url:
+            self.app.open_link(url)
+        elif os.path.splitext(path)[1].lower() in RUNNABLE_EXT | {".url"}:
+            self.show_logged(path)
+        else:
+            try:
+                os.startfile(path)
+            except OSError:                                # bu türü açacak program yok
+                self.show_logged(path)
+        return True
+
+    def show_logged(self, path):
+        if not os.path.exists(path):
+            return False
+        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        return True
+
     # ---- panodan yedirme (Y-07)
     def cant_feed(self):
         """Maskot şu an bir şey yutamıyorsa nedeni, yoksa None."""
@@ -5915,6 +5963,83 @@ class Extras:
         o.say_from, o.say_mname = first["who"], str(first.get("mname") or "")
         o.say_text = "\n".join(h["text"] for h in same)
         self.save_held()
+
+
+class InboxPage:
+    """Ayarlardaki "Gelenler" sekmesi: kimden ne geldi, tıkla ve aç (Y-09)."""
+
+    def __init__(self, settings, p):
+        self.s, self.app = settings, settings.app
+        settings.section(p, "Son gelenler", "Adına tıkla: açılır. Dosyalar İndirilenler klasöründedir.", top=0)
+        row = tk.Frame(p, bg=UI_BG)                        # altta: liste uzasa da görünür kalsın
+        row.pack(side="bottom", fill="x", pady=(8, 0))
+        ui_button(row, "İndirilenler'i aç", self.open_folder).pack(side="left")
+        ui_button(row, "Listeyi temizle", self.clear, "link").pack(side="right")
+        self.status = tk.Label(p, text="", bg=UI_BG, fg=UI_DANGER, font=UI_SMALL, anchor="w")
+        self.status.pack(side="bottom", fill="x")
+        box = tk.Frame(p, bg=UI_BG)
+        box.pack(fill="both", expand=True, pady=(8, 0))
+        t = self.list = tk.Text(box, height=10, width=52, wrap="none", state="disabled", relief="flat", bg=UI_CARD,
+                                highlightthickness=1, highlightbackground=UI_LINE, font=UI_FONT, padx=10, pady=8,
+                                cursor="arrow")
+        bar = ttk.Scrollbar(box, command=t.yview)
+        bar.pack(side="right", fill="y")
+        t.config(yscrollcommand=bar.set)
+        t.pack(side="left", fill="both", expand=True)
+        t.tag_configure("name", foreground=UI_TEXT, font=UI_BOLD)
+        t.tag_configure("gone", foreground=UI_MUTED, overstrike=True)
+        t.tag_configure("meta", foreground=UI_MUTED, font=UI_SMALL, spacing3=8)
+        t.tag_configure("show", foreground="#3d7fd9", font=UI_SMALL)
+        t.tag_configure("empty", foreground=UI_MUTED, justify="center")
+        self.refresh()
+
+    def refresh(self):
+        t, log = self.list, self.app.cfg["inbox_log"]
+        t.config(state="normal")
+        t.tag_delete("open", *[n for n in t.tag_names() if n.startswith(("open", "folder"))])
+        t.delete("1.0", "end")
+        if not log:
+            t.insert("end", "\nHenüz dosya gelmedi.", "empty")
+        for i, e in enumerate(reversed(log)):
+            path, there = e["path"], os.path.exists(e["path"])
+            try:
+                when = time.strftime("%d.%m %H:%M", time.localtime(e.get("t", 0)))
+            except (TypeError, ValueError, OSError, OverflowError):
+                when = "?"
+            name = os.path.basename(path)
+            name = name if len(name) <= 52 else name[:34] + "…" + name[-16:]
+            t.insert("end", name + "\n", ("name", f"open{i}") if there else ("gone",))
+            size = human_size(e["size"]) if isinstance(e.get("size"), int) else "klasör" if os.path.isdir(path) else ""
+            t.insert("end", "  ·  ".join(x for x in (e["who"] or "?", when, size) if x), "meta")
+            if there:
+                t.insert("end", "    ", "meta")
+                t.insert("end", "klasörde göster", ("show", f"folder{i}"))
+            else:
+                t.insert("end", "  ·  yerinde yok", "meta")
+            t.insert("end", "\n", "meta")
+            for tag, fn in ((f"open{i}", self.app.extras.open_logged), (f"folder{i}", self.app.extras.show_logged)):
+                t.tag_bind(tag, "<Button-1>", lambda ev, fn=fn, p=path: self.run(fn, p))
+                t.tag_bind(tag, "<Enter>", lambda ev: t.config(cursor="hand2"))
+                t.tag_bind(tag, "<Leave>", lambda ev: t.config(cursor="arrow"))
+        t.config(state="disabled")
+
+    def run(self, fn, path):
+        ok = fn(path)
+        self.status.config(text="" if ok else f"{os.path.basename(path)} artık yerinde değil")
+        if not ok:                                         # liste açıkken silinmiş ya da taşınmış
+            self.app.root.after(0, self.refresh)
+
+    def open_folder(self):
+        os.makedirs(self.app.downloads, exist_ok=True)
+        os.startfile(self.app.downloads)
+
+    def clear(self):
+        n = len(self.app.cfg["inbox_log"])
+        if n and ask(self.s.win, "Son gelenler", f"{n} satırlık liste silinsin mi?\nDosyaların kendisi İndirilenler'de kalır.",
+                     "Sil", "Vazgeç"):
+            self.app.cfg["inbox_log"] = []
+            save_config(self.app.cfg_path, self.app.cfg)
+            self.refresh()
 
 
 class ExtraPage:

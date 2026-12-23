@@ -206,6 +206,7 @@ object AppState {
         fun cloudRemoved(id: String)
         fun cloudChanged()
         fun messagesChanged() {}
+        fun inboxChanged() {}
         fun messageBounced(name: String, text: String) {}
     }
 

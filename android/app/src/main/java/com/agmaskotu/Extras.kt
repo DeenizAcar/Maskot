@@ -20,12 +20,14 @@ class ExtraCfg {
     val flags = linkedMapOf(
         "quick_msg" to true,            // maskota dokununca mesaj kutusu açılsın (Y-03)
     )
+    val inbox = InboxLog()              // son gelen dosyalar (Y-09)
     var quickTo = ""                    // hızlı mesajda son seçilen kişi
     var quietUntil = 0.0                // bu ana kadar sessiz (saniye) (Y-05)
     val quietHeld = mutableListOf<JSONObject>()    // sessizken gelen, daha gösterilmemiş mesajlar
 
     fun load(raw: JSONObject) {
         for (k in flags.keys) flags[k] = raw.optBoolean(k, flags.getValue(k))
+        inbox.load(raw)
         quickTo = raw.optString("quick_to")
         val nowS = System.currentTimeMillis() / 1000.0
         quietUntil = raw.optDouble("quiet_until", 0.0).takeIf { it > nowS && it < nowS + QUIET_MAX } ?: 0.0
@@ -38,6 +40,7 @@ class ExtraCfg {
 
     fun save(raw: JSONObject) {
         flags.forEach { (k, v) -> raw.put(k, v) }
+        inbox.save(raw)
         raw.put("quick_to", quickTo).put("quiet_until", quietUntil).put("quiet_held", JSONArray(quietHeld))
     }
 }
@@ -89,6 +92,12 @@ class Extras(private val s: MascotService) {
         val o = s.own
         if (o.away || o.dragging || o.sayTo != null || s.fsHidden || s.cfg.contacts.isEmpty() || AppState.ui != null) return
         s.startActivity(Intent(s, QuickActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    // ---- son gelenler (Y-09): kaydedilen her dosya listeye yazılır (her iş parçacığından çağrılabilir)
+    fun saved(path: String, name: String, uri: String, size: Long, dir: Boolean) {
+        val who = cfg.inbox.whoSent(path)
+        s.main.post { cfg.inbox.add(s.cfg, who, name, uri, size, dir) }
     }
 
     // ---- rahatsız etme (Y-05): gelen misafir kapıda durdurulur, getirdiği saklanır, kendisi hemen evine yollanır

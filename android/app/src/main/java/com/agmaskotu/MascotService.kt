@@ -675,6 +675,7 @@ class MascotService : Service() {
             receivedSids.addLast(sid)
             if (receivedSids.size > 200) receivedSids.removeFirst()
         }
+        cfg.extra.inbox.came(files.map { it.path }, sender)
         val side = cfg.sideOf(sender)
         val owner = msg.optString("owner").ifEmpty { UUID.randomUUID().toString() }  // çok eski sürüm
         if (owner == cfg.id) { messageSaid(msg); extras.cameHome(msg, sender) }
@@ -907,7 +908,8 @@ class MascotService : Service() {
                     thread {                                   // büyük dosyada ekran donmasın
                         // bağlantılar (.url) kaydedilmez, doğrudan tarayıcıda açılır
                         val quiet = fsHidden                     // tam ekranda araya pencere girmesin, dosya olarak kalsın
-                        val links = if (cfg.openLinks && !quiet) files.mapNotNull { (f, _) -> urlOf(f)?.also { FileUtil.deleteAll(listOf(f to "")) } } else emptyList()
+                        val links = if (cfg.openLinks && !quiet) files.mapNotNull { (f, _) -> urlOf(f)?.also {
+                            extras.saved(f.path, it.substringAfter("://"), it, 0, false); FileUtil.deleteAll(listOf(f to "")) } } else emptyList()
                         val rest = if (links.isEmpty()) files else files.filter { it.first.exists() }
                         val saved = rest.mapNotNull { (f, n) -> saveToDownloads(f, n)?.let { n to it } }
                         main.post {
@@ -969,8 +971,10 @@ class MascotService : Service() {
     /** İndirilenler'e kaydeder. Aynı ad varsa Android "ad (1).uzantı" yapar; üzerine yazılmaz. */
     private fun saveToDownloads(f: File, name: String): Uri? = synchronized(SAVE_LOCK) {
         if (!f.exists()) return null                          // kapanırken başka iş parçacığı kaydetmiş olabilir
-        val uri = (if (AppState.folderZips.remove(f.path)) saveFolderZip(f, name.removeSuffix(".zip").ifEmpty { "klasor" }) else null)
-            ?: insertDownload(name, Environment.DIRECTORY_DOWNLOADS) { out -> f.inputStream().use { it.copyTo(out) } }
+        val folder = name.removeSuffix(".zip").ifEmpty { "klasor" }
+        val opened = if (AppState.folderZips.remove(f.path)) saveFolderZip(f, folder) else null
+        val uri = opened ?: insertDownload(name, Environment.DIRECTORY_DOWNLOADS) { out -> f.inputStream().use { it.copyTo(out) } }
+        if (uri != null) extras.saved(f.path, if (opened != null) folder else name, uri.toString(), f.length(), opened != null)
         if (uri != null) FileUtil.deleteAll(listOf(f to name))
         uri
     }
