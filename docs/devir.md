@@ -1,13 +1,30 @@
 # Devir notu
 
-## Şu anki durum (23.12.2026)
-- **"Zorla test et, optimize et, eksikleri listele, yenilik düşün" işi bitti.** Özet: `docs/raporlar/genel-ozet.md`.
-- **0.8.9** derlendi: `dist/0.8.9/Maskot.exe` (16 MB, tarif `araclar/Maskot.spec`) ve `AgMaskotu-0.8.9.apk`. **GitHub'da yayında (v0.8.9, 23.12.2026).**
-- Testler: çekirdek 13, ağ 50, arayüz 70, uyum 18, sunucu 42; hepsi geçiyor (`test_cekirdek.py` makine yükteyken düşebilir, tek başına çalıştır).
+## Şu anki durum (23.12.2026, 0.8.10)
+- **0.8.10 yayında (GitHub v0.8.10):** ayrı dallarda biten beş iş (performans, hata listesi, eksikler, sunucu, yenilikler) `main`'de birleşti.
+  Çıktılar: `dist/0.8.10/Maskot.exe`, `dist/0.8.10/AgMaskotu-0.8.10.apk` (versionCode 14, imza öncekiyle aynı).
+- **Sunucu yayında:** sürüm `6c9841a5`. Sorun çıkarsa `cd server`, `npx wrangler rollback 9f956efb-7e02-4d3a-92b5-78ff6555dc8c`
+  (eski koda dönülürse posta kutusunda bekleyen mesajlar teslim edilmez).
+- **Testler:** GitHub Actions her push'ta hepsini koşar (`.github/workflows/testler.yml`). Yerelde: arayüz 98, uyum + ağ 109, sunucu 58, bulut 9.
+  `test_cekirdek` makine yükteyken yerelde ara ara kalıyor, tek başına ve GitHub'da geçiyor.
+- **Denendi:** exe 12 sn açık kaldı; APK emülatörde ağ kapalıyken açıldı, servis çalıştı. **Denenmedi:** gerçek telefon, 0.8.10'un iki cihaz arasında
+  internetten gidiş gelişi, yeni özelliklerin elle kullanımı.
+- **Bekleyen onay:** yok.
 - Android derlemesi: `JAVA_HOME` = Android Studio `jbr` (Java 25 ile derlenmiyor), `gradlew assembleRelease`.
-- **Sunucu 23.12.2026'da yayınlandı** (sürüm `9f956efb`; sorun çıkarsa `cd server`, `npx wrangler rollback 510ee92b-a8ce-453f-ac84-1fbe1f3153fc`).
-- **Bekleyen onaylar:** `docs/raporlar/yenilik-onerileri.md` içinden kullanıcının seçeceği yenilikler.
-- Denenmeyenler: gerçek telefon, telefonda internet üzerinden gidiş, "Yeni proje" sahnesi (`docs/raporlar/eksikler.md`).
+
+### Sıradaki işler (kullanıcı "sonra devam ederiz" dedi)
+Ayrıntılar: `docs/devir-yenilikler.md`, `devir-sunucu.md`, `devir-eksikler.md`, `devir-hata-listesi.md`, `devir-performans.md`.
+1. Birleşmede görülen: misafir kenardan çıkarken ona verilen dosya onunla gidiyor (dosya diskte kalır).
+2. Yenilikler grup 2 denetiminin kalan bulguları (4, 5, 6, 8, 9, 10, 11); Y-06 ve Y-08'in denetimi.
+3. Başlanmayan yenilikler: Y-12, Y-14, Y-16, Y-17, Y-20, Y-21. Şifreleme: SU-40, SU-44, Y-01.
+4. E-11 (büyük dosya) ve performans işinin ikinci denetimi.
+5. Bozuk bir aç/kapa ayarı varsa Ayarlar açılmıyor; %150 ölçekte uzun ad listesi; Android'de roket ve paraşüt çizimi.
+6. `BENIOKU.md`'ye 0.8.10'un yeni özellikleri yazılacak.
+7. Canlı sunucuda denemeden kalan uydurma `bbbb…` kimliği duruyor (zararsız).
+8. `android/maskot-release.jks` ve şifresinin yedeğini kullanıcı almalı.
+
+### Önceki sürüm (0.8.9, 23.12.2026)
+- "Zorla test et, optimize et, eksikleri listele, yenilik düşün" işi. Özet: `docs/raporlar/genel-ozet.md`.
 
 ### Önceki durum (22.12.2026)
 - Repo o gün private idi; **23.12.2026'da kullanıcı isteğiyle yeniden public yapıldı** (geçmiş tarandı, gizli bilgi yok). Otomatik güncelleme çalışıyor.

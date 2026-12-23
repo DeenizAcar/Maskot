@@ -1367,7 +1367,8 @@ class PostaKutusu(Temel):
         self.assertTrue(self.ilerle(120, dek=lambda: self.giden))                  # evine dönerken "görüldü" bilgisi bırakılabilir
         self.assertTrue(self.giden[0][3])
         self.app.inbox.put({"type": "_sent", "token": self.giden[0][2], "ok": False, "why": "ulaşılamadı"})
-        self.assertTrue(self.ilerle(10, dek=lambda: any(m.say_text == "not 1" for m in self.app.mascots)))
+        self.ilerle(10, dek=lambda: len(self.app.mascots) == 2 and any(m.say_text == "not 1" for m in self.app.mascots))   # ikisi aynı karede olmayabilir
+        self.assertTrue(any(m.say_text == "not 1" for m in self.app.mascots))
         self.assertEqual(len(self.app.mascots), 2, "evine dönemeyen misafir ekranda kaldı")
         self.assertFalse(self.hatalar)
 
