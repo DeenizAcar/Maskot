@@ -38,6 +38,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import time as gercek_zaman
 import tkinter as tk
 import traceback
@@ -205,6 +206,9 @@ class Temel(unittest.TestCase):
         return [m for m in self.app.mascots if not m.is_own]
 
     def inenler(self):
+        for t in threading.enumerate():          # klasöre taşıma gerçek zamanda, ayrı iş parçacığında (in_background)
+            if not t.daemon and t is not threading.main_thread():
+                t.join(10)
         return sorted(os.listdir(self.indirilen)) if os.path.isdir(self.indirilen) else []
 
     def gorunen(self, w):
