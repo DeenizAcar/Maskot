@@ -181,6 +181,23 @@ HATS = {
         ".KKKKKKKKKK.",
         "..KKK..KKK..",
     ], {"K": "#141414"}),
+    "yilbasi": ("Yılbaşı şapkası", -4, [
+        "........WW..",
+        "....RRRRWW..",
+        "...RRRRRR...",
+        "..WWWWWWWW..",
+    ], {"R": "#d6313f", "W": "#ffffff"}),
+    "pasta": ("Doğum günü pastası", -5, [
+        "...F....F...",
+        "...C....C...",
+        "..WWWWWWWW..",
+        "..PWPPWPPW..",
+        "..PPPPPPPP..",
+    ], {"F": "#ffb52e", "C": "#5fb3e6", "W": "#fff6ea", "P": "#e88bb0"}),
+    "cicek": ("Çiçek tacı", -2, [
+        "..PP.YY.PP..",
+        "..PPGYYGPP..",
+    ], {"P": "#f08fb4", "Y": "#ffd23e", "G": "#4f9d4f"}),
 }
 DEFAULT_HAT = "yok"
 
@@ -3357,6 +3374,7 @@ class Settings:
         removed = [c["cloud"] for c in cfg["contacts"] if c.get("cloud") and c["cloud"] not in kept]
         bubble_was = cfg["bubble"]
         cfg["contacts"] = self.contacts
+        self.app.extras.hat_saved(cur)
         for k in self.STATE_KEYS:
             cfg[k] = cur[k]
         own = self.app.own
@@ -5267,6 +5285,8 @@ class ProjectRun:
 # kalanı buraya yalnızca kısa çağrılarla bağlanır (App.extras). Ayarlar: ad → varsayılan.
 EXTRA_DEFAULTS = {
     "quick_msg": True,        # maskota tıklayınca mesaj kutusu açılsın (Y-03)
+    "season_hats": True,      # özel günlerde o günün aksesuarını kendiliğinden taksın (Y-19)
+    "birthday": "",           # doğum günü "AA-GG"; boş: yok
     "sleep": True,            # uzun süre dokunulmayınca uyusun (Y-18)
 }
 EXTRA_KEYS = tuple(EXTRA_DEFAULTS)
@@ -5280,6 +5300,28 @@ NIGHT = (23, 7)               # gece: uyku tulumuyla uyur
 QUICK_IDLE = 30               # dokunulmayan, boş mesaj kutusu bu kadar sn sonra kapanır
 
 
+MONTHS = ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık")
+
+
+def valid_birthday(text):
+    try:
+        time.strptime("2000-" + text, "%Y-%m-%d")          # 2000: 29 Şubat da olur
+        return re.fullmatch(r"\d\d-\d\d", text) is not None
+    except ValueError:
+        return False
+
+
+def season_hat(day, birthday=""):
+    """O günün aksesuarı ("YYYY-AA-GG" → aksesuar adı), özel gün değilse None. 29 Şubat doğumlular öbür yıllarda 28'inde kutlar."""
+    year, md = int(day[:4]), day[5:]
+    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    if birthday and md == ("02-28" if birthday == "02-29" and not leap else birthday):
+        return "pasta"
+    if md >= "12-24" or md == "01-01":
+        return "yilbasi"
+    return "cicek" if md == "03-21" else None
+
+
 def clean_extras(cfg):
     """Yeni özelliklerin eksik ya da bozuk ayarlarını varsayılanla doldurur."""
     for key, value in EXTRA_DEFAULTS.items():
@@ -5288,6 +5330,10 @@ def clean_extras(cfg):
     until = cfg.get("quiet_until")
     ok = isinstance(until, (int, float)) and time.time() < until < time.time() + QUIET_MAX
     cfg["quiet_until"] = until if ok else 0         # bu ana kadar sessiz
+    if cfg["birthday"] and not valid_birthday(cfg["birthday"]):
+        cfg["birthday"] = ""
+    if not isinstance(cfg.get("season_skip"), str):
+        cfg["season_skip"] = ""                     # o gün başka aksesuar seçildi: "YYYY-AA-GG"
     held = cfg.get("quiet_held")                    # sessizken gelen, daha gösterilmemiş mesajlar
     cfg["quiet_held"] = [h for h in held if isinstance(h, dict) and isinstance(h.get("who"), str)
                          and isinstance(h.get("text"), str)] if isinstance(held, list) else []
@@ -6021,6 +6067,7 @@ class Extras:
         self.hidden = False           # görev çubuğundaki simgeden gizlendi (yeniden açılışta görünür)
         self.click_timer = None
         self.asleep = self.night = False
+        self.dress_at = 0
         self.awake_until = 0          # dokunma dışında bir şey uyandırdı: o ana kadar uyanık
         self.showing = 0              # baloncukta gösterilmekte olan saklı mesaj sayısı (held'in başından)
         self.held = [dict(h, paths=[]) for h in app.cfg["quiet_held"]]     # sessizken gelenler, geliş sırasıyla
@@ -6041,6 +6088,7 @@ class Extras:
         if self.held:
             self.show_held()
         self.nap()
+        self.dress()
         self.news.step()
 
     def idle(self):
@@ -6067,6 +6115,29 @@ class Extras:
         if m.react and (not m.is_own or time.time() < m.react_until):
             parts.append(("react", m.react))
         return tuple(parts) or None
+
+    # ---- özel günler (Y-19)
+    def todays_hat(self):
+        cfg, day = self.app.cfg, time.strftime("%Y-%m-%d", time.localtime(time.time()))
+        return season_hat(day, cfg["birthday"]) if cfg["season_hats"] and cfg["season_skip"] != day else None
+
+    def dress(self):
+        """Özel günde maskot o günün aksesuarını takar; ayarlardaki seçim değişmez, ertesi gün ona döner."""
+        if self.app.settings:                      # orada seçilen önizleniyor; kapanınca hemen bakılır
+            self.dress_at = 0
+            return
+        now = time.monotonic()
+        if now >= self.dress_at:
+            self.dress_at = now + 1
+            self.app.own.hat = self.todays_hat() or self.app.cfg["hat"]
+
+    def hat_saved(self, new):
+        """Ayarlar kaydedilmek üzere: özel günde başka aksesuar seçildiyse o gün o takılı kalır."""
+        cfg = self.app.cfg
+        if new["season_hats"] and not cfg["season_hats"]:
+            cfg["season_skip"] = ""
+        elif new["hat"] != cfg["hat"] and self.todays_hat():
+            cfg["season_skip"] = time.strftime("%Y-%m-%d", time.localtime(time.time()))
 
     # ---- uyku (Y-18)
     def nap(self):
@@ -6479,6 +6550,7 @@ class InboxPage:
 
 class ExtraPage:
     """Ayarlardaki "Ekstra" sekmesi."""
+    NONE = "–"
 
     def __init__(self, settings, p):
         self.s, self.app = settings, settings.app
@@ -6491,6 +6563,23 @@ class ExtraPage:
         check("quick_msg", "Maskota tıklayınca mesaj kutusu açılsın", "Yazıp Enter'a bas; çift tık yine ayarları açar.")
 
         check("sleep", "Uzun süre dokunmayınca uyusun", "Gece uyku tulumuna girer; dokununca ya da biri gelince uyanır.")
+
+        check("season_hats", "Özel günlerde kendiliğinden aksesuar taksın",
+              "Yılbaşında şapka, 21 Mart'ta çiçek tacı, doğum gününde pasta. Ertesi gün kendi seçtiğine döner.")
+        row = tk.Frame(p, bg=UI_BG)
+        row.pack(fill="x", pady=(6, 0))
+        tk.Label(row, text="Doğum günün", bg=UI_BG, fg=UI_TEXT, font=UI_FONT).pack(side="left", padx=(0, 10))
+        month, day = cfg["birthday"].split("-") if cfg["birthday"] else (0, 0)
+        self.day_var = tk.StringVar(value=str(int(day)) if day else self.NONE)
+        self.month_var = tk.StringVar(value=MONTHS[int(month) - 1] if month else self.NONE)
+        for var, values, width in ((self.day_var, [self.NONE, *map(str, range(1, 32))], 4),
+                                   (self.month_var, [self.NONE, *MONTHS], 9)):
+            ttk.Combobox(row, textvariable=var, values=values, state="readonly", width=width, font=UI_FONT).pack(
+                side="left", padx=(0, 6))
+        self.birth_hint = tk.Label(row, bg=UI_BG, fg=UI_ACCENT_DARK, font=UI_SMALL)
+        self.birth_hint.pack(side="left")
+        for var in (self.day_var, self.month_var):
+            var.trace_add("write", lambda *a: self.check_birthday())
 
         settings.section(p, "Rahatsız etme", "Gelen dosya ve mesajlar sessizce bekler, süre bitince gösterilir. "
                                              "Hemen başlar, Kaydet gerekmez.")
@@ -6535,8 +6624,21 @@ class ExtraPage:
         for minutes, label in QUIET_CHOICES:
             ui_button(self.quiet_row, label, lambda n=minutes: x.quiet_for(n)).pack(side="left", padx=(0, 8))
 
+    def birthday(self):
+        """Seçilen gün ve ay "AA-GG"; biri seçilmemiş ya da öyle bir gün yoksa boş."""
+        day, month = self.day_var.get(), self.month_var.get()
+        text = f"{MONTHS.index(month) + 1:02}-{int(day):02}" if day != self.NONE and month != self.NONE else ""
+        return text if text and valid_birthday(text) else ""
+
+    def check_birthday(self):
+        day, month = self.day_var.get(), self.month_var.get()
+        self.birth_hint.config(text="" if self.birthday() or day == month == self.NONE else
+                               "Gün ve ayı birlikte seç" if self.NONE in (day, month) else "Böyle bir gün yok")
+
     def values(self):
-        return {k: self.vars[k].get() if k in self.vars else self.app.cfg[k] for k in EXTRA_KEYS}
+        return {k: self.vars[k].get() if k in self.vars else self.app.cfg[k] for k in EXTRA_KEYS} | {
+            "birthday": self.birthday()}
+
 
 Settings.STATE_KEYS += EXTRA_KEYS
 

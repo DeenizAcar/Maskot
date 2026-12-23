@@ -19,9 +19,12 @@ class ExtraCfg {
     /** Ayarlar ekranındaki açık/kapalı seçenekler. */
     val flags = linkedMapOf(
         "quick_msg" to true,            // maskota dokununca mesaj kutusu açılsın (Y-03)
+        "season_hats" to true,          // özel günlerde o günün aksesuarını kendiliğinden taksın (Y-19)
         "sleep" to true,                // uzun süre dokunulmayınca uyusun (Y-18)
     )
     val inbox = InboxLog()              // son gelen dosyalar (Y-09)
+    var birthday = ""                   // doğum günü "AA-GG"; boş: yok
+    var seasonSkip = ""                 // o gün başka aksesuar seçildi: "YYYY-AA-GG"
     var quickTo = ""                    // hızlı mesajda son seçilen kişi
     var quietUntil = 0.0                // bu ana kadar sessiz (saniye) (Y-05)
     val quietHeld = mutableListOf<JSONObject>()    // sessizken gelen, daha gösterilmemiş mesajlar
@@ -30,6 +33,8 @@ class ExtraCfg {
         for (k in flags.keys) flags[k] = raw.optBoolean(k, flags.getValue(k))
         inbox.load(raw)
         quickTo = raw.optString("quick_to")
+        birthday = raw.optString("birthday").takeIf { validBirthday(it) } ?: ""
+        seasonSkip = raw.optString("season_skip")
         val nowS = System.currentTimeMillis() / 1000.0
         quietUntil = raw.optDouble("quiet_until", 0.0).takeIf { it > nowS && it < nowS + QUIET_MAX } ?: 0.0
         quietHeld.clear()
@@ -42,6 +47,7 @@ class ExtraCfg {
     fun save(raw: JSONObject) {
         flags.forEach { (k, v) -> raw.put(k, v) }
         inbox.save(raw)
+        raw.put("birthday", birthday).put("season_skip", seasonSkip)
         raw.put("quick_to", quickTo).put("quiet_until", quietUntil).put("quiet_held", JSONArray(quietHeld))
     }
 }
@@ -124,6 +130,22 @@ private val SLEEP_Z1_RUNS = runsOf(SLEEP_Z1, SLEEP_COLORS)
 private val SLEEP_Z2_RUNS = runsOf(SLEEP_Z2, SLEEP_COLORS)
 private val SLEEP_BAG_RUNS = runsOf(SLEEP_BAG, mapOf('L' to 0xFFDFE8F7.toInt(), 'B' to 0xFF4A6FA5.toInt(), 'Y' to 0xFFF2C230.toInt()))
 
+val MONTHS = listOf("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık")
+
+fun validBirthday(text: String) = Regex("\\d\\d-\\d\\d").matches(text) &&
+    try { java.time.LocalDate.parse("2000-$text"); true } catch (_: Exception) { false }          // 2000: 29 Şubat da olur
+
+/** O günün aksesuarı, özel gün değilse null. 29 Şubat doğumlular öbür yıllarda 28'inde kutlar. PC'deki season_hat ile aynı. */
+fun seasonHat(day: java.time.LocalDate, birthday: String): String? {
+    val md = day.toString().substring(5)
+    return when {
+        birthday.isNotEmpty() && md == (if (birthday == "02-29" && !day.isLeapYear) "02-28" else birthday) -> "pasta"
+        md >= "12-24" || md == "01-01" -> "yilbasi"
+        md == "03-21" -> "cicek"
+        else -> null
+    }
+}
+
 private val REACT_KEYS = REACTIONS.keys.toList()
 private val REACT_RUNS = REACTIONS.values.map { it.runs }
 
@@ -138,6 +160,19 @@ class Extras(private val s: MascotService) {
         if (held.isNotEmpty()) showHeld()
         bar?.let { if (!it.place()) bar = null }
         nap()
+        if (AppState.ui != null) dressAt = 0                   // ayarlarda seçilen önizleniyor; kapanınca hemen bakılır
+        else if (now() >= dressAt) {
+            dressAt = now() + 60_000
+            s.own.hat = todaysHat() ?: s.cfg.hat
+        }
+    }
+
+    // ---- özel günler (Y-19): ayarlardaki seçim değişmez, ertesi gün ona döner
+    private var dressAt = 0L
+
+    private fun todaysHat(): String? {
+        val day = java.time.LocalDate.now()
+        return if (cfg.flags["season_hats"] == true && cfg.seasonSkip != day.toString()) seasonHat(day, cfg.birthday) else null
     }
 
     /** Maskotun ek görünümü (LOOK_... bitleri). */
@@ -387,18 +422,56 @@ class ExtraCard(private val a: MainActivity, private val cfg: Config) {
     private val work = LinkedHashMap(cfg.extra.flags)
     private lateinit var quietRow: LinearLayout
     private lateinit var hideRow: LinearLayout
+    private var month = 0                                      // doğum günü seçimi; 0: seçilmedi
+    private var day = 0
+    private lateinit var birthHint: android.widget.TextView
 
     /** Kaydedilmemiş değişiklik denetimi ve ekran yeniden kurulunca saklanan taslak. */
-    fun draft(): String = JSONObject(work as Map<*, *>).toString()
+    fun draft(): String = JSONObject(work as Map<*, *>).put("month", month).put("day", day).toString()
+
+    init { readBirthday() }
+
+    private fun readBirthday() {
+        val b = cfg.extra.birthday
+        month = if (b.isEmpty()) 0 else b.substring(0, 2).toInt()
+        day = if (b.isEmpty()) 0 else b.substring(3).toInt()
+    }
+
+    /** Biri seçilmemiş ya da öyle bir gün yoksa boş. */
+    private fun birthday() = String.format(java.util.Locale.ROOT, "%02d-%02d", month, day).takeIf { validBirthday(it) } ?: ""
+
+    private fun spin(values: List<String>, at: Int, pick: (Int) -> Unit) = android.widget.Spinner(a).apply {
+        adapter = android.widget.ArrayAdapter(a, android.R.layout.simple_spinner_dropdown_item, values)
+        setSelection(at)
+        onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, i: Int, id: Long) {
+                pick(i)
+                birthHint.text = if (birthday().isNotEmpty() || (day == 0 && month == 0)) ""
+                    else if (day == 0 || month == 0) "Gün ve ayı birlikte seç" else "Böyle bir gün yok"
+                a.changed()
+            }
+            override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+        }
+    }
 
     fun restore(text: String) {
         val o = try { JSONObject(text) } catch (_: Exception) { return }
         for (k in work.keys) work[k] = o.optBoolean(k, work.getValue(k))
+        month = o.optInt("month", month).coerceIn(0, 12)
+        day = o.optInt("day", day).coerceIn(0, 31)
     }
 
-    fun reset() { work.putAll(cfg.extra.flags) }
+    fun reset() { work.putAll(cfg.extra.flags); readBirthday() }
 
-    fun save() { cfg.extra.flags.putAll(work) }
+    /** newHat: seçilen aksesuar (cfg.hat daha eskisi). Özel günde başkası seçildiyse o gün o takılı kalır. */
+    fun save(newHat: String, oldHat: String) {
+        val x = cfg.extra
+        val today = java.time.LocalDate.now()
+        if (work["season_hats"] == true && x.flags["season_hats"] == false) x.seasonSkip = ""
+        else if (newHat != oldHat && x.flags["season_hats"] == true && seasonHat(today, x.birthday) != null) x.seasonSkip = today.toString()
+        x.flags.putAll(work)
+        x.birthday = birthday()
+    }
 
     private fun hint(text: String) = a.tv(text, 12f).apply { setTextColor(0xFF8A8178.toInt()); setPadding(0, 0, 0, 0) }
 
@@ -415,6 +488,16 @@ class ExtraCard(private val a: MainActivity, private val cfg: Config) {
         val c = a.card("Ekstra")
         check(c, "quick_msg", "Maskota dokununca mesaj kutusu açılsın", "Çift dokunma yine ayarları açar.")
         check(c, "sleep", "Uzun süre dokunmayınca uyusun", "Gece uyku tulumuna girer; dokununca ya da biri gelince uyanır.")
+        check(c, "season_hats", "Özel günlerde kendiliğinden aksesuar taksın",
+            "Yılbaşında şapka, 21 Mart'ta çiçek tacı, doğum gününde pasta. Ertesi gün kendi seçtiğine döner.")
+        birthHint = hint("")
+        c.addView(LinearLayout(a).apply {
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            addView(a.tv("Doğum günün", 14f))
+            addView(spin(listOf("–") + (1..31).map { "$it" }, day) { day = it })
+            addView(spin(listOf("–") + MONTHS, month) { month = it })
+        })
+        c.addView(birthHint)
         c.addView(a.tv("Rahatsız etme", 14f, true))
         c.addView(hint("Gelen dosya ve mesajlar sessizce bekler, süre bitince gösterilir. Hemen başlar, Kaydet gerekmez."))
         quietRow = LinearLayout(a)

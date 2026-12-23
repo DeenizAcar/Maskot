@@ -287,6 +287,12 @@ val HATS: Map<String, Hat> = linkedMapOf(
     "fiyonk" to Hat("Fiyonk", -3, listOf("......R...R.", "......RRDRR.", "......R...R."),
         mapOf('R' to 0xFFE23B5B.toInt(), 'D' to 0xFF8A1C33.toInt())),
     "gozluk" to Hat("Güneş gözlüğü", 2, listOf(".KKKKKKKKKK.", "..KKK..KKK.."), mapOf('K' to 0xFF141414.toInt())),
+    "yilbasi" to Hat("Yılbaşı şapkası", -4, listOf("........WW..", "....RRRRWW..", "...RRRRRR...", "..WWWWWWWW.."),
+        mapOf('R' to 0xFFD6313F.toInt(), 'W' to 0xFFFFFFFF.toInt())),
+    "pasta" to Hat("Doğum günü pastası", -5, listOf("...F....F...", "...C....C...", "..WWWWWWWW..", "..PWPPWPPW..", "..PPPPPPPP.."),
+        mapOf('F' to 0xFFFFB52E.toInt(), 'C' to 0xFF5FB3E6.toInt(), 'W' to 0xFFFFF6EA.toInt(), 'P' to 0xFFE88BB0.toInt())),
+    "cicek" to Hat("Çiçek tacı", -2, listOf("..PP.YY.PP..", "..PPGYYGPP.."),
+        mapOf('P' to 0xFFF08FB4.toInt(), 'Y' to 0xFFFFD23E.toInt(), 'G' to 0xFF4F9D4F.toInt())),
 )
 const val NAME_MAX = 20
 const val MSG_MAX = 500

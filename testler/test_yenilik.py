@@ -957,6 +957,81 @@ class Y18Uyku(Temel):
         self.assertFalse(self.x.asleep)
 
 
+class Y19OzelGunler(Temel):
+    def gun(self, *ymd, **k):
+        self.ac(**k)
+        self.simdi = time.mktime((*ymd, 12, 0, 0, 0, 0, -1))
+        self.ilerle(3)
+
+    def test_gunler(self):
+        self.ac()
+        h = self.M.season_hat
+        self.assertEqual([h("2026-12-23"), h("2026-12-24"), h("2026-12-31"), h("2027-01-01"), h("2027-01-02"), h("2027-03-21")],
+                         [None, "yilbasi", "yilbasi", "yilbasi", None, "cicek"])
+        self.assertEqual([h("2027-05-04", "05-04"), h("2026-12-31", "12-31"), h("2027-02-28", "02-29"), h("2028-02-28", "02-29"),
+                          h("2028-02-29", "02-29")], ["pasta", "pasta", "pasta", None, "pasta"])
+
+    def test_takar_ertesi_gun_geri_doner_ayar_degismez(self):
+        self.gun(2027, 1, 1, hat="tac")
+        self.assertEqual((self.own.hat, self.app.cfg["hat"]), ("yilbasi", "tac"))
+        self.simdi += 86400
+        self.ilerle(3)
+        self.assertEqual(self.own.hat, "tac")
+
+    def test_o_gun_baska_secilirse_o_kalir(self):
+        self.gun(2026, 12, 31)
+        s = self.ayarlar(tab="Görünüm")
+        s.hat_var.set("kep")
+        s.on_look_change()
+        self.ilerle(3)
+        self.assertEqual(self.own.hat, "kep")
+        s.save()
+        self.ilerle(3)
+        self.assertEqual(self.own.hat, "kep")
+        self.simdi += 86400
+        self.ilerle(3)
+        self.assertEqual(self.own.hat, "yilbasi")
+
+    def test_ayarlara_bakip_kapatmak_bozmaz(self):
+        self.gun(2026, 12, 31)
+        self.ayarlar().close()
+        self.ilerle(3)
+        self.assertEqual(self.own.hat, "yilbasi")
+
+    def test_kapali(self):
+        self.gun(2026, 12, 31, season_hats=False)
+        self.assertEqual(self.own.hat, "yok")
+
+    def test_dogum_gunu_secimi(self):
+        self.ac()
+        s = self.ayarlar(tab="Ekstra")
+        x = s.extra
+        x.day_var.set("30")
+        self.assertEqual((s.dirty() if hasattr(s, "dirty") else False, x.birthday()), (False, ""))
+        self.assertTrue(x.birth_hint.cget("text"))
+        x.month_var.set("Şubat")
+        self.assertEqual((x.birthday(), x.birth_hint.cget("text")), ("", "Böyle bir gün yok"))
+        x.day_var.set("9")
+        self.assertEqual((x.birthday(), x.birth_hint.cget("text")), ("02-09", ""))
+        s.save()
+        self.assertEqual(self.app.cfg["birthday"], "02-09")
+        s = self.ayarlar(tab="Ekstra")
+        self.assertEqual((s.extra.day_var.get(), s.extra.month_var.get()), ("9", "Şubat"))
+
+    def test_bozuk_ayar(self):
+        for v in ("13-40", "abc", "1-1", 5, None, "02-30"):
+            self.ac(birthday=v, season_skip=3)
+            self.assertEqual((self.app.cfg["birthday"], self.app.cfg["season_skip"]), ("", ""))
+            self.kapat()
+
+    def test_yeni_aksesuar_adi_eski_surumde_bos_gorunur(self):
+        """Eski sürüm tanımadığı adı "yok" sayar; biz de tanımadığımızı öyle sayarız."""
+        self.ac()
+        self.gelsin(hat="henuz_olmayan")
+        self.ilerle(3)
+        self.assertEqual(self.misafirler()[0].hat, "yok")
+
+
 class Uyum(unittest.TestCase):
     """Android'deki karşılıklar (Extras.kt) PC ile aynı mı? Kotlin yazı olarak okunur."""
     with open(os.path.join(ta.KOK, "android", "app", "src", "main", "java", "com", "agmaskotu", "Extras.kt"), encoding="utf-8") as _f:

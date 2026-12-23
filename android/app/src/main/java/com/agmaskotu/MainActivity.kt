@@ -225,6 +225,7 @@ class MainActivity : Activity(), AppState.CloudListener {
     override fun onResume() {
         super.onResume()
         AppState.ui = this
+        if (dirty()) AppState.service?.takeIf { it.isNetReady() }?.previewLook(color, hat)   // arka plandayken bugünün aksesuarı takılmış olabilir
         syncCloudContacts()
         refreshPermission()
         ensureRunning()
@@ -981,12 +982,12 @@ class MainActivity : Activity(), AppState.CloudListener {
         cfg.color = color
         cfg.colors = colors
         cfg.openLinks = openLinks
+        extraCard.save(hat, cfg.hat)
         cfg.hat = hat
         cfg.name = mname
         cfg.size = size
         cfg.sounds = sounds
         cfg.autostart = autostart
-        extraCard.save()
         cfg.save()
         AppState.service?.applyConfig()
         if (removed.isNotEmpty()) {
