@@ -7,8 +7,8 @@ Birleştirme, sürüm yükseltme ve yayın bu dalda yapılmaz.
 - **E-13, E-17, E-20 bitti** (PC ve Android). **E-06, E-07, E-08, E-09 denendi**; sonuçlar `docs/raporlar/eksikler.md` içinde.
 - İki bağımsız denetim bitti; bulguların çoğu `974d7c4` ile düzeltildi. Kullanım sınırı dolduğu için iş burada **duraklatıldı**:
   yeni mesaj gelmeden düzeltmeye devam edilmeyecek.
-- `974d7c4` sonrasında geçenler: ağ 50, sunucu 42, uyum 19, `assembleDebug`. Arayüz, eksikler + yeni proje ve çekirdek testleri
-  ile düzeltmelerin yeniden incelemesi bu not yazılırken sürüyordu; sonuçları aşağıya eklenecek.
+- `974d7c4` sonrasında bütün testler geçti: arayüz 70, eksikler 34 + yeni proje 11, çekirdek 13, ağ 50, sunucu 42, uyum 19; `assembleDebug` tamam.
+- Düzeltmeler yeniden incelendi: doğru bulundu, orta ya da yüksek önemde yeni sorun yok; iki düşük bulgu aşağıda (4 ve 5).
 - Android'deki son düzeltmeler derlendi ama emülatörde yeniden denenmedi.
 
 ## Denetim bulguları (önem sırasıyla)
@@ -25,6 +25,10 @@ Açık (düzeltilmedi):
    **fırlatılırsa** dosya başkasına gider ve silinir. Kod okunarak bulundu, telefonda denenmedi. PC'deki `_launch` örnek alınabilir.
 2. Düşük, `main`de de var: `sounds` gibi aç/kapa ayarında bozuk değer Ayarlar penceresinin açılmasını engelliyor (`load_config`).
 3. Düşük, görünür etkisi yok: fareyle kapatılan pencerede `Access.watch` gizli bir Tcl hatası üretiyor.
+4. Düşük: %150 ölçekte 1080p ekranda, ayarlar açıkken uzun adlı çok dosya verilince pencere uzuyor ve Kaydet/İptal satırı görev
+   çubuğunun arkasında kalabilir (hesaplandı, ekranda görülmedi). Çözüm: `show_files`'ta 2 kısa ad ya da `fit()` sonrası pencereyi yukarı al.
+5. Düşük, yalnızca görüntü: Android `rocketOff` paraşütü kapatmıyor; havadayken gönderilirse roketle paraşüt birlikte çizilir.
+   Çözüm: ilk gecikmeli blokta `m.chute = false`.
 
 ## Bilinmesi gerekenler
 - `own_hat` biçimi: `{"k": 1-4, "c": ["#rrggbb" | "body" | "eye"], "r": [16*k satır]}`. Android'deki okuma aynı kuralları kullanmalı.
