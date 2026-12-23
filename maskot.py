@@ -79,6 +79,7 @@ CLOUD_URL = "https://maskot-bulut.debateastranger.workers.dev"   # server/ klas�
 CLOUD_SEND_TIMEOUT = 300      # internetten giden maskot bu kadar sn içinde teslim alınmazsa geri döner
 SLOW_NET = 100_000            # ... artı dosyaların yavaş (bayt/sn) bir internetle inme süresi
 MAX_LINE = 4 * 1024 * 1024    # ağdan gelen tek satırlık mesaj en çok bu kadar bayt
+COMMIT_WAITS = (2, 5, 15, 30, 60)
 RETRY_WAITS = (2, 5)          # kopan indirme ve onay bu aralarla (sn) yeniden denenir
 AWAY_OFFLINE = 120            # maskotum arkadaştayken onun programı bu kadar sn kapalı kalırsa eve döner
 AWAY_MAX = 45 * 60            # ne olursa olsun bu kadar sn sonra eve döner
@@ -1898,9 +1899,10 @@ class Cloud:
         total = sum(f["size"] for f in files)
         with self.lock:
             self.waiting[mid] = [token, time.time() + CLOUD_SEND_TIMEOUT + total / SLOW_NET, total]
-        for wait in (*RETRY_WAITS, None):     # yanıt yolda kaybolduysa maskot gitmiştir: yeniden sor (iki kez commit zararsız)
+        # yanıt yolda kaybolduysa maskot gitmiştir: ikiye çıkmasın diye uzunca yeniden sor (iki kez commit zararsız)
+        for wait in (*COMMIT_WAITS, None):
             status, r = self.request("POST", "/send/commit", {"msgId": mid})
-            if 0 < status < 500 or wait is None:
+            if 0 < status < 500 or wait is None or mid not in self.waiting:
                 break
             time.sleep(wait)
         if status != 200:

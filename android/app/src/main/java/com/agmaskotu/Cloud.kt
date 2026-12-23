@@ -434,8 +434,9 @@ class Cloud(
         waiting[mid] = Waiting(track, now() + patience(files.sumOf { it.first.length() }), done)
         val commit = { request("POST", "/send/commit", JSONObject().put("msgId", mid)) }
         var r = commit()
-        for (wait in longArrayOf(2000, 5000)) {    // yanıt yolda kaybolduysa maskot gitmiştir: yeniden sor (iki kez commit zararsız)
-            if (r.status in 1..499) break
+        // yanıt yolda kaybolduysa maskot gitmiştir: ikiye çıkmasın diye uzunca yeniden sor (iki kez commit zararsız)
+        for (wait in longArrayOf(2000, 5000, 15_000, 30_000, 60_000)) {
+            if (r.status in 1..499 || !waiting.containsKey(mid)) break
             Thread.sleep(wait); r = commit()
         }
         if (!r.ok) {

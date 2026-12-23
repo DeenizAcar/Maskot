@@ -460,7 +460,7 @@ test("SU-15 yarıda kopan, eksik ve fazla yükleme iz bırakmıyor", async (sv) 
     const q = http.request(sv.url + yol, { method: "PUT", headers: a.basliklar({ "Content-Length": 5e6 }) });
     q.on("error", () => {}); q.on("close", coz); q.write(Buffer.alloc(3e6)); setTimeout(() => q.destroy(), 400);
   });
-  for (let i = 0; i < 50 && await parca(); i++) await uyu(50);
+  for (let i = 0, bos = 0; i < 200 && bos < 5; i++) { bos = await parca() ? 0 : bos + 1; await uyu(50); }      // makine yüklüyken sunucu geç fark eder
   esit(await parca(), 0, "yarıda kopan");
   esit((await a.istek("PUT", yol, Buffer.alloc(3e6))).durum, 400, "eksik");
   esit((await a.istek("PUT", yol, Buffer.alloc(6e6)).catch(() => ({ durum: 400 }))).durum, 400, "fazla");
@@ -511,7 +511,9 @@ test("SU-19 bozuk istekler 500 vermiyor, iç ayrıntı sızmıyor", async (sv) =
   for (const [yol, g] of [["/pair/create", "null"], ["/pair/join", "null"], ["/pair/join", "{bozuk"], ["/pair/join", { code: { a: 1 } }], ["/send/begin", []], ["/send/begin", { to: { a: 1 } }],
     ["/send/begin", { to: b.id, msg: { files: "abc" } }], ["/send/begin", { to: b.id, msg: { files: [null] } }], ["/send/begin", { to: b.id, msg: "metin" }],
     ["/send/begin", { to: b.id, msg: { files: [{ name: "x", size: 1.5 }] } }], ["/send/begin", { to: b.id, msg: { files: [{ name: "x", size: "abc" }] } }],
-    ["/send/commit", { msgId: { a: 1 } }], ["/send/commit", { msgId: "x".repeat(5000) }], ["/ack", { msgId: null }], ["/unpair", { id: 5 }]]) {
+    ["/send/commit", { msgId: { a: 1 } }], ["/send/commit", { msgId: "x".repeat(5000) }], ["/ack", { msgId: null }], ["/unpair", { id: 5 }],
+    ...["/send/begin", "/unpair", "/pair/create", "/pair/join"].map((y) => [y, { to: { toString: 1 }, id: { toString: 1 }, name: { toString: 1 }, code: { toString: 1 } }]),
+    ["/send/begin", { to: b.id, msg: { files: [{ name: { toString: 1 }, size: { toString: 1 } }] } }]]) {
     const r = await a.post(yol, g), ne = `${yol} ${JSON.stringify(g).slice(0, 50)}`;
     dogru(r.durum < 500, `${ne}: ${r.durum} ${r.metin}`);
     dogru(!/undefined|null|function|reading|SQLITE|Error/i.test(r.j?.error || ""), `${ne}: ${r.metin}`);

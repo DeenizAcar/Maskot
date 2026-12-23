@@ -89,7 +89,7 @@ class Kesici:
         self.kes, self.gecen, self.kesilen = kes, [], []
         self.s = socket.create_server(("127.0.0.1", 0))
         self.url = f"http://127.0.0.1:{self.s.getsockname()[1]}"
-        self.acik, self.bekle = [], lambda y, p: 0
+        self.acik, self.bekle, self.kapali = [], lambda y, p: 0, False      # kapali: internet kesik
         threading.Thread(target=self._dinle, daemon=True).start()
 
     def hepsini_kopar(self):
@@ -113,6 +113,8 @@ class Kesici:
             if not p:
                 return i.close()
             bas += p
+        if self.kapali:
+            return i.close()
         satir, *b = bas.split(b"\r\n\r\n")[0].decode("latin-1").split("\r\n")
         yontem, yol = satir.split()[:2]
         istek = (yontem, yol, {k.lower(): v.strip() for k, v in (x.split(":", 1) for x in b)})
@@ -486,6 +488,17 @@ class Ortak:
     def test_vazgecme(self):
         """SU-48: yüklenirken vazgeçince maskot hemen döner; indirilirken yalnızca yeni sunucuda; ulaştıysa "geç kaldın"."""
         self.sirayla(self.vazgec, ("yeni", "Android"))
+        # yanıt kaybolduktan sonra internet 10 sn kesik kalırsa da ikizi çıkmamalı
+        kez.clear()
+        threading.Thread(target=lambda: (bekle(lambda: len(k.kesilen) > 1, 20), setattr(k, "kapali", True), k.hepsini_kopar(),
+                                         time.sleep(10), setattr(k, "kapali", False)), daemon=True).start()
+        t = a.gonder(b.id, maskot(a, say="iki"))
+        self.assertTrue(bekle(lambda: len(b.maskotlar()) > 1))
+        if self.KAYNAK != "yeni":                    # eski sunucu, gönderen kopukken gelen onayı saklamıyor
+            self.assertTrue(bekle(lambda: k.kapali) and bekle(lambda: not k.kapali and a.bagli(), 40))
+        b.onay(b.maskotlar()[1][0])
+        self.assertTrue(bekle(lambda: a.sonuc(t), 40))
+        self.assertTrue(a.sonuc(t)[0], a.sonuc(t))
 
     def vazgec(self, surum):
         yeni, yavas = self.KAYNAK == "yeni", []
@@ -550,6 +563,36 @@ class Ortak:
 
         def biri(s):
             try:
+    def test_cevrimdisina_mesaj(self):
+        """E-10: çevrimdışına bırakılan mesaj, arkadaş (eski sürüm de olsa) bağlanınca gider; eski sunucuda eskisi gibi seker."""
+        self.sirayla(self.cevrimdisi, ("yeni", "Android"))
+
+    def cevrimdisi(self, surum):
+        k = Kesici(self.url)                         # alıcının interneti: k.kapali iken bağlanamaz
+        a, b = istemci(self.url, surum, "Ali"), PC(k.url, "yeni" if surum == "yeni" else "0.8.8", "Ayşe")
+        esles(a, b)
+        k.kapali = True
+        k.hepsini_kopar()
+        self.assertTrue(bekle(lambda: not a.gorur(b.id)))
+        t = a.gonder(b.id, maskot(a, say="merhaba", say_id="m1"), beklet=True)
+        if self.KAYNAK != "yeni":
+            self.assertTrue(bekle(lambda: a.sonuc(t)))
+            self.assertEqual(a.sonuc(t), (False, "çevrimdışı"))
+            return
+        self.assertTrue(bekle(lambda: a.birakildi(t)), "posta kutusuna bırakılmadı")
+        self.assertIsNone(a.sonuc(t))
+        t2 = a.gonder(b.id, maskot(a, say="vazgeçtim", say_id="m2"), beklet=True)
+        self.assertTrue(bekle(lambda: a.birakildi(t2)))
+        self.assertTrue(a.geri_al(a.birakildi(t2)))
+        k.kapali = False
+        self.assertTrue(bekle(b.maskotlar, 40), "bağlanınca gelmedi")
+        time.sleep(1)
+        (mid, msg, _), = b.maskotlar()
+        self.assertEqual((msg["say"], abs(msg["held"] / 1000 - time.time()) < 120), ("merhaba", True))
+        self.assertFalse(a.geri_al(mid), "gösterilen mesaj geri alınamaz")
+        b.onay(mid)
+        self.assertTrue(bekle(lambda: a.birakilan_sonucu(mid) is True), "gönderen öğrenemedi")
+
                 f(s)
             except (Exception, AssertionError) as e:
                 hata[s] = repr(e)

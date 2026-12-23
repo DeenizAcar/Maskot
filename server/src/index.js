@@ -74,11 +74,14 @@ const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const plain = (o) => (o && typeof o === "object" && !Array.isArray(o) ? o : {});
 
 /** İlk n harf; emoji ortadan bölünmez. */
-const clip = (s, n) => [...String(s).slice(0, n * 2)].slice(0, n).join("").toWellFormed();
+const clip = (s, n) => [...str(s).slice(0, n * 2)].slice(0, n).join("").toWellFormed();
 
 /** En çok 200 harflik dosya adı; uzunsa sonundaki uzantı korunur. */
 function fileName(n) {
-  n = String(n || "dosya");
+  n = str(n) || "dosya";
+/** Metin ya da sayı; başkası (nesne, boş) yok sayılır. */
+const str = (v) => (typeof v === "string" || typeof v === "number" ? String(v) : "");
+
   if (n.length <= 200) return n;
   const ext = (n.match(/\.[^.\\/]{1,15}$/) || [""])[0];
   return clip(n, 200 - ext.length) + ext;
@@ -103,7 +106,7 @@ function netKey(ip, n = 4) {
 
 /** Söylenen kodu sunucudaki yazıma çevir: "Çiçek - KEDİ 42" → "cicek-kedi-42". */
 function normalCode(s) {
-  s = String(s || "").slice(0, 100).replace(/[ıİI]/g, "i").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  s = str(s).slice(0, 100).replace(/[ıİI]/g, "i").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   return (s.match(/[a-z]+|\d+/g) || []).join("-");
 }
 
@@ -268,7 +271,8 @@ export class User extends DurableObject {
   }
 
   async deleteMsg(msgId, rec) {
-    for (const [i, f] of rec.msg.files.entries()) await this.dropChunks(msgId, i, rec.chunks[i] ?? Math.ceil(f.size / (rec.cs || OLD_CHUNK)));
+    // yarım dosyada kaç parça olduğu bilinmez: en küçük parça boyuna göre say (olmayanı silmek zararsız)
+    for (const [i, f] of rec.msg.files.entries()) await this.dropChunks(msgId, i, rec.chunks[i] ?? Math.ceil(f.size / OLD_CHUNK));
     await this.ctx.storage.delete(`in:${msgId}`);
     this.fetching.delete(msgId);
     this.told.delete(msgId);
@@ -403,7 +407,7 @@ export class User extends DurableObject {
 
     if (post && p === "/unpair") {
       const fr = await this.friends();
-      const fid = String(body.id || "");
+      const fid = str(body.id);
       if (own(fr, fid)) {
         delete fr[fid];
         await this.ctx.storage.put("friends", fr);
@@ -413,12 +417,12 @@ export class User extends DurableObject {
     }
 
     if (post && p === "/send/begin") {
-      const to = String(body.to || "");
+      const to = str(body.to);
       const fr = await this.friends();
       if (!own(fr, to)) return err("bu kişiyle eşleşme yok", 403);
       const msg = plain(body.msg);
       const files = (Array.isArray(msg.files) ? msg.files : []).map(plain)
-        .map((f) => ({ ...f, name: fileName(f.name), size: Number(f.size) }));   // "folder" gibi ek alanlar kalır
+        .map((f) => ({ ...f, name: fileName(f.name), size: Number(str(f.size) || NaN) }));   // "folder" gibi ek alanlar kalır
       if (files.length > MAX_FILES) return err(`en çok ${MAX_FILES} dosya`, 413);
       if (files.some((f) => f.size > MAX_FILE)) return err(`bir dosya en çok ${MAX_FILE / 1048576} MB olabilir`, 413);
       if (files.some((f) => !Number.isInteger(f.size) || f.size < 0)) return err("dosya boyutu bozuk", 400);
