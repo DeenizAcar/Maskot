@@ -51,3 +51,66 @@ Exe ölçümünde iki sürüm aynı anda çalıştı; yukarıdaki tablo daha gü
 py testler\olcum.py --sure 12
 ```
 Eski bir sürüm için `--kaynak yol\maskot.py`, derlenmiş program için `--exe yol\Maskot.exe`.
+
+---
+
+# Ek: 0.8.9 sonrası (23.12.2026, dal `claude/rapor-performans-376aab`)
+
+Bu ölçümler **meşgul bilgisayarda** yapıldı (beş oturum, emülatör, Blender; makine yükü %46–100). İşlemci yüzdeleri yukarıdaki
+sakin ölçümden yüksektir; yukarıdakiyle değil, yalnızca kendi satırındaki sürümlerle karşılaştır. Ekran 4480x1445 (iki monitör).
+
+## "Claude" taraması açıkken
+Tarama yükü o an ekranda ne değiştiğine bağlı. Bu yüzden 0.8.9 ile yeni hâl **aynı anda, aynı ekrana** baktı: 4 tur, 16'şar sn, ortanca.
+
+| | 0.8.9 | yeni |
+|---|---|---|
+| exe, bellek | 68,7 MB | **44,1 MB** |
+| exe, işlemci | %13,8 | %12,0 |
+| exe, tarama anındaki en yüksek bellek (paylaşılan dahil) | 173 MB | 143 MB |
+| Kaynaktan, bellek | 83,7 MB | **60,9 MB** |
+| Kaynaktan, işlemci | %6,1 | %6,2 |
+| Kaynaktan, en yüksek bellek (paylaşılan dahil) | 179 MB | 157 MB |
+
+- **exe'de hedef tuttu:** 0.8.8 aynı gün 46,5 MB ölçüldü (dönüşümlü, 4 tur).
+- **Kaynaktan çalıştırınca hedef (54 MB) tutmadı: 61 MB.** 0.8.8 aynı gün 52,6 MB. Önceden derlenmiş `.pyc` ile tek ölçümde yeni hâl
+  42,4 MB çıktı; farkın çoğu Python'un `maskot.py`'yi derlerken ayırıp geri vermediği bellek. Kullanıcının çalıştırdığı exe'de bu yok.
+- **İşlemci kazancı korundu, artmadı.** Fark ölçüm oynaması kadar. Yalnızca karşılaştırma adımı, ekran hiç değişmezken eskisinden
+  pahalı (yüklü makinede bakış başına 5 → 12 ms); 4 sn'de bir çalıştığı için toplamda görünmüyor.
+
+## Maskot kendi hâlindeyken (dönüşümlü, 4 tur, ortanca)
+| | 0.8.8 | 0.8.9 | yeni |
+|---|---|---|---|
+| exe, işlemci | %12,2 | %2,9 | %2,4 |
+| exe, bellek | 43,2 MB | 33,6 MB | 33,3 MB |
+| exe, açılışta işlemci | 2,80 sn | 1,38 sn | 1,35 sn |
+| Kaynaktan, işlemci | %9,0 | %1,4 | %1,5 |
+| Kaynaktan, açılışta işlemci | 1,56 sn | 1,39 sn | 1,34 sn |
+
+0.8.9 ile yeni arasındaki farklar ölçüm oynaması içinde: **boşta yük değişmedi.**
+
+## Ne değişti
+- **Tarama:** iki tam ekran görüntüsü (26 MB) artık tutulmuyor. Görüntü yalnızca bakarken var; öncekisi 256x32'lik kareler hâlinde
+  sıkıştırılmış duruyor (genelde 1–3 MB, bütün ekran videoyken en çok ~13 MB). Bağımsız denetçi eski ve yeni kodu 19.588 taramada
+  karşılaştırdı, sonuç hep aynıydı. Bu denetim, videodaki kareleri ham tutan son düzenlemeden önceydi.
+- **Açılış:** geçici klasördeki bütün dosyalara değil, yalnızca `maskot_` ile başlayanlara bakılıyor. Bu bilgisayarda (~4.000 dosya)
+  o adım 84 ms sürüyordu; toplam açılış süresinde belirgin bir fark ölçülmedi.
+- **Dokunulmayanlar:** maskot tam dururken yük zaten %0,3, yürürken %2,3 (tek ölçüm). Kalanı pencereyi göstermek ve Tk'nın kendi işi;
+  kayda değer bir kazanç bulunmadı.
+
+## Android (emülatör, imzasız sürüm derlemesi, ağ kapalı, 4 tur, ortanca)
+| | 0.8.8 | 0.8.9 | yeni |
+|---|---|---|---|
+| Dururken, işlemci | %18,6 | %5,0 | %3,7 |
+| Dururken, saniyede çizim | 12,3 | 8,3 | 6,8 |
+| Serbest gezerken, işlemci | %44,7 | %11,6 | %9,9 |
+| Ekran kapalı, işlemci | %4,9 | %0,1 | %0,1 |
+
+- 0.8.8'in ilk turunda maskot hiç çizilmedi; dururken ve gezerken o tur sayılmadı (3 tur).
+- Makine yükü %100'dü, turlar arasında oynama büyük. 0.8.8'e göre kazanç açık; 0.8.9 → yeni farkında güvenilir olan çizim sayısı.
+- Yeni: nefes alırken yarım piksel yerine bir piksel oynayınca yeniden çiziliyor. Ekran kapalıyken gereksiz iş kalmamış.
+- **Gerçek telefonda pil ölçümü yapılmadı** (telefon yok).
+
+## Sürümleri yan yana ölçmek için
+```powershell
+py testler\olcum.py --tur 4 --sure 14 --surum eski=yol\eski.py --surum yeni=maskot.py
+```

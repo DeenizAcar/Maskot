@@ -179,7 +179,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
         h = h * 31 + s.S
         h = h * 31 + view.topOff
         h = h * 31 + view.airPad
-        h = h * 31 + (squashNow() * 2 * s.spriteH).roundToInt()             // yarım piksellik değişim
+        h = h * 31 + (squashNow() * s.spriteH).roundToInt()                 // gövdenin tepesi bir piksel oynadıysa
         h = h * 31 + (if (now() < blinkUntil) 1 else 0)
         h = h * 31 + lookDir()
         h = h * 31 + (if (walkDir != 0) 1 + (frame / 8) % 2 else 0)          // adım
