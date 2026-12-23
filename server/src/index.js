@@ -32,6 +32,10 @@ const MAX_FILES = 50;
 const MAX_MSG = 64 * 1024;                 // maskot bilgisi (mesaj, dosya adları...) en çok bu kadar harf
 const MAX_BODY = 1024 * 1024;              // JSON istekleri (dosyalar PUT ile gider)
 const MAX_BOX = 900 * 1024 * 1024;         // bir kutuda bekleyen toplam (ücretsiz planda nesne başına 1 GB)
+const MAX_ALL = 4096;                      // bütün kutularda bekleyen toplam, MB (ücretsiz planda hesap başına 5 GB)
+const MAX_NET = 1800;                      // ... bunun bir genel IP'den gelen bölümü (kendi açtığı kimliklerle sunucuyu dolduran olmasın)
+const HOUR = 60 * 60 * 1000;
+const QUOTA_HOURS = 8;                     // geri verilmeyen yer bu kadar saat sonra kendiliğinden boşalır (hiçbir dosya bu kadar kalmaz)
 const MAX_FRIENDS = 100;                   // her bağlanma, arkadaş başına bir istek demek
 const MSG_TTL = 60 * 60 * 1000;            // teslim edilmeyen mesaj/dosya 1 saat sonra silinir
 const RESEND_TTL = 200 * 1000;             // kaçan maskot bu süre içinde yeniden yollanır (gönderen 300 sn bekler)
@@ -107,6 +111,8 @@ function logError(path, e) {
 
 const userStub = (env, id) => env.USER.get(env.USER.idFromName(id));
 const pairsStub = (env) => env.PAIRS.get(env.PAIRS.idFromName("pairs"));
+
+const quotaStub = (env) => env.PAIRS.get(env.PAIRS.idFromName("quota"));
 
 /** Nesneler arası çağrı (yalnızca sunucu içinde; dışarıdan /_/ yollarına erişilemez). */
 async function call(stub, path, body) {
@@ -258,6 +264,7 @@ export class User extends DurableObject {
     for (const [i, f] of rec.msg.files.entries()) await this.dropChunks(msgId, i, rec.chunks[i] ?? Math.ceil(f.size / (rec.cs || OLD_CHUNK)));
     await this.ctx.storage.delete(`in:${msgId}`);
     this.fetching.delete(msgId);
+    if (rec.quota) this.ctx.waitUntil(call(quotaStub(this.env), "/_/release", rec.quota).catch(() => {}));   // olmazsa saati gelince boşalır
   }
 
   async ensureAlarm() {
@@ -494,8 +501,15 @@ export class User extends DurableObject {
       const total = b.msg.files.reduce((n, f) => n + f.size, 0);
       if (total > MAX_BOX) return err(`bir seferde en çok ${MAX_BOX / 1048576} MB gönderilebilir`, 413);
       if (this.ctx.storage.sql.databaseSize + total > MAX_BOX) return err("arkadaşının kutusu dolu, biraz sonra dene", 409);
+      let quota;
+      if (total) {                         // hesabın ortak deposunda yer ayır
+        quota = { net: b.net, mb: Math.ceil(total / 1048576), hour: Math.floor(Date.now() / HOUR) };
+        const q = await call(quotaStub(this.env), "/_/reserve", quota).catch(() => ({ status: 503 }));
+        if (q.status === 409) return err(q.data.error, 409);
+        if (q.status !== 200) quota = undefined;             // sayaca ulaşılamadı: gönderimi engelleme
+      }
       await this.ctx.storage.put(`in:${b.msgId}`, {
-        from: b.from, msg: b.msg, chunks: b.msg.files.map(() => null), cs: CHUNK, at: Date.now(), ready: false,
+        from: b.from, msg: b.msg, chunks: b.msg.files.map(() => null), cs: CHUNK, at: Date.now(), ready: false, quota,
       });
       await this.ensureAlarm();
       return json({ ok: true });
@@ -564,12 +578,32 @@ export class User extends DurableObject {
   }
 }
 
-// ------------------------------------------------------------------ eşleşme kodları
+// ------------------------------------------------------------------ eşleşme kodları ("pairs") ve ortak depo sayacı ("quota")
 export class Pairs extends DurableObject {
   async fetch(req) {
     const p = new URL(req.url).pathname;
     const b = await req.json().catch(() => ({}));
     const now = Date.now(), st = this.ctx.storage;
+    if (p === "/_/reserve" || p === "/_/release") {
+      // tek kayıt: {saat: {ağ: MB}}. Bırakılmayan (nesne çökmüş olabilir) eski saatler atılır
+      const all = (await st.get("quota")) || {}, hour = Math.floor(now / HOUR);
+      let sum = 0, net = 0;
+      for (const [h, nets] of Object.entries(all)) {
+        if (Number(h) <= hour - QUOTA_HOURS) { delete all[h]; continue; }
+        for (const [k, mb] of Object.entries(nets)) { sum += mb; if (k === b.net) net += mb; }
+      }
+      const nets = all[b.hour] || {}, had = own(nets, b.net) ? nets[b.net] : 0;
+      if (p === "/_/reserve") {
+        if (sum + b.mb > MAX_ALL || net + b.mb > MAX_NET) return err("sunucuda şu an yer yok, biraz sonra dene", 409);
+        all[b.hour] = { ...nets, [b.net]: had + b.mb };
+      } else {
+        if (!had) return json({ ok: true });
+        if (had > b.mb) nets[b.net] = had - b.mb; else delete nets[b.net];
+        if (!Object.keys(nets).length) delete all[b.hour];
+      }
+      await st.put("quota", all);
+      return json({ ok: true });
+    }
     if (p === "/_/create") {
       const old = await st.get(`own:${b.id}`);               // yeni kod isteyince önceki geçersiz olur
       if (old && ((await st.get(`code:${old.code}`)) || {}).id === b.id) await st.delete(`code:${old.code}`);

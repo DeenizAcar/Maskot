@@ -690,6 +690,30 @@ test("Onay: gönderene haber verilemezse kayıt silinmiyor, istemci yineleyebili
   esit(Object.keys((await bak(sv, b.id)).kayit).filter((k) => /^(c|in):/.test(k)), []);
 }, { depo: true });
 
+test("SU-42 ortak depo sayacı: ağ başına ve toplam sınır, onayda ve silinince boşalma", async (sv) => {
+  const bakQ = async () => (await bak(sv, "quota", "PAIRS")).kayit.quota || {}, topla = (q) => Object.values(q).flatMap((n) => Object.values(n)).reduce((x, y) => x + y, 0);
+  const buyuk = (n) => Array(n).fill({ name: "x", size: 95 * 1048576 }), once = 0;
+  await koy(sv, "quota", { quota: {} }, "PAIRS");             // önceki testlerin bekleyenleri sayılmasın
+  const kotu = [];
+  for (const ip of ["66.1.1.1", "66.1.1.1", "66.1.1.1", "66.2.2.2", "66.2.2.2", "66.3.3.3"]) {
+    const [a, b] = await cift(sv, { ip }); const r = await basla(a, b, buyuk(9)); kotu.push([a, b, r]);
+  }
+  esit(kotu.map(([, , r]) => r.durum), [200, 200, 409, 200, 200, 409], "ağ başına 1800 MB, toplam 4096 MB");
+  esit(kotu[2][2].j.error, "sunucuda şu an yer yok, biraz sonra dene");
+  const [c, d] = await cift(sv);
+  esit((await basla(c, d)).durum, 200, "dosyasız mesaj etkilenmez");
+  const id = await gonder(c, d, [Buffer.alloc(3e6)]);
+  esit(topla(await bakQ()) - once, 4 * 855 + 3, "3 MB'lık gönderim");
+  await d.post("/ack", { msgId: id, ok: true });
+  for (const i of [0, 1, 3, 4]) await kotu[i][0].post("/send/commit", { msgId: kotu[i][2].j.msgId });     // dosyalar eksik → silinir
+  for (let i = 0; i < 40 && topla(await bakQ()) !== once; i++) await uyu(50);
+  esit(topla(await bakQ()), once, "hepsi geri verildi");
+  const h = Math.floor(Date.now() / 3600000);
+  await koy(sv, "quota", { quota: { [h - 8]: { "1.1.1.1": 4000 }, [h - 1]: { "1.1.1.1": 5 } } }, "PAIRS");
+  await gonder(c, d, [Buffer.alloc(10)]);
+  esit(Object.keys(await bakQ()), [String(h - 1), String(h)], "eski saat atıldı");
+}, { depo: true, tek: true });
+
 // ------------------------------------------------------------------ çalıştır
 const t0 = performance.now();
 let gecti = 0, kaldi = 0, atlandi = 0;
