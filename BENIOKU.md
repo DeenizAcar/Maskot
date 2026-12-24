@@ -103,6 +103,19 @@ kendiliğinden kapanırsa "iletildi" kalır. İki tarafta da 0.8.7 gerekir. Tam 
 Mesajdaki bağlantılar (baloncukta ve **Son mesajlar**'da) mavi ve tıklanabilir; tarayıcıda açılır, baloncuk kapanmaz.
 `https://` yazmasan da olur: `youtube.com/watch?v=...` gibi adresler de bağlantı sayılır (maskota sürüklenen ya da paylaşılan yazıda da).
 
+**Hızlı mesaj**: maskota bir kez tıkla, açılan küçük kutuya yaz, Enter'a bas (Ayarlar → Ekstra'dan kapatılır).
+Aynı mesajı ya da dosyayı **birkaç kişiye** birden seçebilirsin; maskot sırayla götürür.
+
+## Maskotun huyları (0.8.10)
+- **Tepkiler**: ekranındaki misafire tıkla; kalp, gülme ya da beğeni bırak, evine onunla döner.
+- **Uyku**: uzun süre dokunmazsan uyur, gece uyku tulumu giyer. Dokununca ya da biri gelince uyanır.
+- **Rahatsız etme**: 30 dakika, 1 saat ya da 3 saat sessiz kal. O sırada gelenler saklanır, süre bitince gösterilir.
+- **Özel günler**: yılbaşı, 21 Mart ve doğum gününde kendiliğinden aksesuar takar.
+- **Panodan yedirme**: kopyaladığın resmi, dosyayı ya da yazıyı maskota ver. PC'de ekrandan seçtiğin parçayı da yer.
+- **Son gelenler**: gelen dosyaları listeden tıklayıp aç.
+- **Görev çubuğu simgesi** (PC): saatin yanındaki simgeden maskota ulaşırsın.
+- Uyku, özel günler ve hızlı mesaj **Ayarlar → Ekstra** sekmesinden açılıp kapanır.
+
 ## Görünüm: renk, aksesuar, ad, ses
 - **Renk**: hazır renkler ya da **+** ile istediğin renk (gözler koyu renklerde açık olur). Eklediğin özel renkler
   saklanır (en çok 12), birine tıklayınca ona geçer. Silmek için PC'de sağ tıkla, telefonda basılı tut; onay sorar.

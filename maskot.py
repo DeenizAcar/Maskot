@@ -991,11 +991,13 @@ def load_config(path):
                        and (isinstance(c.get("addr"), str) or isinstance(c.get("cloud"), str))]
     cfg.setdefault("right", None)         # sağa atınca giden kişinin adı
     cfg.setdefault("left", None)
-    cfg.setdefault("bubble", False)       # "yeni proje" baloncuğu kendiliğinden çıksın mı (varsayılan: hayır)
-    cfg.setdefault("claude_jump", True)   # ekranda "Claude" yazısı çıkınca üstüne zıplasın mı
-    cfg.setdefault("open_links", True)    # gelen bağlantılar tarayıcıda kendiliğinden açılsın mı
-    cfg.setdefault("sounds", True)        # küçük sesler (kısık)
-    cfg.setdefault("autostart", True)     # Windows açılınca kendiliğinden başlasın
+    for key, value in (("bubble", False),        # "yeni proje" baloncuğu kendiliğinden çıksın mı (varsayılan: hayır)
+                       ("claude_jump", True),    # ekranda "Claude" yazısı çıkınca üstüne zıplasın mı
+                       ("open_links", True),     # gelen bağlantılar tarayıcıda kendiliğinden açılsın mı
+                       ("sounds", True),         # küçük sesler (kısık)
+                       ("autostart", True)):     # Windows açılınca kendiliğinden başlasın
+        if type(cfg.get(key)) is not bool:       # eksik ya da bozuk: yoksa Ayarlar penceresi açılmaz
+            cfg[key] = value
     cfg["own_hat_send"] = cfg.get("own_hat_send") is True      # kendi çizdiğim aksesuar arkadaşlarımın ekranında da görünsün
     if not valid_color(cfg.get("color")):  # hazır renk adı ya da "#rrggbb"
         cfg["color"] = DEFAULT_COLOR
@@ -2594,6 +2596,17 @@ class Mascot:
         start = (getattr(e, "x_root", mx), getattr(e, "y_root", my - 40))
 
         def swallowed(paths):
+            if not self.is_own and self.away:         # dosya uçarken misafir ekrandan çıktı: onunla gitmesin
+                self.mouth_open = False
+                names = os.path.basename(os.path.normpath(items[0])) if len(items) == 1 else f"{len(items)} şey"
+                only = [p for p in paths if p in MADE_FILES and p not in FOLDER_ZIPS]      # kesit, yazı: başka kopyası yok
+                forget_made([p for p in paths if p in FOLDER_ZIPS])
+                if only:
+                    MADE_FILES.difference_update(only)
+                    self.app.save_quietly(only, "Misafir gitti, yetişmedi: {} → İndirilenler")
+                else:
+                    self.app.toast(self.app.own, f"Misafir gitti, yetişmedi: {names}\nDosyan yerinde duruyor", 4000)
+                return
             self.files.extend(paths)
             self.app.sound("yut")
             self.mouth_open = False

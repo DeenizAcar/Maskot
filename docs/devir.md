@@ -14,12 +14,12 @@
 
 ### Sıradaki işler (kullanıcı "sonra devam ederiz" dedi)
 Ayrıntılar: `docs/devir-yenilikler.md`, `devir-sunucu.md`, `devir-eksikler.md`, `devir-hata-listesi.md`, `devir-performans.md`.
-1. Birleşmede görülen: misafir kenardan çıkarken ona verilen dosya onunla gidiyor (dosya diskte kalır).
+1. ~~Misafir kenardan çıkarken ona verilen dosya onunla gidiyor.~~ `portfolyo` dalında düzeldi (24.12.2026, push yok).
 2. Yenilikler grup 2 denetiminin kalan bulguları (4, 5, 6, 8, 9, 10, 11); Y-06 ve Y-08'in denetimi.
 3. Başlanmayan yenilikler: Y-12, Y-14, Y-16, Y-17, Y-20, Y-21. Şifreleme: SU-40, SU-44, Y-01.
 4. E-11 (büyük dosya) ve performans işinin ikinci denetimi.
-5. Bozuk bir aç/kapa ayarı varsa Ayarlar açılmıyor; %150 ölçekte uzun ad listesi; Android'de roket ve paraşüt çizimi.
-6. `BENIOKU.md`'ye 0.8.10'un yeni özellikleri yazılacak.
+5. ~~Bozuk bir aç/kapa ayarı varsa Ayarlar açılmıyor~~ (`portfolyo` dalında düzeldi); %150 ölçekte uzun ad listesi; Android'de roket ve paraşüt çizimi.
+6. ~~`BENIOKU.md`'ye 0.8.10'un yeni özellikleri~~ (`portfolyo` dalında yazıldı).
 7. Canlı sunucuda denemeden kalan uydurma `bbbb…` kimliği duruyor (zararsız).
 8. `android/maskot-release.jks` ve şifresinin yedeğini kullanıcı almalı.
 

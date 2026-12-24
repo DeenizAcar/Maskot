@@ -11,6 +11,8 @@ test_arayuz.py'deki kurulumu kullanır: ağa çıkmaz, gerçek ayarlara dokunmaz
 import json
 import os
 import sys
+import tempfile
+import time
 import types
 import unittest
 
@@ -315,6 +317,64 @@ class KendiAksesuarim(Temel):
         self.assertNotEqual(s.snapshot(), s.saved)
         s.save()
         self.assertIs(self.M.load_config(self.app.cfg_path)["own_hat_send"], True)
+
+
+class BozukAyar(Temel):
+    def test_bozuk_ac_kapa_ayari_ayarlari_engellemez(self):
+        varsayilan = {"bubble": False, "claude_jump": True, "open_links": True, "sounds": True, "autostart": True}
+        self.ac()
+        for bozuk in ("evet", None, [1], {}, 7):
+            with open(self.app.cfg_path, "w", encoding="utf-8") as f:
+                json.dump(dict(self.app.cfg, **dict.fromkeys(varsayilan, bozuk)), f)
+            cfg = self.M.load_config(self.app.cfg_path)
+            self.assertEqual({k: cfg[k] for k in varsayilan}, varsayilan, bozuk)
+        self.app.cfg.update({k: cfg[k] for k in varsayilan})
+        self.assertTrue(self.ayarlar())
+        ters = {k: not v for k, v in varsayilan.items()}           # geçerli seçimlere dokunulmaz
+        with open(self.app.cfg_path, "w", encoding="utf-8") as f:
+            json.dump(dict(self.app.cfg, **ters), f)
+        cfg = self.M.load_config(self.app.cfg_path)
+        self.assertEqual({k: cfg[k] for k in ters}, ters)
+
+
+class KenardaVerilenDosya(Temel):
+    def test_misafir_cikarken_ucan_dosya_kaybolmaz(self):
+        self.ac()
+        self.app.net.online["right"] = True
+        self.gelsin()
+        self.ilerle(4)
+        m = self.misafirler()[0]
+        yol = os.path.join(tempfile.mkdtemp(prefix="maskot_test_"), "not.txt")
+        with open(yol, "w") as f:
+            f.write("x")
+        yazilar = []
+        self.app.toast = lambda kim, yazi, ms=0: yazilar.append((kim, yazi))
+        self.birak(m, yol)                                # dosya ağzına doğru uçuyor
+        self.app.return_home(m)                           # o sırada ekrandan çıktı
+        self.ilerle(2)
+        self.assertEqual(m.files, [], "gitmiş misafir dosyayı yutmamalı")
+        self.assertFalse(m.mouth_open)
+        self.assertTrue(os.path.exists(yol))
+        self.assertTrue([y for kim, y in yazilar if kim is self.own and "not.txt" in y], yazilar)
+
+    def test_yetismeyen_yazi_indirilenlere_kaydedilir(self):
+        self.ac()
+        self.app.net.online["right"] = True
+        self.gelsin()
+        self.ilerle(4)
+        m = self.misafirler()[0]
+        m.on_drop(types.SimpleNamespace(x_root=m.x, y_root=m.y, action="copy", data="yalnız burada duran yazı"))
+        self.app.return_home(m)
+        for _ in range(100):
+            self.ilerle(0.3)
+            if os.listdir(self.app.downloads):
+                break
+            time.sleep(0.02)
+        adlar = os.listdir(self.app.downloads)
+        self.assertEqual(len(adlar), 1)
+        with open(os.path.join(self.app.downloads, adlar[0]), encoding="utf-8-sig") as f:
+            self.assertIn("yalnız burada duran yazı", f.read())
+        self.assertEqual(m.files, [])
 
 
 class Erisilebilirlik(Temel):
