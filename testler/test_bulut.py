@@ -415,6 +415,7 @@ class Ortak:
 
     @classmethod
     def setUpClass(cls):
+        KODLAR.clear()                          # öbür sınıfın sunucusundan kalan kodlar karışmasın
         cls.url = sunucu(cls.KAYNAK, cls.PORT)
 
     def cift(self, x="yeni", y="yeni"):
