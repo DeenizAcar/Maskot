@@ -178,6 +178,8 @@ class MascotService : Service() {
     fun updateBlocker(): String? = when {
         own.away -> "Maskotun şu an arkadaşında; dönünce tekrar dene"
         mascots.any { it.busy || it.deliverPending || it.sayText != null } -> "Maskot şu an meşgul, birazdan tekrar dene"
+        FileUtil.lostNames(own.files).isNotEmpty() ->
+            "Maskotun ağzında gönderilmemiş dosya var (${FileUtil.lostNames(own.files)}); önce gönder ya da geri al"
         else -> null
     }
 
@@ -996,6 +998,7 @@ class MascotService : Service() {
         m.busy = true
         m.vy = -9 * k
         main.postDelayed({
+            m.chute = false                          // havadayken yollandıysa roketle paraşüt birlikte çizilmesin
             m.rocket = if (side == "right") 1 else -1
             m.vx = 0f; m.vy = 0f
             m.y -= ROCKET_EXTRA_ROWS * S
@@ -1045,6 +1048,7 @@ class MascotService : Service() {
         c.vy = -9 * k                                         // el sallar gibi zıplar
         wake()
         main.postDelayed({                                    // yere inince rokete biner
+            c.chute = false
             c.exitingSide = c.cameFrom
             c.rocket = if (c.cameFrom == "right") 1 else -1
             c.vx = 0f; c.vy = 0f

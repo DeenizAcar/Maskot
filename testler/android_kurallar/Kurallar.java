@@ -63,6 +63,27 @@ public class Kurallar {
             var f = Config.class.getMethod("contactByHost", String.class);
             return f.invoke(c, "127.0.0.1") + " " + f.invoke(c, "10.9.8.7");
         }));
+        r.put("gunler", dene(() -> {
+            JSONArray o = new JSONArray();
+            for (int i = 0; i < g.getJSONArray("gunler").length(); i++) {
+                JSONArray s = g.getJSONArray("gunler").getJSONArray(i);
+                var gun = java.time.LocalDate.parse(s.getString(0));
+                String hat = ExtrasKt.seasonHat(gun, s.getString(2));
+                o.put(new JSONArray().put(hat == null ? JSONObject.NULL : hat).put(ExtrasKt.sameSeason(gun, s.getString(1), s.getString(2))));
+            }
+            return o;
+        }));
+        r.put("yarim", dene(() -> {                       // yazılıp bırakılan hızlı mesajlar
+            var q = QuickActivity.Companion;
+            q.keep("Ali", "bir"); q.keep("Veli", "iki"); q.keep("Ali", "üç");
+            return q.getLeft().toString();
+        }));
+        r.put("silinecek", dene(() -> {
+            var f = new File(is, "yazi.txt");
+            var asil = new kotlin.Pair<>(new File(is, "foto.jpg"), "foto.jpg");
+            FileUtil.INSTANCE.getOnlyHere().add(f.getPath());
+            return FileUtil.INSTANCE.lostNames(List.of(asil)) + "|" + FileUtil.INSTANCE.lostNames(List.of(asil, new kotlin.Pair<>(f, "yazi.txt")));
+        }));
         long t = System.nanoTime();
         Object satir = dene(() -> {
             Net.Companion n = Net.Companion;

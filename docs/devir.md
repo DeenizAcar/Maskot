@@ -1,6 +1,20 @@
 # Devir notu
 
-## Şu anki durum (23.12.2026, 0.8.10)
+## Şu anki durum (24.12.2026): düzeltmeler `main`'de, sürüm çıkmadı
+- **Yapıldı (PC ve Android):** yenilikler grup 2 denetiminin kalan bulguları (4, 5, 6, 8, 9, 10) ve eksikler listesinin 1, 2, 5. maddeleri:
+  - Sen yokken açık kalan saklı mesaj baloncuğu misafirin mesajını bekletmiyor; saklı mesaj sonra yeniden çıkıyor.
+  - Büyük yazı ölçeğinde (%125+) tepkiler "cevap yaz" / "kapat" ile çakışmıyor.
+  - Özel gün aksesuarı "Bugünkünü çıkar" ile çıkarılıyor; atlama gün değil dönem için (`same_season` / `sameSeason`).
+  - Yalnızca maskotta duran dosya (pano, ekran, sürüklenen/paylaşılan yazı) geri verirken ve çıkarken adıyla soruluyor
+    (`only_here` / `FileUtil.onlyHere`); böyle dosya varken güncelleme beklenir.
+  - Android'de başka kişilere yazılmış yarım mesajlar birbirine eklenmiyor (`QuickActivity.keep`).
+  - Android'de uyurken ve sessizken pencere uzamıyor: ay ve z'ler gövdenin boş köşesinde, sol kenarda sağ köşede.
+  - Bozuk aç/kapa ayarı Ayarlar'ı kilitlemiyor; yutarken silinen dosya hata vermiyor; tam ekranda simgeden "Mesaj yaz" ayarları açıyor.
+- **Testler:** yerelde hepsi geçti (arayüz 99, yenilik 107, eksikler 34, birleşim 7, uyum 56, ağ, çekirdek); yeni testlerin PC olanları eski kodda kalıyor.
+  Emülatörde (canlıya bağlanmayan kopya) uyku, "Bugünkünü çıkar", geri verme ve çıkış soruları denendi. **Denenmedi:** gerçek telefon, iki cihaz.
+- **Bekleyen onay:** 0.8.11 yayını (sürüm numarası, exe, imzalı APK, GitHub Release). Kullanıcı isterse yapılır.
+
+### 0.8.10 (23.12.2026)
 - **0.8.10 yayında (GitHub v0.8.10):** ayrı dallarda biten beş iş (performans, hata listesi, eksikler, sunucu, yenilikler) `main`'de birleşti.
   Çıktılar: `dist/0.8.10/Maskot.exe`, `dist/0.8.10/AgMaskotu-0.8.10.apk` (versionCode 14, imza öncekiyle aynı).
 - **Sunucu yayında:** sürüm `6c9841a5`. Sorun çıkarsa `cd server`, `npx wrangler rollback 9f956efb-7e02-4d3a-92b5-78ff6555dc8c`
@@ -15,11 +29,10 @@
 ### Sıradaki işler (kullanıcı "sonra devam ederiz" dedi)
 Ayrıntılar: `docs/devir-yenilikler.md`, `devir-sunucu.md`, `devir-eksikler.md`, `devir-hata-listesi.md`, `devir-performans.md`.
 1. Birleşmede görülen: misafir kenardan çıkarken ona verilen dosya onunla gidiyor (dosya diskte kalır).
-2. Yenilikler grup 2 denetiminin kalan bulguları (4, 5, 6, 8, 9, 10, 11); Y-06 ve Y-08'in denetimi.
+2. Yenilikler grup 2 denetiminden yalnız 11 kaldı (emin değil, bildirim yenileme); Y-06 ve Y-08'in denetimi.
 3. Başlanmayan yenilikler: Y-12, Y-14, Y-16, Y-17, Y-20, Y-21. Şifreleme: SU-40, SU-44, Y-01.
 4. E-11 (büyük dosya) ve performans işinin ikinci denetimi.
-5. Bozuk bir aç/kapa ayarı varsa Ayarlar açılmıyor; %150 ölçekte uzun ad listesi; Android'de roket ve paraşüt çizimi.
-6. `BENIOKU.md`'ye 0.8.10'un yeni özellikleri yazılacak.
+5. %150 ölçekte uzun ad listesi.
 7. Canlı sunucuda denemeden kalan uydurma `bbbb…` kimliği duruyor (zararsız).
 8. `android/maskot-release.jks` ve şifresinin yedeğini kullanıcı almalı.
 

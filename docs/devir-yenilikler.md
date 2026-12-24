@@ -20,7 +20,7 @@ Sınanmayan:
   dosya); gerçek Claude Code'daki deneme eski komutlaydı.
 - Boşta işlemci/bellek (`testler/olcum.py`) ve exe boyutu ölçülmedi.
 
-## Sıradaki adım 1: Grup 2 denetiminin bulguları (HİÇBİRİ düzeltilmedi)
+## Sıradaki adım 1: Grup 2 denetiminin bulguları (24.12.2026: 11 dışında hepsi düzeltildi)
 Fark incelemesi (cfa66b9'a göre). Yüksek önemde bulgu yok. Android olanlar yalnız kod okumasıyla bulundu.
 1. Orta, PC: pano (ve Y-06 ekran) resmi hazırlanırken mesaj gönderilirse resim sessizce kaybolur. Plan: `Extras.feeding` bayrağı,
    `send_message` ve `cant_feed` "hazırlanıyor" desin; "Maskota verdim" yutunca yazılsın; kutu kapandıysa hata `toast` ile.

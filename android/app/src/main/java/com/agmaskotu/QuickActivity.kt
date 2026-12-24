@@ -38,8 +38,14 @@ class QuickActivity : Activity() {
             private set
         private const val NOBODY = "(kişi seç)"
 
-        /** Kutu açıkken başka uygulamaya geçildi: yazılan (kime, yazı) kaybolmasın, sonraki açılışta geri gelsin. */
-        var left: Pair<String, String>? = null
+        /** Kutu açıkken başka uygulamaya geçildi: yazılanlar (kime, yazı) kaybolmasın, sonraki açılışlarda sırayla geri gelsin. */
+        val left = mutableListOf<Pair<String, String>>()
+
+        /** Aynı kişiye olanlar birleşir; başkasına yazılan ayrı durur, yoksa yanlış kişiye giderdi. */
+        fun keep(who: String, text: String) {
+            val i = left.indexOfFirst { it.first == who }
+            if (i < 0) left.add(0, who to text) else left[i] = who to left[i].second + "\n" + text
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,9 +69,9 @@ class QuickActivity : Activity() {
             savedInstanceState.getStringArray("cok")?.takeIf { it.isNotEmpty() }?.let { setMany(it.toList()) }
         } else {
             val bounced = AppState.bouncedDraft
-            (bounced ?: left)?.let { (who, text) ->
-                if (bounced != null) { AppState.bouncedDraft = null; say("Bu mesaj gitmemişti, yeniden gönderebilirsin", true) }
-                else left = null                                 // ikisi de varsa yarım yazı bir sonraki açılışa kalır
+            (bounced ?: left.removeFirstOrNull())?.let { (who, text) ->
+                if (bounced != null) { AppState.bouncedDraft = null;      // yarım yazı da varsa bir sonraki açılışa kalır
+                    say("Bu mesaj gitmemişti, yeniden gönderebilirsin", true) }
                 edit.setText(text)
                 pick(who)
             }
@@ -200,7 +206,7 @@ class QuickActivity : Activity() {
         say("Hazırlanıyor…", false)
         val app = applicationContext
         thread {                                                 // büyük dosya kopyalanırken ekran donmasın
-            val files = if (uris.isNotEmpty()) FileUtil.copyUris(app, uris) else listOfNotNull(FileUtil.textToFile(app, text!!))
+            val files = if (uris.isNotEmpty()) FileUtil.copyUris(app, uris).onEach { FileUtil.onlyHere.add(it.first.path) } else listOfNotNull(FileUtil.textToFile(app, text!!))
             runOnUiThread {
                 val svc = AppState.service
                 if (svc == null) { FileUtil.deleteAll(files); say("Maskot çalışmıyor", true); return@runOnUiThread }
@@ -236,7 +242,7 @@ class QuickActivity : Activity() {
         super.onStop()
         open = false
         if (isChangingConfigurations || isFinishing || !::edit.isInitialized) return
-        if (edit.text.isNotBlank()) left = left?.let { it.first to it.second + "\n" + edit.text } ?: ((to.selectedItem as? String ?: "") to edit.text.toString())
+        if (edit.text.isNotBlank()) keep(to.selectedItem as? String ?: "", edit.text.toString())
         finish()                                                 // arkada açık kalmasın
     }
 }

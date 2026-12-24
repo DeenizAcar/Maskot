@@ -3,7 +3,8 @@
 Görev çubuğunda gezen küçük bir yaratık. Dosyayı yutar, arkadaşının ekranına taşır.
 
 ## Kontroller
-- **Sürükle, bırak**: fırlatır. **Tıkla**: zıplar.
+- **Sürükle, bırak**: fırlatır. **Tıkla**: zıplar ve küçük **mesaj kutusu** açılır (Ekstra ayarlarından kapatılır).
+  **Misafire tıkla**: ❤ 😂 👍 tepki ver, evine dönünce sahibine gösterir.
 - **Yukarı fırlat**: düşerken paraşüt açılır, görev çubuğuna süzülür.
 - **Dosyayı maskotun üstüne sürükle**: ağzını açar, yutar, yanakları şişer (birden çok dosya da olur).
 - **Sağ ya da sol kenardan fırlat**: ayarlarda o tarafa kim seçiliyse ona gider.
@@ -11,6 +12,8 @@ Görev çubuğunda gezen küçük bir yaratık. Dosyayı yutar, arkadaşının e
 - **Sağ tık**: ayarlar penceresi. Ağzında dosya varken **"kime gitsin?"** menüsü açılır: sağa ya da sola atanmamış
   bir arkadaşına da ayar değiştirmeden gönderirsin (telefonda: maskota **basılı tut**). Fareyle uğraşmadan
   Ayarlar → Genel'deki **Dosya ver…** ve **Gönder…** düğmeleri de aynı işi yapar.
+
+- **Görev çubuğundaki simge** (PC) ya da **bildirimdeki düğmeler** (telefon): gizle, sessize al, çık.
 
 ## Karşı tarafta ne oluyor
 1. Senin maskotun ekranına girer (yüksekten gelirse paraşütle iner).
@@ -40,6 +43,12 @@ monitörün dış kenarındadır. Monitör takıp çıkarınca kendini ayarlar.
 - **Sürüklenen yazı**: `.txt` dosyası olur (ilk kelimeler dosya adı).
 - **Sürüklenen bağlantı** (adres çubuğundan, ya da telefonda Chrome'da Paylaş > "Maskota yedir"): karşıya varınca
   doğrudan tarayıcıda açılır (PC ve telefon; ayarlardan kapatılabilir, o zaman `.url` olarak İndirilenler'e kaydedilir).
+
+- **Panodaki resim, dosya ya da yazı**: mesaj kutusunda **Panodakini yedir** (PC'de Ctrl+V de olur).
+- **Ekrandan bir parça** (PC): **Ekrandan yedir…** de, alanı seç; maskot resme girmez.
+
+Panodan ve ekrandan verilen resim ile sürüklenen yazı yalnızca maskotun ağzındadır: geri alırken ya da programdan çıkarken
+silineceği adıyla sorulur.
 
 Ağzında dosya taşıyan maskotun başında sarı bir **ünlem** durur (sende de, karşıya vardığında da), teslim edince kaybolur.
 
@@ -103,6 +112,17 @@ kendiliğinden kapanırsa "iletildi" kalır. İki tarafta da 0.8.7 gerekir. Tam 
 Mesajdaki bağlantılar (baloncukta ve **Son mesajlar**'da) mavi ve tıklanabilir; tarayıcıda açılır, baloncuk kapanmaz.
 `https://` yazmasan da olur: `youtube.com/watch?v=...` gibi adresler de bağlantı sayılır (maskota sürüklenen ya da paylaşılan yazıda da).
 
+**Birkaç kişiye**: mesaj kutusundaki **Birkaç kişi…** ile seçersin; maskot sırayla hepsine uğrar, yarıda bitirmek için ona tıkla.
+
+## Rahatsız etme, uyku, özel günler (Ayarlar → Ekstra)
+- **Rahatsız etme** (30 dakika, 1 saat, 3 saat): gelen maskot görünmeden evine döner, getirdiği mesaj ve dosya saklanır;
+  süre bitince maskotun gösterir. Maskot gizliyken de böyledir.
+- **Uyku**: 10 dakika (gece 2 dakika) dokunulmayınca uyur, gece tulum giyer; dokununca ya da biri gelince uyanır.
+- **Özel günler**: 24 Aralık - 1 Ocak yılbaşı şapkası, 21 Mart çiçek tacı, doğum gününde pasta. **Bugünkünü çıkar** dersen
+  o dönem bitene kadar kendi aksesuarı kalır.
+- **Claude habercisi** (PC): Claude Code işini bitirince ya da izin bekleyince maskot zıplayıp haber verir.
+- **Gelenler** (telefonda **Son gelenler**): son 30 dosya kimden geldi; adına tıkla, açılır.
+
 ## Görünüm: renk, aksesuar, ad, ses
 - **Renk**: hazır renkler ya da **+** ile istediğin renk (gözler koyu renklerde açık olur). Eklediğin özel renkler
   saklanır (en çok 12), birine tıklayınca ona geçer. Silmek için PC'de sağ tıkla, telefonda basılı tut; onay sorar.
@@ -128,7 +148,7 @@ Mesajdaki bağlantılar (baloncukta ve **Son mesajlar**'da) mavi ve tıklanabili
   Telefonda maskota çift dokunmak ayarları, çift dokunup basılı tutmak dosya göndermeyi açar.
 
 ## Ayarlar (sağ tık / çift dokun)
-PC'de sekmeli pencere (**Kişiler, Mesaj, Görünüm, Genel**), telefonda kartlar halinde tek ekran:
+PC'de sekmeli pencere (**Kişiler, Mesaj, Gelenler, Görünüm, Genel, Ekstra**), telefonda kartlar halinde tek ekran:
 - Benim adresim (Kopyala düğmesiyle arkadaşına gönder; aynı ağ için)
 - **Kod oluştur / Kod gir**: internetten eşleşme
 - Kişiler: ekle / düzenle / sil; **Sola atınca** ve **Sağa atınca**: kime gideceği
@@ -136,7 +156,7 @@ PC'de sekmeli pencere (**Kişiler, Mesaj, Görünüm, Genel**), telefonda kartla
 - Renk, boyut, aksesuar, ad (önizlemeyle; İptal edersen eski haline döner)
 - **Windows açılınca başlat** / **Telefon açılınca başlat**, **Sesler**, **Gelen bağlantıları tarayıcıda hemen aç** (hepsi varsayılan açık)
 - PC: **"Claude" yazısına zıplasın** (açık), **"Yeni proje" baloncuğu kendiliğinden çıksın** (kapalı)
-- Maskotun ağzındaki dosyaları geri verme (dosyalar yerinde kalır, sadece gönderilmez)
+- Maskotun ağzındaki dosyaları geri verme (asılları yerinde kalır; yalnızca maskotta duran varsa silineceğini adıyla söyler)
 - **Maskotu kapat**
 
 Kaydedilmemiş değişiklik ya da gönderilmemiş mesaj varken kapatırsan (ya da programdan çıkarsan) önce sorar.

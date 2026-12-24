@@ -24,7 +24,7 @@ class ExtraCfg {
     )
     val inbox = InboxLog()              // son gelen dosyalar (Y-09)
     var birthday = ""                   // doğum günü "AA-GG"; boş: yok
-    var seasonSkip = ""                 // o gün başka aksesuar seçildi: "YYYY-AA-GG"
+    var seasonSkip = ""                 // o günkü aksesuar istenmedi: "YYYY-AA-GG" (dönemi bitene dek geçerli)
     var quickTo = ""                    // hızlı mesajda son seçilen kişi
     var quietUntil = 0.0                // bu ana kadar sessiz (saniye) (Y-05)
     val quietHeld = mutableListOf<JSONObject>()    // sessizken gelen, daha gösterilmemiş mesajlar
@@ -62,6 +62,7 @@ const val LOOK_MOON = 1
 const val LOOK_Z1 = 16                   // uyuyor: z'lerin iki karesi, gece tulum
 const val LOOK_Z2 = 32
 const val LOOK_BAG = 64
+const val LOOK_RIGHT = 128               // maskot ekranın sol kenarında: ay ve z'ler sağ köşede dursun, kesilmesin
 const val LOOK_REACT = 2                 // sonraki iki bit: hangi tepki (REACTIONS sırası)
 private const val ACT_HIDE = "gizle"
 private const val ACT_QUIET = "sessiz"
@@ -129,6 +130,7 @@ private val SLEEP_BAG = listOf("LLLLLLLLLLLLLL", "BBBBBBBBBBBBBB", "BYBBBBYBBBBY
 private val SLEEP_COLORS = mapOf('Z' to 0xFF6D93D6.toInt())
 private val SLEEP_Z1_RUNS = runsOf(SLEEP_Z1, SLEEP_COLORS)
 private val SLEEP_Z2_RUNS = runsOf(SLEEP_Z2, SLEEP_COLORS)
+private val SMALL_Z_RUNS = runsOf(listOf("ZZZ", ".Z.", "Z..", "ZZZ"), SLEEP_COLORS)      // tek z: gövdenin köşesine sığar
 private val SLEEP_BAG_RUNS = runsOf(SLEEP_BAG, mapOf('L' to 0xFFDFE8F7.toInt(), 'B' to 0xFF4A6FA5.toInt(), 'Y' to 0xFFF2C230.toInt()))
 
 val MONTHS = listOf("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık")
@@ -145,6 +147,12 @@ fun seasonHat(day: java.time.LocalDate, birthday: String): String? {
         md == "03-21" -> "cicek"
         else -> null
     }
+}
+
+/** skip günü istenmeyen aksesuar, day günündekiyle aynı dönemin mi (yılbaşı şapkası 24 Aralık - 1 Ocak)? PC'deki same_season. */
+fun sameSeason(day: java.time.LocalDate, skip: String, birthday: String): Boolean {
+    val d = try { java.time.LocalDate.parse(skip) } catch (_: Exception) { return false }        // boş ya da bozuk
+    return kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(d, day)) < 10 && seasonHat(day, birthday) == seasonHat(d, birthday)
 }
 
 private val REACT_KEYS = REACTIONS.keys.toList()
@@ -180,12 +188,20 @@ class Extras(private val s: MascotService) {
         }
     }
 
-    // ---- özel günler (Y-19): ayarlardaki seçim değişmez, ertesi gün ona döner
+    // ---- özel günler (Y-19): ayarlardaki seçim değişmez, dönem bitince ona döner
     private var dressAt = 0L
 
-    private fun todaysHat(): String? {
+    fun todaysHat(): String? {
         val day = java.time.LocalDate.now()
-        return if (cfg.flags["season_hats"] == true && cfg.seasonSkip != day.toString()) seasonHat(day, cfg.birthday) else null
+        return if (cfg.flags["season_hats"] == true && !sameSeason(day, cfg.seasonSkip, cfg.birthday)) seasonHat(day, cfg.birthday) else null
+    }
+
+    /** Bugünkü özel gün aksesuarı çıkarılır; dönemi bitene dek kendi aksesuarı kalır. */
+    fun undress(hat: String) {
+        cfg.seasonSkip = java.time.LocalDate.now().toString()
+        s.cfg.save()
+        s.own.hat = hat
+        s.wake()
     }
 
     /** Maskotun ek görünümü (LOOK_... bitleri). */
@@ -193,22 +209,35 @@ class Extras(private val s: MascotService) {
         var v = if (m.isOwn && timed()) LOOK_MOON else 0
         if (m.isOwn && asleep) v = v or (if (now() / 1000 % 2 == 1L) LOOK_Z1 else LOOK_Z2) or (if (night) LOOK_BAG else 0)
         if (m.react.isNotEmpty() && (!m.isOwn || now() < m.reactUntil)) v = v or LOOK_REACT or (REACT_KEYS.indexOf(m.react) shl 2)
+        if (v and (LOOK_MOON or LOOK_Z1 or LOOK_Z2) != 0 && m.x < s.L + s.pad) v = v or LOOK_RIGHT
         return v
     }
 
-    /** Rozet pencerenin yukarı uzamasını gerektiriyor mu? */
-    fun tall(m: Mascot) = look(m) and (LOOK_MOON or LOOK_REACT or LOOK_Z1 or LOOK_Z2) != 0
+    /** Rozet pencerenin yukarı uzamasını gerektiriyor mu? Uzayan pencerenin boş yeri dokunuşu yutar: saatlerce duran ay ve
+     *  z'ler bu yüzden gövdenin boş sol üst köşesine çizilir, yalnızca birkaç saniyelik tepki yukarı uzatır. */
+    fun tall(m: Mascot) = look(m) and LOOK_REACT != 0
 
     fun draw(m: Mascot, c: android.graphics.Canvas, p: android.graphics.Paint, top: Int) {
         val look = look(m)
         if (look and LOOK_BAG != 0) m.pxRuns(c, p, SLEEP_BAG_RUNS, SLEEP_BAG_ROW, -1, 0)
-        if (look == 0 || top == 0) return
+        if (look == 0) return
+        val right = look and LOOK_RIGHT != 0
+        if (top == 0) {                                        // başın üstünde yer yok: köşe (gövdenin solunda 3, üstte 5 kare boş)
+            if (look and LOOK_MOON != 0) corner(c, p, MOON_RUNS, 7, right, 0f, s.S * 0.43f)
+            else if (look and LOOK_Z1 != 0) corner(c, p, SMALL_Z_RUNS, 3, right, s.S * 1.6f, s.S * 0.6f)
+            else if (look and LOOK_Z2 != 0) corner(c, p, SMALL_Z_RUNS, 3, right, 0f, s.S * 0.95f)
+            return
+        }
         val ds = s.S * 0.6f
         if (look and LOOK_REACT != 0) drawRuns(c, p, REACT_RUNS[look shr 2 and 3], 0f, top - 8 * ds - s.S * 0.4f, ds)
-        else if (look and LOOK_MOON != 0) drawRuns(c, p, MOON_RUNS, 0f, top - MOON.size * ds - s.S * 0.4f, ds)   // başın sol üstü
+        else if (look and LOOK_MOON != 0) corner(c, p, MOON_RUNS, 7, right, top - MOON.size * ds - s.S * 0.4f, ds)   // başın sol üstü
         else if (look and (LOOK_Z1 or LOOK_Z2) != 0)
-            drawRuns(c, p, if (look and LOOK_Z2 != 0) SLEEP_Z2_RUNS else SLEEP_Z1_RUNS, 0f, top - 8 * ds - s.S * 0.4f, ds)
+            corner(c, p, if (look and LOOK_Z2 != 0) SLEEP_Z2_RUNS else SLEEP_Z1_RUNS, 7, right, top - 8 * ds - s.S * 0.4f, ds)
     }
+
+    /** Pencerenin sol (ya da sağ) kenarına yaslar; cols: çizimin eni. */
+    private fun corner(c: android.graphics.Canvas, p: android.graphics.Paint, runs: IntArray, cols: Int, right: Boolean, y: Float, ds: Float) =
+        drawRuns(c, p, runs, if (right) s.winW - cols * ds else 0f, y, ds)
 
     // ---- uyku (Y-18)
     private var asleep = false
@@ -503,10 +532,11 @@ class Extras(private val s: MascotService) {
 }
 
 /** Ayarlardaki "Ekstra" kartı. Seçenekler Kaydet'le, sessizlik hemen uygulanır. */
-class ExtraCard(private val a: MainActivity, private val cfg: Config) {
+class ExtraCard(private val a: MainActivity, private val cfg: Config, private val pickedHat: () -> String) {
     private val work = LinkedHashMap(cfg.extra.flags)
     private lateinit var quietRow: LinearLayout
     private lateinit var hideRow: LinearLayout
+    private lateinit var dressRow: LinearLayout
     private var month = 0                                      // doğum günü seçimi; 0: seçilmedi
     private var day = 0
     private lateinit var birthHint: android.widget.TextView
@@ -548,7 +578,7 @@ class ExtraCard(private val a: MainActivity, private val cfg: Config) {
 
     fun reset() { work.putAll(cfg.extra.flags); readBirthday() }
 
-    /** newHat: seçilen aksesuar (cfg.hat daha eskisi). Özel günde başkası seçildiyse o gün o takılı kalır. */
+    /** newHat: seçilen aksesuar (cfg.hat daha eskisi). Özel günde başkası seçildiyse dönem bitene dek o takılı kalır. */
     fun save(newHat: String, oldHat: String) {
         val x = cfg.extra
         val today = java.time.LocalDate.now()
@@ -574,7 +604,9 @@ class ExtraCard(private val a: MainActivity, private val cfg: Config) {
         check(c, "quick_msg", "Maskota dokununca mesaj kutusu açılsın", "Çift dokunma yine ayarları açar.")
         check(c, "sleep", "Uzun süre dokunmayınca uyusun", "Gece uyku tulumuna girer; dokununca ya da biri gelince uyanır.")
         check(c, "season_hats", "Özel günlerde kendiliğinden aksesuar taksın",
-            "Yılbaşında şapka, 21 Mart'ta çiçek tacı, doğum gününde pasta. Ertesi gün kendi seçtiğine döner.")
+            "Yılbaşında şapka, 21 Mart'ta çiçek tacı, doğum gününde pasta. Sonra kendi seçtiğine döner.")
+        dressRow = LinearLayout(a)
+        c.addView(dressRow)
         birthHint = hint("")
         c.addView(LinearLayout(a).apply {
             gravity = android.view.Gravity.CENTER_VERTICAL
@@ -597,7 +629,9 @@ class ExtraCard(private val a: MainActivity, private val cfg: Config) {
         if (!::quietRow.isInitialized) return
         quietRow.removeAllViews()
         hideRow.removeAllViews()
+        dressRow.removeAllViews()
         val x = AppState.service?.takeIf { it.isNetReady() }?.extras
+        if (x?.todaysHat() != null) dressRow.addView(a.btn("Bugünkünü çıkar") { x.undress(pickedHat()); refresh() })
         if (x != null) {
             hideRow.gravity = android.view.Gravity.CENTER_VERTICAL
             hideRow.addView(a.grow(hint(if (x.hidden) "Maskot gizli; gelenler sessizce bekliyor." else "Bildirimden de gizleyip sessize alabilirsin.")))

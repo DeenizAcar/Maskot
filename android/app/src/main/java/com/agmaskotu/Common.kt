@@ -490,6 +490,15 @@ fun humanSize(n: Long): String {
 }
 
 object FileUtil {
+    /** Yalnızca maskotun ağzında duranlar (paylaşılan yazı, panodan verilenler): çıkarılınca asılları kalmaz. */
+    val onlyHere: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+
+    /** Silinirse kaybolacakların adları; yoksa boş. */
+    fun lostNames(files: List<Pair<File, String>>): String {
+        val lost = files.filter { it.first.path in onlyHere }.map { it.second }
+        return lost.take(3).joinToString(", ") + if (lost.size > 3) " ve ${lost.size - 3} dosya daha" else ""
+    }
+
     private fun displayName(ctx: Context, uri: Uri): String {
         try {
             ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
@@ -538,7 +547,9 @@ object FileUtil {
         "gov", "info", "xyz", "ly", "be", "ai", "uk", "de", "eu", "us", "biz", "site", "online", "store")
 
     /** Paylaşılan yazıdan dosya (PC ile aynı): içinde bir web adresi varsa .url, değilse .txt. */
-    fun textToFile(ctx: Context, text: String): Pair<File, String>? {
+    fun textToFile(ctx: Context, text: String): Pair<File, String>? = writeText(ctx, text)?.also { onlyHere.add(it.first.path) }
+
+    private fun writeText(ctx: Context, text: String): Pair<File, String>? {
         val t = text.trim()
         if (t.isEmpty()) return null
         val dir = File(ctx.cacheDir, "out_" + UUID.randomUUID().toString().take(8))

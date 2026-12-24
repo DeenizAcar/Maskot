@@ -300,6 +300,10 @@ class AndroidKural(unittest.TestCase):
     AYARLAR = [{"port": 70000}, {"port": -1}, {"port": 6000}, {"contacts": [{"name": "", "addr": "1.2.3.4"}, {"name": "X"}, 5,
                {"name": "Ali", "addr": "1.2.3.4"}, {"name": "Ece", "cloud": "ece12345"}]}]
 
+    GUNLER = [("2026-12-24", "", ""), ("2027-01-01", "2026-12-24", ""), ("2027-01-02", "2026-12-24", ""), ("2027-12-24", "2026-12-24", ""),
+              ("2026-12-28", "2026-12-26", "12-28"), ("2026-12-29", "2026-12-26", "12-28"), ("2027-03-21", "bozuk", ""),
+              ("2027-02-28", "2027-02-28", "02-29"), ("2028-02-28", "", "02-29")]
+
     @classmethod
     def setUpClass(cls):
         jbr = r"C:\Program Files\Android\Android Studio\jbr\bin"
@@ -331,7 +335,7 @@ class AndroidKural(unittest.TestCase):
             raise RuntimeError(r.stderr.decode("utf-8", "replace"))
         gir, cik = os.path.join(d, "gir.json"), os.path.join(d, "cik.json")
         with open(gir, "w", encoding="utf-8") as f:
-            json.dump({"adlar": cls.ADLAR + cls.UZUN, "surumler": cls.SURUMLER,
+            json.dump({"gunler": cls.GUNLER, "adlar": cls.ADLAR + cls.UZUN, "surumler": cls.SURUMLER,
                        "ayarlar": [json.dumps(x) for x in cls.AYARLAR] + ["[" * 200_000, '{"x":' * 200_000]}, f)
         r = subprocess.run([os.path.join(jbr, "java.exe"), "-cp", cp, "Kurallar", gir, cik], capture_output=True, timeout=60)
         if r.returncode:
@@ -342,6 +346,16 @@ class AndroidKural(unittest.TestCase):
     def test_dosya_adlari_pc_ile_ayni(self):
         """AN-10: adı ters gösterip .exe'yi resim sandıran görünmez harfler Android'de temizlenmiyordu."""
         self.assertEqual(self.r["adlar"][:len(self.ADLAR)], [m.safe_name(x) for x in self.ADLAR])
+
+    def test_ozel_gunler_pc_ile_ayni(self):
+        self.assertEqual(self.r["gunler"], [[m.season_hat(g, d), m.same_season(g, a, d)] for g, a, d in self.GUNLER])
+
+    def test_yarim_mesajlar_kisiye_gore_ayri(self):
+        """Ali'ye geri seken mesaj, Veli'ye yarım bırakılan yazıya eklenip Veli'ye gidebiliyordu."""
+        self.assertEqual(self.r["yarim"], "[(Veli, iki), (Ali, bir\nüç)]")
+
+    def test_silinecek_dosyanin_adi(self):
+        self.assertEqual(self.r["silinecek"], "|yazi.txt")
 
     def test_uzun_ad(self):
         """Android'de dosya adı en çok 255 bayt: uzun Türkçe ya da emojili ad kısalır, uzantısı kalır."""

@@ -1199,6 +1199,16 @@ class Saglam(Temel):
         self.ilerle(5)
         return o
 
+    def test_bozuk_acma_kapama_ayari(self):
+        """Elle bozulmuş aç/kapa ayarı Ayarlar penceresinin açılmasını engelliyordu."""
+        for v in ("belki", None, [], {}, 0):
+            self.ac(sounds=v, bubble=v, open_links=v, claude_jump=v, autostart=v, left=v)
+            c = self.app.cfg
+            self.assertEqual((c["sounds"], c["bubble"], c["left"]), (v != 0, False, None if v != "belki" else v))
+            self.ayarlar().close()
+            self.assertEqual(self.hatalar, [])
+            self.kapat()
+
     def test_firlatma_cevrimici(self):
         self.assertTrue(self.firlat(True).away)
         self.assertEqual(len(self.app.net.giden), 1)

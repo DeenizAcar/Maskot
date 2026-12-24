@@ -276,6 +276,21 @@ class Y05RahatsizEtme(Temel):
         self.assertEqual(gorulen, [f"mesaj {i}" for i in range(10)])
         self.assertEqual(self.app.cfg["quiet_held"], [])
 
+    def test_sen_yokken_sakli_baloncuk_misafiri_bekletmez(self):
+        self.ac(quiet_held=[{"who": "Veli", "text": "saklı", "t": 1}])
+        self.M.input_idle = lambda: 999
+        self.ilerle(4)
+        self.assertTrue(self.own.say_bubble)
+        self.gelsin(say="yeni mesaj")
+        self.ilerle(12, dek=lambda: self.misafirler() and self.misafirler()[0].say_bubble)
+        self.assertTrue(self.misafirler()[0].say_bubble, "misafirin mesajı kilitli kaldı")
+        self.assertEqual([h["text"] for h in self.app.extras.held], ["saklı"])
+        self.ilerle(60, dek=lambda: self.own.say_bubble)
+        self.assertTrue(self.own.say_bubble, "saklı mesaj yeniden gösterilmedi")
+        self.own.say_bubble.tapped()
+        self.ilerle(2)
+        self.assertEqual((self.app.extras.held, self.hatalar), ([], []))
+
     def test_saat_geri_alinirsa_takilmaz(self):
         self.ac()
         self.sessiz()
@@ -620,6 +635,43 @@ class Y07PanodanYedirme(Temel):
         self.M.forget_made([asil])
         self.assertTrue(os.path.exists(asil))
 
+    def test_geri_verirken_ve_cikarken_silinecek_soylenir(self):
+        self.ac()
+        asil = self.dosya("asil.txt")
+        self.birak(self.own, asil)
+        self.ilerle(2)
+        s = self.ayarlar()
+        self.cevap = False
+        s.give_back()
+        self.assertNotIn("silinecek", self.sorulan[-1])
+        s.close()
+        self.assertTrue(self.app.extras.may_quit())           # asıl dosya kaybolmaz: çıkışta sorulmaz
+        self.app.extras.feed_image((2, 2, b"\x00" * 16), "ekran", lambda *a: None)
+        self.bekle(lambda: len(self.own.files) == 2)
+        resim = next(p for p in self.own.files if "ekran" in p)
+        self.assertFalse(self.app.extras.idle(), "güncelleme için yeniden başlarsa resim kaybolur")
+        self.assertFalse(self.app.extras.may_quit())
+        self.assertIn(os.path.basename(resim), self.sorulan[-1])
+        s = self.ayarlar()
+        s.give_back()
+        self.assertIn("silinecek: " + os.path.basename(resim), self.sorulan[-1])
+        self.assertNotIn("asil.txt", self.sorulan[-1])
+        self.assertTrue(os.path.exists(resim))
+        self.cevap = True
+        s.give_back()
+        self.assertEqual((os.path.exists(resim), os.path.exists(asil), self.own.files), (False, True, []))
+
+    def test_yutarken_silinen_dosya(self):
+        self.ac()
+        a, b = self.dosya("a.txt"), self.dosya("b.txt")
+        self.birak(self.own, a)
+        os.remove(a)
+        self.ilerle(2)
+        self.assertEqual((self.own.files, self.own.mouth_open, self.hatalar), ([], False, []))
+        self.birak(self.own, b)
+        self.ilerle(2)
+        self.assertEqual(len(self.own.files), 1)
+
     def test_bos_pano_ve_mesgul_maskot(self):
         self.ac()
         soz = []
@@ -787,6 +839,14 @@ class Y11Simge(Temel):
         self.is_("Mesaj yaz…")()                      # maskot yokken Ayarlar > Mesaj açılır
         self.assertEqual(self.app.settings.current_tab, "Mesaj")
 
+    def test_tam_ekranda_mesaj_yaz_ayarlari_acar(self):
+        self.ac()
+        self.tam_ekran = True
+        self.app.update_hidden()
+        self.app.extras.write()
+        self.assertIsNone(self.app.extras.quick, "görünmeyen kutu açıldı")
+        self.assertEqual(self.app.settings.current_tab, "Mesaj")
+
     def test_gercek_simge_eklenir_ve_silinir(self):
         """Windows'a gerçekten bir simge eklenir, menüsü kurulur ve kapanınca geride kalmaz."""
         self.ac()
@@ -840,6 +900,19 @@ class Y15Tepkiler(Temel):
         self.ilerle(20, dek=lambda: self.app.net.giden)
         i = self.cagri()[1]
         self.assertEqual((i["react"], i["said"], i["seen"]), ("like", "m1", True))
+
+    def test_buyuk_yazida_tepkiler_yazilarla_cakismaz(self):
+        for olcek in (1, 1.25, 1.5, 2):
+            self.ac(olcek=olcek)
+            c = self.misafir(say="selam", say_id="m1").say_bubble.canvas
+            kutular = [c.bbox(k) for k in self.M.REACTIONS]
+            yazilar = [c.bbox(i) for i in c.find_all() if c.type(i) == "text" and c.itemcget(i, "text") in ("↩ cevap yaz", "kapat ✕")]
+            self.assertEqual(len(yazilar), 2)
+            for a in kutular:
+                for b in yazilar:
+                    self.assertTrue(a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (olcek, a, b))
+                self.assertTrue(a[0] >= 0 and a[2] <= 250 and a[3] <= int(c.cget("height")), (olcek, a))
+            self.kapat()
 
     def test_tepki_yoksa_alan_da_yok(self):
         self.ac()
@@ -993,9 +1066,35 @@ class Y19OzelGunler(Temel):
         s.save()
         self.ilerle(3)
         self.assertEqual(self.own.hat, "kep")
-        self.simdi += 86400
+        self.simdi += 86400                                  # aynı dönem: ertesi gün geri takılmaz
+        self.ilerle(3)
+        self.assertEqual(self.own.hat, "kep")
+        self.simdi = time.mktime((2027, 12, 24, 12, 0, 0, 0, 0, -1))      # seneye yeniden
         self.ilerle(3)
         self.assertEqual(self.own.hat, "yilbasi")
+
+    def test_donem(self):
+        self.ac()
+        f = self.M.same_season
+        self.assertEqual([f("2027-01-01", "2026-12-24"), f("2026-12-24", "2026-12-24"), f("2026-12-24", "2025-12-24"),
+                          f("2026-12-28", "2026-12-26", "12-28"), f("2026-12-29", "2026-12-26", "12-28"),
+                          f("2026-12-24", ""), f("2026-12-24", "x")], [True, True, False, False, True, False, False])
+
+    def test_bugunkunu_cikar(self):
+        self.gun(2026, 12, 24, hat="tac")
+        self.assertEqual(self.own.hat, "yilbasi")
+        s = self.ayarlar(tab="Ekstra")
+        dugme = next(w for r in s.extra.page.winfo_children() for w in r.winfo_children()
+                     if w.winfo_class() in ("Label", "Button") and w.cget("text") == "Bugünkünü çıkar")
+        self.kok.update()
+        dugme.event_generate("<Button-1>", x=5, y=5)
+        dugme.event_generate("<ButtonRelease-1>", x=5, y=5)
+        self.kok.update()
+        self.assertEqual((self.own.hat, dugme.winfo_exists()), ("tac", 0))
+        s.close()
+        self.simdi += 86400
+        self.ilerle(3)
+        self.assertEqual((self.own.hat, self.hatalar), ("tac", []))
 
     def test_ayarlara_bakip_kapatmak_bozmaz(self):
         self.gun(2026, 12, 31)

@@ -371,7 +371,7 @@ class MainActivity : Activity(), AppState.CloudListener {
 
     // ---------------------------------------------------- çalışma kopyası
     private fun loadWorking() {
-        if (::extraCard.isInitialized) extraCard.reset() else extraCard = ExtraCard(this, cfg)
+        if (::extraCard.isInitialized) extraCard.reset() else extraCard = ExtraCard(this, cfg) { hat }
         contacts = cfg.contacts.map { it.copy() }.toMutableList()
         right = cfg.right
         left = cfg.left
@@ -1002,8 +1002,10 @@ class MainActivity : Activity(), AppState.CloudListener {
     private fun giveBack() {
         val svc = service() ?: return
         val n = svc.own.mine().size
+        val lost = FileUtil.lostNames(svc.own.mine())
         if (n == 0) { Toast.makeText(this, "Arkadaşından gelen dosyalar birazdan teslim edilecek", Toast.LENGTH_SHORT).show(); return }
-        confirm("Maskotun ağzındaki $n dosya çıkarılsın mı?\nAsıl dosyaların yerinde kalır; paylaştığın yazılar silinir.", "Çıkar", "Vazgeç") {
+        confirm("Maskotun ağzındaki $n dosya çıkarılsın mı?\n\n" + (if (lost.isEmpty()) "" else "Yalnızca maskotta durduğu için silinecek: $lost\n") +
+            (if (svc.own.mine().all { it.first.path in FileUtil.onlyHere }) "" else "Kendi uygulamasında duran dosyaların yerinde kalır."), if (lost.isEmpty()) "Çıkar" else "Sil", "Vazgeç") {
             svc.giveBack()?.let { why -> Toast.makeText(this, why, Toast.LENGTH_LONG).show() }
             refreshFiles()
         }
@@ -1154,11 +1156,11 @@ class MainActivity : Activity(), AppState.CloudListener {
     private fun exitFlow() = draftGuard { exitFlow0() }
 
     private fun exitFlow0(tourOk: Boolean = false, leftOk: Boolean = false) {
-        val left = QuickActivity.left
+        val left = QuickActivity.left.joinToString("\n\n") { (who, text) -> "$who: ${text.take(200)}" }
         val tour = AppState.service?.takeIf { it.isNetReady() }?.extras?.tour
         if (tour != null && !tourOk) confirm("Maskotun daha şu kişilere uğramadı: ${tour.left()}.\n\nYine de çıkılsın mı?",
             "Çık", "Vazgeç") { exitFlow0(true, leftOk) }
-        else if (left != null && !leftOk) confirm("Hızlı mesaj kutusunda gönderilmemiş yazın var:\n\n${left.second.take(200)}\n\nYine de çıkılsın mı?",
+        else if (left.isNotEmpty() && !leftOk) confirm("Hızlı mesaj kutusunda gönderilmemiş yazın var:\n\n$left\n\nYine de çıkılsın mı?",
             "Çık", "Vazgeç") { exitFlow0(tourOk, true) }
         else if (dirty()) confirm("Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç") { discard(); askExit() }
         else askExit()
@@ -1167,9 +1169,11 @@ class MainActivity : Activity(), AppState.CloudListener {
     private fun askExit() {
         AlertDialog.Builder(this)
             .setTitle("Çıkış")
-            .setMessage("Programdan çıkmak istiyor musunuz?\n\nÇıkarsan maskot kapanır; arkadaşlarından maskot ve dosya gelmez.")
+            .setMessage("Programdan çıkmak istiyor musunuz?\n\nÇıkarsan maskot kapanır; arkadaşlarından maskot ve dosya gelmez." +
+                FileUtil.lostNames(AppState.service?.takeIf { it.isNetReady() }?.own?.mine().orEmpty()).let {
+                    if (it.isEmpty()) "" else "\n\nMaskotun ağzında duran, gönderilmemiş dosya silinir: $it" })
             .setPositiveButton("Çık") { _, _ ->
-                QuickActivity.left = null                      // sorulmuştu; "Vazgeç" denirse yazı yerinde kalır
+                QuickActivity.left.clear()                     // sorulmuştu; "Vazgeç" denirse yazı yerinde kalır
                 stopService(Intent(this, MascotService::class.java))
                 finishAndRemoveTask()
             }
