@@ -998,6 +998,7 @@ class MascotService : Service() {
         main.postDelayed({
             m.rocket = if (side == "right") 1 else -1
             m.vx = 0f; m.vy = 0f
+            m.chute = false
             m.y -= ROCKET_EXTRA_ROWS * S
             m.blinkUntil = now() + 300
             main.postDelayed({ m.rocketLit = true; m.vy = -2 * k; sound("firlat") }, 500)

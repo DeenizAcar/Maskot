@@ -22,6 +22,7 @@ import atexit
 import collections
 import copy
 import ctypes
+import datetime
 import hashlib
 import importlib.util
 import itertools
@@ -2612,7 +2613,12 @@ class Mascot:
             self.mouth_open = False
             self.blink_until = time.time() + 0.3
             self.vy = -6                              # yutunca küçük bir zıplama
-            total = sum(os.path.getsize(p) for p in paths)
+            total = 0
+            for p in paths:
+                try:
+                    total += os.path.getsize(p)
+                except OSError:                       # yutulurken silindi; gönderirken "artık yok" denir
+                    pass
             if len(items) == 1:
                 names = os.path.basename(os.path.normpath(items[0])) if folders or files[0] not in MADE_FILES \
                     else os.path.basename(files[0])
@@ -3542,7 +3548,7 @@ class Settings:
 
     def show_files(self):
         files = [os.path.basename(f) for f in self.mascot.files]
-        text = "Ağzındaki dosyalar: " + ", ".join(f if len(f) <= 40 else f[:37] + "…" for f in files[:3])
+        text = "Ağzındaki dosyalar: " + ", ".join(f if len(f) <= 28 else f[:27] + "…" for f in files[:3])
         text += f" ve {len(files) - 3} dosya daha" if len(files) > 3 else ""
         text = text if files else "Ağzında dosya yok."
         if text != self.files_label["text"]:
@@ -4092,7 +4098,8 @@ class Settings:
             messagebox.showinfo("Geri ver", gone if mine else "Maskotun ağzında geri verilecek dosya yok.", parent=self.win)
             return
         if not ask(self.win, "Geri ver", f"Maskotun ağzındaki {len(mine)} dosya çıkarılsın mı?\n"
-                               "Asıl dosyaların yerinde kalır; sürüklediğin yazılar silinir.", "Çıkar", "Vazgeç"):
+                               "Asıl dosyaların yerinde kalır; sürüklediğin yazılar, panodan ve ekrandan "
+                               "verdiğin resimler silinir.", "Çıkar", "Vazgeç"):
             return
         if m.away or m.busy:                       # soru açıkken yola çıktı
             messagebox.showinfo("Geri ver", gone, parent=self.win)
@@ -5749,14 +5756,18 @@ class SayBubble:
         y += th + 6
         reply = c.create_text(x, y, text="↩ cevap yaz", anchor="nw", font=("Segoe UI", 9, "underline"),
                               fill="#3d7fd9", activefill="#1f4f99")
+        shut = c.create_text(self.W - self.PADX, y, text="kapat ✕", anchor="ne", font=("Segoe UI", 9), fill="#888")
+        body_b = c.bbox(reply)[3] + 8
         if not m.is_own:                                   # tepki (Y-15); tıklayınca baloncuk da kapanır
+            first = max(104, c.bbox(reply)[2] + 11)        # yazılar ekran ölçeğiyle büyür, çizimler büyümez
+            if first + 2 * 30 + 23 > c.bbox(shut)[0] - 4:  # araya sığmıyor: alt satıra
+                first, y = x + 5, body_b
+                body_b = y + 18 + 8
             for i, (key, rows) in enumerate(REACTIONS.items()):
-                left = 104 + i * 30
+                left = first + i * 30
                 c.create_rectangle(left - 5, y - 2, left + 23, y + 18, fill="#fffdf8", width=0, tags=("react", key))
                 draw_art(c, rows, REACTION_COLORS, left, y, 2, ("react", key))
                 c.tag_bind(key, "<Button-1>", lambda e, k=key: app.extras.react(m, k))
-        c.create_text(self.W - self.PADX, y, text="kapat ✕", anchor="ne", font=("Segoe UI", 9), fill="#888")
-        body_b = c.bbox(reply)[3] + 8
         self.H = body_b + self.TAIL + 2
         c.config(height=self.H)
         r, x0, y0, x1, y1 = 14, 2, 2, self.W - 2, body_b
@@ -6301,6 +6312,15 @@ def season_hat(day, birthday=""):
     return "cicek" if md == "03-21" else None
 
 
+def season_skipped(day, skip, birthday=""):
+    """skip gününde çıkarılan özel gün aksesuarı day günü de aynı dönemin mi (yılbaşı 9 gün sürer, yıl değişir)?"""
+    try:
+        days = (datetime.date.fromisoformat(day) - datetime.date.fromisoformat(skip)).days
+    except ValueError:
+        return False
+    return 0 <= days <= 8 and season_hat(day, birthday) == season_hat(skip, birthday)
+
+
 def clean_extras(cfg):
     """Yeni özelliklerin eksik ya da bozuk ayarlarını varsayılanla doldurur."""
     for key, value in EXTRA_DEFAULTS.items():
@@ -6312,7 +6332,7 @@ def clean_extras(cfg):
     if cfg["birthday"] and not valid_birthday(cfg["birthday"]):
         cfg["birthday"] = ""
     if not isinstance(cfg.get("season_skip"), str):
-        cfg["season_skip"] = ""                     # o gün başka aksesuar seçildi: "YYYY-AA-GG"
+        cfg["season_skip"] = ""                     # özel gün aksesuarı bu gün çıkarıldı: "YYYY-AA-GG"; o dönem boyunca geçerli
     held = cfg.get("quiet_held")                    # sessizken gelen, daha gösterilmemiş mesajlar
     cfg["quiet_held"] = [h for h in held if isinstance(h, dict) and isinstance(h.get("who"), str)
                          and isinstance(h.get("text"), str)] if isinstance(held, list) else []
@@ -7285,6 +7305,7 @@ class Extras:
         if self.app.cfg["quiet_until"] and not self.quiet():
             self.quiet_end()
         if self.held:
+            self.give_way()
             self.show_held()
         if self.tour:
             self.tour.step()
@@ -7306,6 +7327,11 @@ class Extras:
                                 "Yine de çıkılsın mı?", "Çık", "Vazgeç"):
             self.open_quick()
             return False
+        only = [p for p in a.own.files if p in MADE_FILES and p not in FOLDER_ZIPS]      # başka kopyası yok
+        if only and not ask(a.root, "Çıkış", f"Maskotun ağzında göndermediğin {len(only)} şey var (yazı ya da resim):\n\n"
+                            + ", ".join(os.path.basename(p) for p in only[:3]) + (" …" if len(only) > 3 else "")
+                            + "\n\nÇıkarsan silinir. Yine de çıkılsın mı?", "Çık", "Vazgeç"):
+            return False
         return not self.quick or self.quick.close()
 
     def look(self, m):
@@ -7322,12 +7348,22 @@ class Extras:
         return tuple(parts) or None
 
     # ---- özel günler (Y-19)
-    def todays_hat(self):
+    def todays_hat(self, skipped_too=False):
+        """Bugün takılacak özel gün aksesuarı; kullanıcı çıkardıysa (skipped_too değilse) None."""
         cfg, day = self.app.cfg, time.strftime("%Y-%m-%d", time.localtime(time.time()))
-        return season_hat(day, cfg["birthday"]) if cfg["season_hats"] and cfg["season_skip"] != day else None
+        if not cfg["season_hats"] or not skipped_too and season_skipped(day, cfg["season_skip"], cfg["birthday"]):
+            return None
+        return season_hat(day, cfg["birthday"])
+
+    def skip_season(self, on):
+        """Özel gün aksesuarını o dönem için çıkarır ya da geri takar. Hemen uygulanır."""
+        self.app.cfg["season_skip"] = time.strftime("%Y-%m-%d", time.localtime(time.time())) if on else ""
+        save_config(self.app.cfg_path, self.app.cfg)
+        self.dress_at = 0
+        self.app.wake()
 
     def dress(self):
-        """Özel günde maskot o günün aksesuarını takar; ayarlardaki seçim değişmez, ertesi gün ona döner."""
+        """Özel günde maskot o günün aksesuarını takar; ayarlardaki seçim değişmez, dönem bitince ona döner."""
         if self.app.settings:                      # orada seçilen önizleniyor; kapanınca hemen bakılır
             self.dress_at = 0
             return
@@ -7337,7 +7373,7 @@ class Extras:
             self.app.own.hat = self.todays_hat() or self.app.cfg["hat"]
 
     def hat_saved(self, new):
-        """Ayarlar kaydedilmek üzere: özel günde başka aksesuar seçildiyse o gün o takılı kalır."""
+        """Ayarlar kaydedilmek üzere: özel günde başka aksesuar seçildiyse o dönem boyunca o takılı kalır."""
         cfg = self.app.cfg
         if new["season_hats"] and not cfg["season_hats"]:
             cfg["season_skip"] = ""
@@ -7413,7 +7449,7 @@ class Extras:
         a = self.app
         if self.quick:
             self.quick.focus()
-        elif not (self.tour or a.settings or a.bubble or a.project or a.own.away or a.own.dragging or a.own.say_to
+        elif not (self.tour or a.fs_hidden or a.settings or a.bubble or a.project or a.own.away or a.own.dragging or a.own.say_to
                   or not a.cfg["contacts"]):
             self.quick = QuickBox(a)
 
@@ -7703,11 +7739,24 @@ class Extras:
             self.app.root.after(1500, lambda: self.app.toast(
                 self.app.own, f"{who} şu an rahatsız edilmek istemiyor; götürdüklerimi sonra görecek", 5000))
 
+    def guest_talks(self):
+        """Ekrandaki bir misafirin söyleyeceği var ya da söylüyor."""
+        return any((m.say_text or m.say_bubble) and not m.away for m in self.app.mascots if not m.is_own)
+
+    def give_way(self):
+        """Kullanıcı yokken açık bekleyen saklı mesaj, gelen misafirin sözünü kesmesin: kapanır ama saklı kalır, sonra yine gösterilir."""
+        o = self.app.own
+        if self.showing and o.say_bubble and input_idle() >= 60 and self.guest_talks():
+            self.showing = 0
+            o.say_bubble.close()
+
     def show_held(self):
         """Sessizlik bitti: önce dosyalar (hepsi birden), sonra mesajlar (kişi kişi) kendi maskotumla gösterilir."""
         a, o = self.app, self.app.own
         if (self.occupied() or a.fs_hidden or a.project or o.away or o.busy or o.dragging or o.scripted or o.say_to
                 or o.say_text or o.deliver_pending or not o.on_ground()):
+            return
+        if not self.showing and self.guest_talks():        # önce misafir söylesin
             return
         if self.showing:                           # baloncuk kapandı: gösterilenler artık saklanmaz
             self.held, self.showing = self.held[self.showing:], 0
@@ -7827,7 +7876,10 @@ class ExtraPage:
         check("sleep", "Uzun süre dokunmayınca uyusun", "Gece uyku tulumuna girer; dokununca ya da biri gelince uyanır.")
 
         check("season_hats", "Özel günlerde kendiliğinden aksesuar taksın",
-              "Yılbaşında şapka, 21 Mart'ta çiçek tacı, doğum gününde pasta. Ertesi gün kendi seçtiğine döner.")
+              "Yılbaşında şapka, 21 Mart'ta çiçek tacı, doğum gününde pasta. Sonra kendi seçtiğine döner.")
+        self.season_row = tk.Frame(p, bg=UI_BG)
+        self.season_row.pack(fill="x")
+        self.draw_season()
         row = tk.Frame(p, bg=UI_BG)
         row.pack(fill="x", pady=(6, 0))
         tk.Label(row, text="Doğum günün", bg=UI_BG, fg=UI_TEXT, font=UI_FONT).pack(side="left", padx=(0, 10))
@@ -7855,6 +7907,24 @@ class ExtraPage:
         self.news_row = tk.Frame(p, bg=UI_BG)
         self.news_row.pack(fill="x", pady=(8, 0))
         self.draw_news()
+
+    def draw_season(self):
+        """Bugün özel günse: takılanı çıkarma (kendi aksesuarına dönme) düğmesi."""
+        for w in self.season_row.winfo_children():
+            w.destroy()
+        x = self.app.extras
+        hat = x.todays_hat(skipped_too=True)
+        if not hat:
+            self.season_row.config(height=1)               # boş çerçeve eski boyunda kalmasın
+            return
+        on = x.todays_hat() is not None
+
+        def do():
+            x.skip_season(on)
+            self.draw_season()
+        tk.Label(self.season_row, text=f"Bugünkü: {HATS[hat][0]}" if on else "Bugünkü çıkarıldı; kendi seçtiğin takılı",
+                 bg=UI_BG, fg=UI_ACCENT_DARK, font=UI_FONT).pack(side="left", padx=(0, 10), pady=(6, 0))
+        ui_button(self.season_row, "Bugünkünü çıkar" if on else "Yeniden tak", do).pack(side="left", pady=(6, 0))
 
     def draw_news(self):
         for w in self.news_row.winfo_children():

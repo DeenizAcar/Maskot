@@ -24,7 +24,7 @@ class ExtraCfg {
     )
     val inbox = InboxLog()              // son gelen dosyalar (Y-09)
     var birthday = ""                   // doğum günü "AA-GG"; boş: yok
-    var seasonSkip = ""                 // o gün başka aksesuar seçildi: "YYYY-AA-GG"
+    var seasonSkip = ""                 // özel gün aksesuarı bu gün çıkarıldı: "YYYY-AA-GG"; o dönem boyunca geçerli
     var quickTo = ""                    // hızlı mesajda son seçilen kişi
     var quietUntil = 0.0                // bu ana kadar sessiz (saniye) (Y-05)
     val quietHeld = mutableListOf<JSONObject>()    // sessizken gelen, daha gösterilmemiş mesajlar
@@ -147,6 +147,12 @@ fun seasonHat(day: java.time.LocalDate, birthday: String): String? {
     }
 }
 
+/** skip gününde çıkarılan özel gün aksesuarı day günü de aynı dönemin mi? PC'deki season_skipped ile aynı. */
+fun seasonSkipped(day: java.time.LocalDate, skip: String, birthday: String): Boolean {
+    val from = try { java.time.LocalDate.parse(skip) } catch (_: Exception) { return false }
+    return java.time.temporal.ChronoUnit.DAYS.between(from, day) in 0..8 && seasonHat(day, birthday) == seasonHat(from, birthday)
+}
+
 private val REACT_KEYS = REACTIONS.keys.toList()
 private val REACT_RUNS = REACTIONS.values.map { it.runs }
 
@@ -180,12 +186,23 @@ class Extras(private val s: MascotService) {
         }
     }
 
-    // ---- özel günler (Y-19): ayarlardaki seçim değişmez, ertesi gün ona döner
+    // ---- özel günler (Y-19): ayarlardaki seçim değişmez, dönem bitince ona döner
     private var dressAt = 0L
 
-    private fun todaysHat(): String? {
+    /** Bugün takılacak özel gün aksesuarı; kullanıcı çıkardıysa (skippedToo değilse) null. */
+    fun todaysHat(skippedToo: Boolean = false): String? {
         val day = java.time.LocalDate.now()
-        return if (cfg.flags["season_hats"] == true && cfg.seasonSkip != day.toString()) seasonHat(day, cfg.birthday) else null
+        if (cfg.flags["season_hats"] != true || (!skippedToo && seasonSkipped(day, cfg.seasonSkip, cfg.birthday))) return null
+        return seasonHat(day, cfg.birthday)
+    }
+
+    /** Özel gün aksesuarını o dönem için çıkarır ya da geri takar. Hemen uygulanır. */
+    fun skipSeason(on: Boolean) {
+        cfg.seasonSkip = if (on) java.time.LocalDate.now().toString() else ""
+        s.cfg.save()
+        dressAt = 0
+        AppState.ui?.extrasChanged()
+        s.wake()
     }
 
     /** Maskotun ek görünümü (LOOK_... bitleri). */
@@ -506,6 +523,7 @@ class Extras(private val s: MascotService) {
 class ExtraCard(private val a: MainActivity, private val cfg: Config) {
     private val work = LinkedHashMap(cfg.extra.flags)
     private lateinit var quietRow: LinearLayout
+    private lateinit var seasonRow: LinearLayout
     private lateinit var hideRow: LinearLayout
     private var month = 0                                      // doğum günü seçimi; 0: seçilmedi
     private var day = 0
@@ -548,7 +566,7 @@ class ExtraCard(private val a: MainActivity, private val cfg: Config) {
 
     fun reset() { work.putAll(cfg.extra.flags); readBirthday() }
 
-    /** newHat: seçilen aksesuar (cfg.hat daha eskisi). Özel günde başkası seçildiyse o gün o takılı kalır. */
+    /** newHat: seçilen aksesuar (cfg.hat daha eskisi). Özel günde başkası seçildiyse o dönem boyunca o takılı kalır. */
     fun save(newHat: String, oldHat: String) {
         val x = cfg.extra
         val today = java.time.LocalDate.now()
@@ -574,7 +592,9 @@ class ExtraCard(private val a: MainActivity, private val cfg: Config) {
         check(c, "quick_msg", "Maskota dokununca mesaj kutusu açılsın", "Çift dokunma yine ayarları açar.")
         check(c, "sleep", "Uzun süre dokunmayınca uyusun", "Gece uyku tulumuna girer; dokununca ya da biri gelince uyanır.")
         check(c, "season_hats", "Özel günlerde kendiliğinden aksesuar taksın",
-            "Yılbaşında şapka, 21 Mart'ta çiçek tacı, doğum gününde pasta. Ertesi gün kendi seçtiğine döner.")
+            "Yılbaşında şapka, 21 Mart'ta çiçek tacı, doğum gününde pasta. Sonra kendi seçtiğine döner.")
+        seasonRow = LinearLayout(a).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+        c.addView(seasonRow)
         birthHint = hint("")
         c.addView(LinearLayout(a).apply {
             gravity = android.view.Gravity.CENTER_VERTICAL
@@ -597,7 +617,13 @@ class ExtraCard(private val a: MainActivity, private val cfg: Config) {
         if (!::quietRow.isInitialized) return
         quietRow.removeAllViews()
         hideRow.removeAllViews()
+        seasonRow.removeAllViews()
         val x = AppState.service?.takeIf { it.isNetReady() }?.extras
+        x?.todaysHat(skippedToo = true)?.let { hat ->          // bugün özel gün: kendi aksesuarına dönülebilsin
+            val on = x.todaysHat() != null
+            seasonRow.addView(a.grow(hint(if (on) "Bugünkü: ${HATS[hat]?.label}" else "Bugünkü çıkarıldı; kendi seçtiğin takılı")))
+            seasonRow.addView(a.btn(if (on) "Bugünkünü çıkar" else "Yeniden tak") { x.skipSeason(on) })
+        }
         if (x != null) {
             hideRow.gravity = android.view.Gravity.CENTER_VERTICAL
             hideRow.addView(a.grow(hint(if (x.hidden) "Maskot gizli; gelenler sessizce bekliyor." else "Bildirimden de gizleyip sessize alabilirsin.")))

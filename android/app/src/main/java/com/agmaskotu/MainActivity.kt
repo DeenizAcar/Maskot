@@ -1003,7 +1003,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         val svc = service() ?: return
         val n = svc.own.mine().size
         if (n == 0) { Toast.makeText(this, "Arkadaşından gelen dosyalar birazdan teslim edilecek", Toast.LENGTH_SHORT).show(); return }
-        confirm("Maskotun ağzındaki $n dosya çıkarılsın mı?\nAsıl dosyaların yerinde kalır; paylaştığın yazılar silinir.", "Çıkar", "Vazgeç") {
+        confirm("Maskotun ağzındaki $n dosya çıkarılsın mı?\nAsıl dosyaların yerinde kalır; paylaştığın ya da panodan verdiğin yazılar silinir.", "Çıkar", "Vazgeç") {
             svc.giveBack()?.let { why -> Toast.makeText(this, why, Toast.LENGTH_LONG).show() }
             refreshFiles()
         }
@@ -1158,7 +1158,7 @@ class MainActivity : Activity(), AppState.CloudListener {
         val tour = AppState.service?.takeIf { it.isNetReady() }?.extras?.tour
         if (tour != null && !tourOk) confirm("Maskotun daha şu kişilere uğramadı: ${tour.left()}.\n\nYine de çıkılsın mı?",
             "Çık", "Vazgeç") { exitFlow0(true, leftOk) }
-        else if (left != null && !leftOk) confirm("Hızlı mesaj kutusunda gönderilmemiş yazın var:\n\n${left.second.take(200)}\n\nYine de çıkılsın mı?",
+        else if (left.isNotEmpty() && !leftOk) confirm("Hızlı mesaj kutusunda gönderilmemiş yazın var:\n\n${left.joinToString("\n") { it.second }.take(200)}\n\nYine de çıkılsın mı?",
             "Çık", "Vazgeç") { exitFlow0(tourOk, true) }
         else if (dirty()) confirm("Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç") { discard(); askExit() }
         else askExit()
@@ -1169,7 +1169,7 @@ class MainActivity : Activity(), AppState.CloudListener {
             .setTitle("Çıkış")
             .setMessage("Programdan çıkmak istiyor musunuz?\n\nÇıkarsan maskot kapanır; arkadaşlarından maskot ve dosya gelmez.")
             .setPositiveButton("Çık") { _, _ ->
-                QuickActivity.left = null                      // sorulmuştu; "Vazgeç" denirse yazı yerinde kalır
+                QuickActivity.left.clear()                     // sorulmuştu; "Vazgeç" denirse yazı yerinde kalır
                 stopService(Intent(this, MascotService::class.java))
                 finishAndRemoveTask()
             }

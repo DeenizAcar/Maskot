@@ -38,8 +38,14 @@ class QuickActivity : Activity() {
             private set
         private const val NOBODY = "(kişi seç)"
 
-        /** Kutu açıkken başka uygulamaya geçildi: yazılan (kime, yazı) kaybolmasın, sonraki açılışta geri gelsin. */
-        var left: Pair<String, String>? = null
+        /** Kutu açıkken başka uygulamaya geçildi: yazılanlar (kime, yazı) kaybolmasın, sonraki açılışlarda sırayla geri gelsin. */
+        val left = mutableListOf<Pair<String, String>>()
+
+        /** Aynı kişiye yazılmışlar birleşir; başkasına yazılanla asla karışmaz. */
+        fun leave(who: String, text: String) {
+            val i = left.indexOfFirst { it.first == who }
+            if (i < 0) left.add(who to text) else left[i] = who to left[i].second + "\n" + text
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,9 +69,9 @@ class QuickActivity : Activity() {
             savedInstanceState.getStringArray("cok")?.takeIf { it.isNotEmpty() }?.let { setMany(it.toList()) }
         } else {
             val bounced = AppState.bouncedDraft
-            (bounced ?: left)?.let { (who, text) ->
+            (bounced ?: left.firstOrNull())?.let { (who, text) ->
                 if (bounced != null) { AppState.bouncedDraft = null; say("Bu mesaj gitmemişti, yeniden gönderebilirsin", true) }
-                else left = null                                 // ikisi de varsa yarım yazı bir sonraki açılışa kalır
+                else left.removeAt(0)                            // ikisi de varsa yarım yazı bir sonraki açılışa kalır
                 edit.setText(text)
                 pick(who)
             }
@@ -236,7 +242,7 @@ class QuickActivity : Activity() {
         super.onStop()
         open = false
         if (isChangingConfigurations || isFinishing || !::edit.isInitialized) return
-        if (edit.text.isNotBlank()) left = left?.let { it.first to it.second + "\n" + edit.text } ?: ((to.selectedItem as? String ?: "") to edit.text.toString())
+        if (edit.text.isNotBlank()) leave(to.selectedItem as? String ?: "", edit.text.toString())
         finish()                                                 // arkada açık kalmasın
     }
 }

@@ -276,6 +276,28 @@ class Y05RahatsizEtme(Temel):
         self.assertEqual(gorulen, [f"mesaj {i}" for i in range(10)])
         self.assertEqual(self.app.cfg["quiet_held"], [])
 
+    def test_kullanici_yokken_sakli_mesaj_misafiri_kilitlemez(self):
+        self.ac(quiet_held=[{"who": "Ali", "text": "saklı"}])
+        self.app.net.online["right"] = True
+        self.ilerle(60, dek=lambda: self.own.say_bubble)
+        self.assertEqual(self.own.say_text, "saklı")
+        self.M.input_idle = lambda: 500
+        self.gelsin(say="ben geldim", say_id="m1")
+        self.ilerle(30, dek=lambda: self.misafirler() and self.misafirler()[0].say_bubble)
+        self.assertTrue(self.misafirler()[0].say_bubble)
+        self.assertIsNone(self.own.say_bubble)
+        self.assertEqual([h["text"] for h in self.app.cfg["quiet_held"]], ["saklı"])       # görülmedi: diskte duruyor
+        self.ilerle(90, dek=lambda: self.own.say_bubble)   # misafir gidince yeniden gösterilir
+        self.assertEqual(self.own.say_text, "saklı")
+        self.assertEqual(self.hatalar, [])
+
+    def test_okunurken_misafir_baloncugu_kapatmaz(self):
+        self.ac(quiet_held=[{"who": "Ali", "text": "saklı"}])
+        self.ilerle(60, dek=lambda: self.own.say_bubble)
+        self.gelsin(say="ben geldim", say_id="m1")
+        self.ilerle(3)
+        self.assertTrue(self.own.say_bubble)
+
     def test_saat_geri_alinirsa_takilmaz(self):
         self.ac()
         self.sessiz()
@@ -611,6 +633,26 @@ class Y07PanodanYedirme(Temel):
         with open(yol, encoding="utf-8-sig") as f:
             self.assertEqual(f.read(), "alınacaklar\nsüt")
 
+    def test_cikarken_silinecegi_soylenir(self):
+        self.ac()
+        self.own.files = [self.dosya("benim.txt")]
+        self.assertTrue(self.app.extras.may_quit())        # kendi dosyası yerinde kalır, sorulmaz
+        self.assertEqual(self.sorulan, [])
+        self.own.files.append(self.M.text_to_file("yalnız burada"))
+        self.cevap = False
+        self.assertFalse(self.app.extras.may_quit())
+        self.assertIn("silinir", self.sorulan[-1])
+        self.assertTrue(os.path.exists(self.own.files[-1]))
+
+    def test_yutarken_silinen_dosya(self):
+        self.ac()
+        p = self.dosya("a.txt")
+        self.own.swallow([p], [p], [])
+        os.remove(p)
+        self.bekle(lambda: self.own.files)
+        self.assertFalse(self.own.mouth_open)
+        self.assertEqual(self.hatalar, [])
+
     def test_dosya_yerinde_kalir(self):
         self.ac()
         asil = self.dosya("asil.txt")
@@ -787,6 +829,14 @@ class Y11Simge(Temel):
         self.is_("Mesaj yaz…")()                      # maskot yokken Ayarlar > Mesaj açılır
         self.assertEqual(self.app.settings.current_tab, "Mesaj")
 
+    def test_tam_ekranda_mesaj_yaz_ayarlari_acar(self):
+        self.ac()
+        self.tam_ekran = True
+        self.app.update_hidden()
+        self.is_("Mesaj yaz…")()                      # kutu görünmezdi
+        self.assertIsNone(self.app.extras.quick)
+        self.assertEqual(self.app.settings.current_tab, "Mesaj")
+
     def test_gercek_simge_eklenir_ve_silinir(self):
         """Windows'a gerçekten bir simge eklenir, menüsü kurulur ve kapanınca geride kalmaz."""
         self.ac()
@@ -840,6 +890,20 @@ class Y15Tepkiler(Temel):
         self.ilerle(20, dek=lambda: self.app.net.giden)
         i = self.cagri()[1]
         self.assertEqual((i["react"], i["said"], i["seen"]), ("like", "m1", True))
+
+    def test_buyuk_olcekte_tepkiler_yazilarla_cakismaz(self):
+        for olcek in (1, 1.25, 1.5, 2):
+            self.ac(olcek=olcek)
+            b = self.misafir(say="selam", say_id="m1").say_bubble
+            c = b.canvas
+            yazi = [c.bbox(i) for i in c.find_all() if c.type(i) == "text" and c.itemcget(i, "text") in ("↩ cevap yaz", "kapat ✕")]
+            self.assertEqual(len(yazi), 2)
+            for key in self.M.REACTIONS:
+                x0, y0, x1, y1 = c.bbox(key)
+                self.assertTrue(0 <= x0 and x1 <= b.W and y1 <= b.H - b.TAIL, (olcek, key))
+                for a in yazi:
+                    self.assertFalse(x0 < a[2] and a[0] < x1 and y0 < a[3] and a[1] < y1, (olcek, key))
+            self.kapat()
 
     def test_tepki_yoksa_alan_da_yok(self):
         self.ac()
@@ -993,9 +1057,54 @@ class Y19OzelGunler(Temel):
         s.save()
         self.ilerle(3)
         self.assertEqual(self.own.hat, "kep")
-        self.simdi += 86400
+        self.simdi += 86400                                # yılbaşı dönemi sürüyor (1 Ocak): yine onunki
         self.ilerle(3)
+        self.assertEqual(self.own.hat, "kep")
+
+    def test_cikarma_o_donem_icin_gecerli(self):
+        self.ac()
+        f = self.M.season_skipped
+        self.assertTrue(f("2026-12-24", "2026-12-24"))
+        self.assertTrue(f("2027-01-01", "2026-12-24"))
+        self.assertFalse(f("2027-12-24", "2027-01-01"))    # gelecek yılbaşı yeniden takar
+        self.assertFalse(f("2027-03-21", "2026-12-31"))
+        self.assertFalse(f("2026-12-28", "2026-12-24", "12-28"))       # doğum günü ayrı gün
+        self.assertTrue(f("2026-12-29", "2026-12-24", "12-28"))
+        self.assertFalse(f("2026-12-24", ""))
+        self.assertFalse(f("2026-12-24", "bozuk"))
+
+    def test_bugunkunu_cikar_ve_yeniden_tak(self):
+        self.gun(2026, 12, 25, hat="tac")
         self.assertEqual(self.own.hat, "yilbasi")
+
+        def bas(s):
+            w = s.extra.season_row.winfo_children()[-1]
+            for _ in range(50):                            # odağı başka bir program kapmış olabilir
+                w.focus_force()
+                self.kok.update()
+                if w.focus_get() is w:
+                    break
+            w.event_generate("<Return>")
+        x = self.app.extras
+        s = self.ayarlar(tab="Ekstra")
+        self.assertEqual(len(s.extra.season_row.winfo_children()), 2)
+        bas(s)
+        self.assertEqual(s.snapshot(), s.saved)            # hemen uygulandı, "kaydetmeden çıkılsın mı" sorulmaz
+        s.close()
+        self.ilerle(3)
+        self.assertEqual((self.own.hat, self.app.cfg["season_skip"]), ("tac", "2026-12-25"))
+        self.simdi += 3 * 86400
+        self.ilerle(3)
+        self.assertEqual(self.own.hat, "tac")
+        s = self.ayarlar(tab="Ekstra")
+        bas(s)
+        s.close()
+        self.ilerle(3)
+        self.assertEqual((self.own.hat, x.todays_hat()), ("yilbasi", "yilbasi"))
+
+    def test_siradan_gunde_dugme_yok(self):
+        self.gun(2027, 5, 4)
+        self.assertEqual(self.ayarlar(tab="Ekstra").extra.season_row.winfo_children(), [])
 
     def test_ayarlara_bakip_kapatmak_bozmaz(self):
         self.gun(2026, 12, 31)
