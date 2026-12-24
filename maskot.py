@@ -4106,6 +4106,8 @@ class Settings:
             return
         forget_made(mine)
         m.files = [f for f in m.files if f not in mine]
+        if self.app.extras.tour:                   # turdaysa kalan kişilere de götürmesin
+            self.app.extras.tour.drop(mine)
         self.show_files()
 
     def may_close(self, saving=False):
@@ -6603,6 +6605,10 @@ class Tour:
         self.waits.append(name)
         return True
 
+    def drop(self, paths):
+        """Kullanıcı bu dosyaları geri aldı."""
+        self.files = [p for p in self.files if p not in paths]
+
     def stop(self):
         """Kullanıcı turu bitirdi: gidilmeyenlere gidilmez."""
         self.bad += [(n, "gidilmedi") for n in self.todo]
@@ -6814,7 +6820,7 @@ class QuickBox:
 
     def left(self):
         """Başka yere tıklandı: içinde yazı yoksa kapanır."""
-        if self.app.extras.quick is not self or self.draft():
+        if self.app.extras.quick is not self or self.draft() or self.app.extras.snip:      # ekrandan alan seçilince geri gelir
             return
         try:
             inside = str(self.app.root.tk.call("focus")).startswith(str(self.win))
@@ -7566,8 +7572,19 @@ class Extras:
         if self.feeding:
             return "Resim hazırlanıyor, birazdan tekrar dene"
 
+    def sure(self, say):
+        """Sonucu söyleyecek kutu o arada kapandıysa maskot söylesin."""
+        def tell(text, kind="muted"):
+            try:
+                say(text, kind)
+            except tk.TclError:
+                self.app.toast(self.app.own, text, 4000)
+        return tell
+
     def feed_image(self, pixels, name, say):
         """Resmi arka planda PNG yapıp maskota yutturur."""
+        say = self.sure(say)
+
         def work():
             try:
                 return image_file(pixels, name), None
@@ -7622,7 +7639,7 @@ class Extras:
 
     # ---- ekran görüntüsü yedirme (Y-06): yalnız düğmeyle; resim geçici dosyadır, gönderilince ya da geri verilince silinir
     def feed_screen(self, say=None):
-        say = say or (lambda text, kind="muted": self.app.toast(self.app.own, text, 4000))
+        say = self.sure(say or (lambda text, kind="muted": self.app.toast(self.app.own, text, 4000)))
         if self.snip:
             return
         why = self.cant_feed()

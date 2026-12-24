@@ -1222,6 +1222,23 @@ class Y06EkranYedirme(Temel):
         self.assertTrue(self.gorunen(self.own.win))
         self.assertEqual((self.own.files, self.hatalar), ([], []))
 
+    def test_kutu_secerken_acik_kalir_kapanirsa_hatayi_maskot_soyler(self):
+        self.ac()
+        x = self.app.extras
+        x.open_quick()
+        q, soylenen = x.quick, []
+        x.feed_screen(q.say)
+        q.left()                                           # odak seçim penceresine geçti
+        self.assertIs(x.quick, q)
+        q.close(force=True)
+        self.app.toast = lambda m, yazi, ms=0: soylenen.append(yazi)
+        self.M.capture_screen = lambda *a: (_ for _ in ()).throw(OSError("yok"))
+        x.snip.close((0, 0, 50, 50))
+        self.ilerle(1)
+        self.assertEqual(soylenen, ["Ekran okunamadı: yok"])
+        self.assertIsNone(x.snip)
+        self.assertEqual(self.hatalar, [])
+
     def test_secerken_gelen_mesaj_bekler(self):
         self.ac()
         self.app.extras.feed_screen()
@@ -1309,6 +1326,21 @@ class Y08BirkacKisiye(Temel):
         self.ilerle(30)
         self.assertIsNone(self.app.extras.tour)
         self.assertEqual(len(self.app.net.giden), 1)
+
+    def test_turda_geri_alinan_dosya_kalanlara_gitmez(self):
+        self.ac()
+        self.own.files = [self.dosya("gizli.txt")]
+        self.app.extras.start_tour(["Ali", "Veli"], "selam")
+        self.assertEqual(self.git_don(1)[2], ["gizli.txt"])
+        self.app.open_settings(self.own)                   # açıkken tur bekler
+        s = self.app.settings
+        self.own.files = list(self.app.extras.tour.files)
+        self.ilerle(5)
+        s.give_back()
+        s.close()
+        self.assertEqual(self.git_don(2)[1:], ("selam", []))
+        self.assertTrue(os.path.exists(self.dosya("gizli.txt")))
+        self.assertEqual(self.hatalar, [])
 
     def test_bos_ve_cikis(self):
         self.ac()
