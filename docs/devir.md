@@ -15,7 +15,7 @@
 ### Sıradaki işler (kullanıcı "sonra devam ederiz" dedi)
 Ayrıntılar: `docs/devir-yenilikler.md`, `devir-sunucu.md`, `devir-eksikler.md`, `devir-hata-listesi.md`, `devir-performans.md`.
 1. ~~Misafir kenardan çıkarken ona verilen dosya onunla gidiyor.~~ `portfolyo` dalında düzeldi (24.12.2026, push yok).
-2. Yenilikler grup 2 denetiminden yalnız 10 ve 11 açık (gerisi `portfolyo` dalında düzeldi, 24.12.2026); Y-06 ve Y-08'in denetimi.
+2. Yenilikler grup 2 denetiminden yalnız 10 ve 11 açık (gerisi `portfolyo` dalında düzeldi, 24.12.2026); Y-06 ve Y-08'in PC'si denetlendi, Android'deki Y-08 yalnız göz ucuyla.
 3. Başlanmayan yenilikler: Y-12, Y-14, Y-16, Y-17, Y-20, Y-21. Şifreleme: SU-40, SU-44, Y-01.
 4. E-11 (büyük dosya) ve performans işinin ikinci denetimi.
 5. ~~Bozuk bir aç/kapa ayarı varsa Ayarlar açılmıyor~~ (`portfolyo` dalında düzeldi); ~~%150 ölçekte uzun ad listesi~~ (adlar kısaldı, ekranda görülmedi); ~~Android'de roket ve paraşüt çizimi~~ (`portfolyo` dalında).

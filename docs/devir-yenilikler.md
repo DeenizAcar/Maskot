@@ -24,6 +24,8 @@ Sınanmayan:
 **24.12.2026, `portfolyo` dalı (push yok):** 1, 2, 3, 7 kodda zaten kapanmış; 4, 5, 6, 8, 9 ve alttaki iki doğrulanmamış iz (yutarken silinen
 dosya, tam ekranda "Mesaj yaz") düzeltildi. Açık: 10 (z'lerin penceresi) ve 11 (`notify`; gerçek bir hataya yol açtığı gösterilemedi).
 8 için kural: çıkarılan özel gün aksesuarı o dönem boyunca çıkarılmış kalır (`season_skipped`), Ekstra'da "Bugünkünü çıkar" / "Yeniden tak".
+Y-06 ve Y-08'in PC kodu okunarak denetlendi: turda geri alınan dosya kalan kişilere gidiyordu, ekran seçerken mesaj kutusu kapanıyordu; ikisi de düzeldi.
+Android: özel gün düğmesi emülatörde denendi (ağ kapalı). Yarım mesajların ayrılması ve roket/paraşüt yalnız derlendi.
 
 Fark incelemesi (cfa66b9'a göre). Yüksek önemde bulgu yok. Android olanlar yalnız kod okumasıyla bulundu.
 1. Orta, PC: pano (ve Y-06 ekran) resmi hazırlanırken mesaj gönderilirse resim sessizce kaybolur. Plan: `Extras.feeding` bayrağı,
