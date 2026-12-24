@@ -367,7 +367,7 @@ class KenardaVerilenDosya(Temel):
         self.app.return_home(m)
         for _ in range(100):
             self.ilerle(0.3)
-            if os.listdir(self.app.downloads):
+            if os.path.isdir(self.app.downloads) and os.listdir(self.app.downloads):
                 break
             time.sleep(0.02)
         adlar = os.listdir(self.app.downloads)
