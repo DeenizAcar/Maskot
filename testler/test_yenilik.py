@@ -46,13 +46,13 @@ class Temel(ta.Temel):
 
     def cagri(self):
         """Ağdan yollanan son mesaj."""
-        return self.app.net.giden[-1]
+        return self.giden[-1]
 
 
 class Y03HizliMesaj(Temel):
     def ac(self, **k):
         r = super().ac(**k)
-        self.app.net.online["right"] = True
+        self.cevrimici(right=True)
         self.ilerle(2)
         return r
 
@@ -100,7 +100,7 @@ class Y03HizliMesaj(Temel):
         q.text.insert("1.0", "selam")
         q.send()
         self.assertIsNone(self.app.extras.quick)
-        self.ilerle(10, dek=lambda: self.app.net.giden)
+        self.ilerle(10, dek=lambda: self.giden)
         self.assertEqual(self.cagri()[1]["say"], "selam")
         self.assertEqual(self.sorulan, [])
 
@@ -124,7 +124,7 @@ class Y03HizliMesaj(Temel):
 
     def test_geri_seken_mesaj_kutuya_doner(self):
         self.ac()
-        self.app.net.online["right"] = False
+        self.cevrimici(right=False)
         self.tikla(self.own)
         self.app.extras.quick.text.insert("1.0", "gitmeyecek")
         self.app.extras.quick.send()
@@ -172,7 +172,7 @@ class Y03HizliMesaj(Temel):
 class Y03GeriSeken(Temel):
     """Geri seken mesaj: başka kişiye gitmesin, çıkışta sorulsun."""
     def test_kisi_silindiyse_alici_secilir(self):
-        self.ac(contacts=[{"name": "Veli", "addr": "127.0.0.1:5698"}], right="Veli")
+        self.ac(contacts=[{"name": "Veli", "cloud": "veli1234"}], right="Veli")
         self.app.unsent = ("Ali", "gizli")
         self.app.extras.open_quick()
         k = self.app.extras.quick
@@ -184,7 +184,7 @@ class Y03GeriSeken(Temel):
         self.assertEqual(self.own.say_to["name"], "Veli")
 
     def test_ayarlar_kutusunda_da(self):
-        self.ac(contacts=[{"name": "Veli", "addr": "127.0.0.1:5698"}], right="Veli")
+        self.ac(contacts=[{"name": "Veli", "cloud": "veli1234"}], right="Veli")
         self.app.unsent = ("Ali", "gizli")
         s = self.ayarlar(tab="Mesaj")
         s.refresh()
@@ -378,9 +378,9 @@ class Y05RahatsizEtme(Temel):
         self.app.inbox.put({"type": "_sent", "token": self.cagri()[3], "ok": False})
         self.ilerle(1)
         self.assertTrue(self.misafirler()[0].away)
-        n = len(self.app.net.giden)
+        n = len(self.giden)
         self.ilerle(25)
-        self.assertEqual(len(self.app.net.giden), n + 1)
+        self.assertEqual(len(self.giden), n + 1)
 
     def test_gonderen_ogrenir(self):
         self.ac()
@@ -870,7 +870,7 @@ class Y11Simge(Temel):
 
 class Y15Tepkiler(Temel):
     def misafir(self, **k):
-        self.app.net.online["right"] = True
+        self.cevrimici(right=True)
         self.gelsin(**k)
         self.ilerle(4)
         return self.misafirler()[0]
@@ -884,7 +884,7 @@ class Y15Tepkiler(Temel):
         bar.pick("heart")
         self.assertIsNone(self.app.extras.bar)
         self.assertIn(("react", "heart"), self.app.extras.look(m))
-        self.ilerle(40, dek=lambda: self.app.net.giden)
+        self.ilerle(40, dek=lambda: self.giden)
         self.assertEqual(self.cagri()[1]["react"], "heart")
         self.assertEqual(self.hatalar, [])
 
@@ -897,7 +897,7 @@ class Y15Tepkiler(Temel):
         c.event_generate("<Motion>", x=(x0 + x1) // 2, y=(y0 + y1) // 2)
         c.event_generate("<Button-1>", x=(x0 + x1) // 2, y=(y0 + y1) // 2)
         self.assertEqual((m.react, m.say_seen, m.say_bubble), ("like", True, None))
-        self.ilerle(20, dek=lambda: self.app.net.giden)
+        self.ilerle(20, dek=lambda: self.giden)
         i = self.cagri()[1]
         self.assertEqual((i["react"], i["said"], i["seen"]), ("like", "m1", True))
 
@@ -917,7 +917,7 @@ class Y15Tepkiler(Temel):
     def test_tepki_yoksa_alan_da_yok(self):
         self.ac()
         self.misafir()
-        self.ilerle(40, dek=lambda: self.app.net.giden)
+        self.ilerle(40, dek=lambda: self.giden)
         self.assertNotIn("react", self.cagri()[1])
 
     def donus(self, **k):
@@ -1006,11 +1006,11 @@ class Y18Uyku(Temel):
     def test_misafir_uyandirir_sonra_yeniden_dalar(self):
         self.ac()
         self.ilerle(700)
-        self.app.net.online["right"] = True
+        self.cevrimici(right=True)
         self.gelsin()
         self.ilerle(3)
         self.assertFalse(self.x.asleep)
-        self.ilerle(60, dek=lambda: self.app.net.giden)
+        self.ilerle(60, dek=lambda: self.giden)
         self.app.on_sent(self.cagri()[3], True)
         self.assertEqual(self.misafirler(), [])
         self.ilerle(100)
@@ -1230,7 +1230,7 @@ class Y06EkranYedirme(Temel):
 
 
 class Y08BirkacKisiye(Temel):
-    KISILER = [{"name": n, "addr": f"127.0.0.1:{5690 + i}"} for i, n in enumerate(("Ali", "Veli", "Ayşe"))]
+    KISILER = [{"name": n, "cloud": f"kisi{i}"} for i, n in enumerate(("Ali", "Veli", "Ayşe"))]
 
     def ac(self, **k):
         super().ac(contacts=self.KISILER, right="Ali", **k)
@@ -1241,14 +1241,14 @@ class Y08BirkacKisiye(Temel):
 
     def git_don(self, n):
         """n. gönderim olsun, karşı taraf alsın, maskot eve dönsün."""
-        self.ilerle(60, dek=lambda: len(self.app.net.giden) == n)
-        self.assertEqual(len(self.app.net.giden), n)
+        self.ilerle(60, dek=lambda: len(self.giden) == n)
+        self.assertEqual(len(self.giden), n)
         adres, ileti, yollar, jeton = self.cagri()
         self.assertTrue(all(os.path.exists(p) for p in yollar))
         self.app.on_sent(jeton, True)
         self.gelsin(owner=self.app.cfg["id"])
         self.ilerle(1)
-        return adres[1], ileti.get("say"), [os.path.basename(p) for p in yollar]
+        return adres, ileti.get("say"), [os.path.basename(p) for p in yollar]
 
     def test_mesaj_ve_dosya_hepsine_gider(self):
         self.ac()
@@ -1263,7 +1263,7 @@ class Y08BirkacKisiye(Temel):
         q.send()
         self.assertIsNone(self.app.extras.quick)
         gidenler = [self.git_don(i) for i in (1, 2, 3)]
-        self.assertEqual([(p, s, d[0], len(d)) for p, s, d in gidenler], [(5690 + i, "selam", "rapor.txt", 2) for i in range(3)])
+        self.assertEqual([(p, s, d[0], len(d)) for p, s, d in gidenler], [(f"kisi{i}", "selam", "rapor.txt", 2) for i in range(3)])
         self.ilerle(10)
         self.assertIsNone(self.app.extras.tour)
         self.assertEqual((self.own.files, os.path.exists(yapilan)), ([], False), "geçici dosya ancak tur bitince silinir")
@@ -1277,7 +1277,7 @@ class Y08BirkacKisiye(Temel):
         self.kapali = {"Veli"}
         self.own.files = [self.dosya()]
         self.assertIsNone(self.app.extras.start_tour(["Veli", "Ayşe"], "selam"))
-        self.assertEqual(self.git_don(1)[0], 5692)
+        self.assertEqual(self.git_don(1)[0], "kisi2")
         self.ilerle(15)
         self.assertIn("Ayşe: gitti ✓  ·  Veli: çevrimdışı ✗", self.yazilar)
         self.assertEqual((len(self.own.files), self.app.unsent), (1, ("Veli", "selam")), "yeniden denenebilmeli")
@@ -1298,7 +1298,7 @@ class Y08BirkacKisiye(Temel):
         self.assertIn("Veli, Ayşe", self.sorulan[-1])
         self.ilerle(30)
         self.assertIsNone(self.app.extras.tour)
-        self.assertEqual(len(self.app.net.giden), 1)
+        self.assertEqual(len(self.giden), 1)
 
     def test_bos_ve_cikis(self):
         self.ac()

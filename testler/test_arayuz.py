@@ -36,6 +36,7 @@ import importlib.util
 import itertools
 import json
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -49,8 +50,8 @@ KOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KAYNAK = os.environ.get("MASKOT_KAYNAK") or os.path.join(KOK, "maskot.py")
 X0 = 12000                                  # sahte monitörlerin sol kenarı (gerçek ekranın çok dışında)
 TEK = [(X0, 0, X0 + 1920, 1040)]
-ALI = {"name": "Ali", "addr": "127.0.0.1:5699"}
-VELI = {"name": "Veli", "addr": "127.0.0.1:5698"}
+ALI = {"name": "Ali", "cloud": "ali12345"}
+VELI = {"name": "Veli", "cloud": "veli1234"}
 
 
 _KOK = None                                 # tek Tk kökü bütün testlerde kullanılır (her biri 3 sn sürebiliyor)
@@ -61,15 +62,9 @@ def olay(x=0, y=0, **ek):
 
 
 class SahteAg:
-    """Network yerine: hiç soket açmaz, gönderilenleri biriktirir."""
+    """Network yerine: hiç soket açmaz."""
     def __init__(self, port, inbox, kabul):
         self.port, self.inbox = port, inbox
-        self.peers = {"left": None, "right": None}
-        self.online = {"left": False, "right": False}
-        self.peer_version, self.giden = {}, []
-
-    def send_mascot(self, addr, msg, paths, token):
-        self.giden.append((addr, msg, paths, token))
 
 
 class Temel(unittest.TestCase):
@@ -135,8 +130,15 @@ class Temel(unittest.TestCase):
         self.addCleanup(self.kapat)
         self.app = M.App(kok, yol, downloads=self.indirilen, auto_open=False)
         self.own = self.app.own
+        self.giden = []                       # (kime, mesaj, dosyalar, jeton): sunucuya hiç bağlanmaz, biriktirir
+        self.app.cloud.send = lambda kime, msg, yollar, jeton, hold=False: self.giden.append((kime, msg, yollar, jeton))
         kok.update()
         return self.app
+
+    def cevrimici(self, **kenar):
+        for k, acik in kenar.items():
+            if self.app.peer_cloud[k]:
+                self.app.cloud.online[self.app.peer_cloud[k]] = acik
 
     def kapat(self):
         for w in list(self.kok.winfo_children()):
@@ -246,7 +248,7 @@ class AltF4(Temel):
         self.ac()
         self.cevap = False
         self.wm_close(self.app.portals["right"][0])
-        self.app.net.online["right"] = True
+        self.cevrimici(right=True)
         self.assertTrue(self.app.portals["right"][0].winfo_exists(), "Alt+F4 şeridi yok etti")
         self.assertTrue(self.canli(), "şerit kapanınca ana döngü öldü")
 
@@ -296,10 +298,10 @@ class BozukMesaj(Temel):
     def dene(self, ciz=False, **alan):
         self.ac(ciz=ciz)
         pencere = len(self.kok.winfo_children())
-        self.app.net.online.update(left=True, right=True)
+        self.cevrimici(left=True, right=True)
         self.gelsin(**alan)
         self.ilerle(60)                                      # misafir gelir, 10 sn durur, evine uçar
-        for *_, token in list(self.app.net.giden):
+        for *_, token in list(self.giden):
             self.app.inbox.put({"type": "_sent", "token": token, "ok": True})
         self.ilerle(1)
         self.assertFalse(self.hatalar, self.hatalar[:1])
@@ -382,7 +384,7 @@ class AsilDosya(Temel):
     def test_adi_benzeyen_klasordeki_asil_dosya(self):
         """UI-32: "maskot_" ile başlayan kendi klasöründen sürüklenen dosya "arkadaştan geldi" sanılmamalı."""
         self.ac()
-        self.app.net.online["right"] = True
+        self.cevrimici(right=True)
         for ad in ("maskot_belgeler", "maskot_projeler1", "maskot_abcd1234"):
             d = os.path.join(self.klasor, ad)
             os.makedirs(d)
@@ -392,8 +394,8 @@ class AsilDosya(Temel):
             self.app.send_away(self.own, "right")
             self.ilerle(2)
             self.assertTrue(os.path.exists(asil), f"{ad}: asıl dosya İndirilenler'e taşındı")
-            self.assertEqual(self.app.net.giden[-1][2], [asil], f"{ad}: dosya gönderilmedi")
-            self.app.on_sent(self.app.net.giden[-1][3], True)
+            self.assertEqual(self.giden[-1][2], [asil], f"{ad}: dosya gönderilmedi")
+            self.app.on_sent(self.giden[-1][3], True)
             self.app.own.away = False
 
 
@@ -503,14 +505,14 @@ class YuksekDpi(Temel):
 class TeslimatVeMesaj(Temel):
     def test_inmek_uzereyken_mesaj(self):
         self.ac()
-        self.app.net.online["right"] = True
+        self.cevrimici(right=True)
         self.own.hide()
         self.gelsin(owner=self.app.cfg["id"], y=.8, _paths=[self.dosya("gelen.txt", gelen=True)])
         self.assertTrue(self.ilerle(5, dek=lambda: not self.own.away and self.own.y > 975))
         self.assertTrue(self.own.deliver_pending)
         self.app.send_message("Ali", "selam")
         self.ilerle(10)
-        for *_, token in list(self.app.net.giden):
+        for *_, token in list(self.giden):
             self.app.inbox.put({"type": "_sent", "token": token, "ok": True})
             self.gelsin(owner=self.app.cfg["id"])
         self.ilerle(40)
@@ -875,7 +877,7 @@ class TamEkran(Temel):
 
     def test_uzaktaki_maskot_geri_gelmez(self):
         self.ac()
-        self.app.net.online["right"] = True
+        self.cevrimici(right=True)
         self.app.send_away(self.own, "right")
         self.tam_ekran = True
         self.ilerle(1)
@@ -886,10 +888,9 @@ class TamEkran(Temel):
 
 
 class Adresler(Temel):
-    def form(self, ad, adres):
-        """Kişi formunu doldurup Tamam'a basar; eklendiyse True."""
+    def ad_ver(self, ad):
+        """Kişi formunu gerçekten açıp adı değiştirir; kişinin son adı."""
         s = self.app.settings or self.ayarlar()
-        once = len(s.contacts)
 
         def doldur():
             d = [w for w in s.win.winfo_children() if w.winfo_class() == "Toplevel"][-1]
@@ -900,31 +901,37 @@ class Adresler(Temel):
                     tum.append(c)
                     gez(c)
             gez(d)
-            for e, v in zip([w for w in tum if w.winfo_class() == "Entry"], (ad, adres)):
-                e.delete(0, "end")
-                e.insert(0, v)
+            e, = [w for w in tum if w.winfo_class() == "Entry"]          # yalnızca ad: adres sorulmaz
+            e.delete(0, "end")
+            e.insert(0, ad)
             next(w for w in tum if w.winfo_class() == "Button" and w.cget("text") == "Tamam").invoke()
             if d.winfo_exists():
                 d.destroy()
+        s.listbox.selection_clear(0, "end")
+        s.listbox.selection_set(0)
         s.win.after(30, doldur)
-        s.add()
-        return len(s.contacts) > once
-
-    def test_form(self):
-        self.ac()
-        for i, adres in enumerate(("192.168.1.20", "192.168.1.20:5050", "arkadas-pc", "pc.local:5051")):
-            with self.subTest(gecerli=adres):
-                self.assertTrue(self.form(f"iyi{i}", adres))
-        for i, adres in enumerate(("1.2.3.4:abc", "1.2.3.4:99999", "1.2.3.4:0", "1.2.3.4:-1", "a b c", ":5050",
-                                   "192.168.1..20", "999.1.1.1", "::1", "")):
-            with self.subTest(gecersiz=adres):
-                self.assertFalse(self.form(f"kötü{i}", adres), "geçersiz adres kabul edildi")
+        s.edit()
+        return s.contacts[0]["name"]
 
     def test_ad(self):
-        self.ac()
-        for ad in ("", "Ali", "(kimse)"):
+        self.ac(contacts=[dict(ALI), dict(VELI)])
+        for ad in ("", "Veli", "(kimse)"):
             with self.subTest(ad=ad):
-                self.assertFalse(self.form(ad, "1.2.3.4"))
+                self.assertEqual(self.ad_ver(ad), "Ali")
+        self.assertEqual(self.ad_ver("Ali Yeni"), "Ali Yeni")
+
+    def test_ip_ile_kisi_eklenemez(self):
+        """0.8.11: ayarlarda adres gösterilmez, adresle ekleme yok."""
+        self.ac()
+        s = self.ayarlar(tab="Kişiler")
+        yazi, sira = [], [s.win]
+        while sira:
+            w = sira.pop()
+            sira += w.winfo_children()
+            if w.winfo_class() in ("Label", "Button", "TButton"):
+                yazi.append(str(w.cget("text")))
+        self.assertIn("Kod gir", yazi)
+        self.assertFalse([y for y in yazi if y == "Ekle" or re.search(r"\d+\.\d+\.\d+\.\d+|ADRES", y)])
 
     def test_bozuk_adrese_gonderim_istisna_sizdirmaz(self):
         """Sızarsa iş parçacığı ölür, "_sent" hiç gelmez ve maskot bir daha geri dönmez."""
@@ -948,13 +955,13 @@ class Agiz(Temel):
     def test_yoldayken_yutulan_kaybolmaz(self):
         """Dosya ağza uçarken (0,2 sn) maskot kenardan çıkarsa: gönderilmemiş dosya silinmemeli."""
         self.ac()
-        self.app.net.online["right"] = True
+        self.cevrimici(right=True)
         o = self.own
         o.x, o.y, o.vx = X0 + 1915, 600, 30
         self.birak(o, self.dosya())
         self.ilerle(1)
-        self.assertEqual([len(g[2]) for g in self.app.net.giden], [0])
-        self.app.inbox.put({"type": "_sent", "token": self.app.net.giden[0][3], "ok": True})
+        self.assertEqual([len(g[2]) for g in self.giden], [0])
+        self.app.inbox.put({"type": "_sent", "token": self.giden[0][3], "ok": True})
         self.ilerle(.5)
         self.assertEqual(len(o.files), 1, "yutulan dosya gönderilmeden ağzından silindi")
 
@@ -963,12 +970,12 @@ class Agiz(Temel):
         for gelen in (False, True):
             with self.subTest(gelen=gelen):
                 self.ac()
-                self.app.net.online["right"] = True
+                self.cevrimici(right=True)
                 o, asil = self.own, self.dosya("benim.txt")
                 o.x, o.y, o.vx = X0 + 1915, 600, 30
                 self.birak(o, asil)
                 self.ilerle(1)
-                self.app.on_sent(self.app.net.giden[0][3], True)
+                self.app.on_sent(self.giden[0][3], True)
                 self.gelsin(owner=self.app.cfg["id"], _paths=[self.dosya("gelen.txt", gelen=True)] if gelen else [])
                 self.ilerle(30)
                 self.assertEqual([os.path.normpath(f) for f in o.files], [asil])
@@ -1095,14 +1102,14 @@ class Birikme(Temel):
 
     def test_pencere_birikmez(self):
         self.ac(ciz=True)
-        self.app.net.online.update(left=True, right=True)
+        self.cevrimici(left=True, right=True)
         once = len(self.kok.winfo_children())
         for i in range(3):
             self.gelsin(_paths=[self.dosya(f"d{i}.txt", gelen=True)])
             self.gelsin(say="merhaba ornek.com", say_id="1")
         for _ in range(8):
             self.ilerle(10)
-            for *_, token in list(self.app.net.giden):
+            for *_, token in list(self.giden):
                 if token in self.app.pending:
                     self.app.inbox.put({"type": "_sent", "token": token, "ok": True})
         self.ilerle(16)
@@ -1123,7 +1130,7 @@ class Klavye(Temel):
             gorulen.add(str(w))
             if w.winfo_class() in ("Label", "Button", "TButton"):
                 yazilar.append(w.cget("text"))
-        for ad in ("Kaydet", "İptal", "Ekle", s.current_tab):
+        for ad in ("Kaydet", "İptal", "Kod gir", s.current_tab):
             self.assertIn(ad, yazilar)
         self.assertEqual([ad for ad in s.TABS if ad in yazilar], [s.current_tab], "sekmelerde tek durak olmalı")
         for ad in s.TABS[1:]:                                  # öbür sekmelere okla geçilir
@@ -1189,7 +1196,7 @@ class Saglam(Temel):
     def firlat(self, cevrimici):
         self.ac()
         o = self.own
-        self.app.net.online["right"] = cevrimici
+        self.cevrimici(right=cevrimici)
         o.x, o.y = X0 + 1500, 500
         o.on_press(olay(o.x + 10, 510))
         for i in range(6):
@@ -1211,7 +1218,7 @@ class Saglam(Temel):
 
     def test_firlatma_cevrimici(self):
         self.assertTrue(self.firlat(True).away)
-        self.assertEqual(len(self.app.net.giden), 1)
+        self.assertEqual(len(self.giden), 1)
 
     def test_firlatma_cevrimdisi_geri_seker(self):
         self.assertFalse(self.firlat(False).away)
@@ -1258,7 +1265,7 @@ class Saglam(Temel):
         self.assertEqual(self.sorulan, ["Kaydetmeden çıkılsın mı?"])
         self.assertIsNotNone(self.app.settings)
         s.contacts[0]["name"] = "Ali"
-        s.contact_form = lambda *a: ("Ali Yeni", "127.0.0.1:5699")
+        s.contact_form = lambda *a: "Ali Yeni"
         s.listbox.selection_set(0)
         s.edit()
         self.assertEqual(s.side_vars["right"][0].get(), "Ali Yeni")

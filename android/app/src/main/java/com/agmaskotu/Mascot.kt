@@ -83,8 +83,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     var color = DEFAULT_COLOR
         set(v) { field = v; pal = paletteOf(v) }
     private var pal = paletteOf(DEFAULT_COLOR)
-    var home: Pair<String, Int>? = null      // misafirse: dönüş adresi
-    var homeCloud: String? = null            // misafir internetten eşleştiğimiz biriyse: kimliği
+    var home: String? = null                 // misafirse: evinin sunucudaki kimliği
     var cameFrom = "right"                    // misafirse: hangi kenardan geldi
 
     var x = 0f; var y = 0f; var vx = 0f; var vy = 0f
@@ -266,7 +265,7 @@ class Mascot(private val s: MascotService, val owner: String, val isOwn: Boolean
     fun onGround() = y >= s.B - s.spriteH - 0.5f && abs(vy) < s.k && !chute
 
     /** Misafir IDLE_RETURN_MS boyunca kendi hâlinde mi (dokunan yok, sahne yok)? */
-    fun idleGuest() = !isOwn && (home != null || homeCloud != null) && !away && !busy && !dragging && !deliverPending &&
+    fun idleGuest() = !isOwn && home != null && !away && !busy && !dragging && !deliverPending &&
         rocket == 0 && exitingSide == null && targetX == null && onGround() && sayText == null && sayBubble == null &&
         now() - lastTouch > IDLE_RETURN_MS
 

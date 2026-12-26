@@ -28,6 +28,7 @@ class KisiSecme(Temel):
         self.M.tk.Menu.tk_popup = lambda menu, x, y, *a: self.acilan.append(menu)     # gerçek menü testi bekletir
         self.addCleanup(setattr, self.M.tk.Menu, "tk_popup", asil)
         self.own.files = [self.dosya()]
+        self.app.cloud.online[VELI["cloud"]] = True
         return self.app
 
     def yazilar(self, menu):
@@ -46,7 +47,7 @@ class KisiSecme(Temel):
         self.own.on_menu(olay(X0 + 500, 500))
         self.assertIsNone(self.app.settings)
         yazilar = self.yazilar(self.acilan[0])
-        self.assertEqual(yazilar[1:], ["Ali  (çevrimdışı)", "Veli", "Can  (çevrimdışı)", "Ayarlar…"])
+        self.assertEqual(yazilar[1:], ["Ali  (çevrimdışı)", "Veli  (çevrimdışı)", "Can  (çevrimdışı)", "Ayarlar…"])
         self.sec("Ayarlar")
         self.assertIsNotNone(self.app.settings)
 
@@ -70,9 +71,9 @@ class KisiSecme(Temel):
         self.own.on_menu(olay())
         self.sec("Veli")
         self.ilerle(8)
-        self.assertEqual(len(self.app.net.giden), 1)
-        adres, msg, yollar, jeton = self.app.net.giden[0]
-        self.assertEqual((adres, yollar), (("127.0.0.1", 5698), [dosya]))
+        self.assertEqual(len(self.giden), 1)
+        adres, msg, yollar, jeton = self.giden[0]
+        self.assertEqual((adres, yollar), (VELI["cloud"], [dosya]))
         self.assertNotIn("say", msg)
         self.assertEqual(self.own.trip, "Veli", "\"… sende\" yazısı yanlış kişiyi söylerdi")
         self.assertEqual((self.app.cfg["right"], self.app.cfg["left"]), ("Ali", None), "sağ/sol ayarı değişti")
@@ -98,7 +99,7 @@ class KisiSecme(Temel):
         dosyalar = list(self.own.files)
         self.assertIsNone(self.app.send_files("Can"))
         self.ilerle(12)
-        self.assertFalse(self.app.net.giden)
+        self.assertFalse(self.giden)
         self.assertFalse(self.own.away)
         self.assertEqual(self.own.files, dosyalar)
         self.assertIsNone(self.own.send_to)
@@ -109,7 +110,7 @@ class KisiSecme(Temel):
         self.app.send_files("Veli")
         self.app.cfg["contacts"] = [dict(ALI)]
         self.ilerle(12)
-        self.assertFalse(self.app.net.giden)
+        self.assertFalse(self.giden)
         self.assertFalse(self.own.away)
         self.assertEqual(len(self.own.files), 1)
 
@@ -117,7 +118,7 @@ class KisiSecme(Temel):
         self.ac()
         self.app.send_files("Veli")
         self.ilerle(8)
-        self.app.inbox.put({"type": "_sent", "token": self.app.net.giden[0][3], "ok": False})
+        self.app.inbox.put({"type": "_sent", "token": self.giden[0][3], "ok": False})
         self.ilerle(8)
         self.assertFalse(self.own.away)
         self.assertEqual(len(self.own.files), 1)
@@ -128,7 +129,7 @@ class KisiSecme(Temel):
         self.assertIn("meşgul", self.app.send_files("Can"))
         self.assertIn("meşgul", self.app.send_message("Ali", "selam"))
         self.ilerle(8)
-        self.assertEqual(len(self.app.net.giden), 1)
+        self.assertEqual(len(self.giden), 1)
 
     def test_bos_agizla_gitmez(self):
         self.ac()
@@ -154,7 +155,7 @@ class KisiSecme(Temel):
         self.assertNotIn("Ayarlar…", self.yazilar(self.acilan[-1]))
         self.sec("Veli")
         self.ilerle(8)
-        self.assertEqual(self.app.net.giden[0][2], [yol])
+        self.assertEqual(self.giden[0][2], [yol])
 
 
 class KisiSecmeSinir(Temel):
@@ -168,7 +169,7 @@ class KisiSecmeSinir(Temel):
         s.give_back()
         self.assertEqual(len(self.own.files), 1, "dosyasız uçup giderdi")
         self.ilerle(8)
-        self.assertEqual(len(self.app.net.giden[0][2]), 1)
+        self.assertEqual(len(self.giden[0][2]), 1)
 
     def test_yolda_silinen_kisinin_nedeni(self):
         self.ac()
@@ -220,7 +221,7 @@ class KendiAksesuarim(Temel):
         self.own.hat = hat or self.ciz()
         self.app.cfg["own_hat_send"] = acik
         self.app._launch(self.own, ("127.0.0.1", 5699), "right", .5, 8, 0, False)
-        return self.app.net.giden[0][1]
+        return self.giden[0][1]
 
     def test_varsayilan_kapali(self):
         self.ac()
@@ -299,7 +300,7 @@ class KendiAksesuarim(Temel):
         self.gelsin(own_hat={"k": 1, "c": ["#ff0000"], "r": ["A" * 12] * 16}, hat="yok")
         self.ilerle(.3)
         self.app.return_home(self.misafirler()[0])
-        msg = self.app.net.giden[-1][1]
+        msg = self.giden[-1][1]
         self.assertNotIn("own_hat", msg)
         self.assertEqual(msg["hat"], "yok")
 

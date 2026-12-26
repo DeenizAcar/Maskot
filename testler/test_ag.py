@@ -12,7 +12,7 @@ Bulgular: docs/raporlar/hata-listesi.md. "AG-.." yazan testler DÜZELTİLMİŞ h
 0.8.8'de başarısızdır:
     AG-01 test_nan_sonsuz_hiz                      AG-02 test_dongu_istisnadan_sonra_surer
     AG-03 test_arkadas_kapaninca_maskot_doner      AG-04 test_teslimden_once_kapanirsa_dosya_kurtarilir
-    AG-05 test_gonderim_hatasinda_sonuc_doner, test_begin_bozuk_yanit
+    AG-05 test_bozuk_adrese_gonderim, test_begin_bozuk_yanit
     AG-06 test_yarim_inen_dosya_kabul_edilmez      AG-07 test_yarim_emoji_kayitlari_kilitlemez
     AG-08 test_indirilenler_yoksa_sahne_biter, test_acilamayan_zip_sahneyi_kilitlemez
     AG-09 test_ikiz_donunce_asil_dosya_yerinde     AG-10 test_bozuk_arkadas_listesi_kimseyi_silmez
@@ -21,9 +21,9 @@ Bulgular: docs/raporlar/hata-listesi.md. "AG-.." yazan testler DÜZELTİLMİŞ h
     AG-15 test_bozuk_port_hayalet_birakmaz, test_bozuk_sapka, test_sonsuz_boyut_iz_birakmaz
     AG-16 test_kod_olustur_arayuzu_dondurmaz       AG-17 test_eski_tarihli_dosya_paketlenir
     AG-18 test_gecici_klasor_kalmaz, test_dosyasiz_bulut_ziyareti_iz_birakmaz
-    AG-19 test_ayni_olay_iki_kez                   AG-20 test_damla_damla_yanit
+    AG-19 test_ayni_olay_iki_kez
     AG-22 test_ic_alanlar_disaridan_gelemez        AG-23 test_kaynak_yoksa_dogru_neden
-    AG-24 test_bozuk_ayarla_acilir                 AG-25 test_bozuk_adres_otekini_engellemez, test_makine_adiyla_kisi
+    AG-24 test_bozuk_ayarla_acilir                 AG-20, AG-25: IP ile kişi ekleme kalkınca (0.8.11) silindi
     AG-26 test_surum_karsilastirma, test_exe_olmayan_guncelleme
     AG-27 test_calistirilabilir_isaretlenir        AG-28 test_yonlendirme_izlenmez
     AG-29 test_bozuk_olay_baglantiyi_dusurmez
@@ -59,6 +59,7 @@ PARCALAR = (("TestDinleyici",), ("TestBulut", "TestYardimcilar"), ("TestUygulama
 PARCA = os.environ.get("MASKOT_AG_PARCA")                # yan yana çalışan dört süreçten hangisi
 PORTLAR = range(5642, 5650) if PARCA is None else range(5642 + 2 * int(PARCA), 5644 + 2 * int(PARCA))
 BEN, DOST = "a" * 32, "d" * 32
+ALI = "ali12345"             # aynı ağdaki arkadaş: sunucu yerel adresini 127.0.0.1 diye bildirmiş gibi
 
 m = None                 # yüklenen maskot modülü
 ANA = None               # bütün geçici dosyalar burada
@@ -217,7 +218,6 @@ class TestDinleyici(Taban):
         self.net = m.Network(self.port, self.kutu, lambda ip, port: self.kisi)
         port_bekle(self.port)
         self.addCleanup(kapat_dinleyenler)
-        self.addCleanup(self.net.peers.update, left=None, right=None)
 
     def gelen(self, sn=2.0):
         try:
@@ -298,19 +298,9 @@ class TestDinleyici(Taban):
         yolla(self.port, maskot(_home=["10.1.2.3", 80]))
         self.assertNotIn("_home", self.gelen())
 
-    def test_gonderim_hatasinda_sonuc_doner(self):
-        """AG-05: "a..b" gibi adres UnicodeError verir; sonuç dönmezse maskot sonsuza dek kaybolur."""
-        self.net.send_mascot(("a..b", 5050), maskot(), [], "t1")
-        r = self.gelen(3)
-        self.assertIsNotNone(r, f"_sent hiç gelmedi: {IPLIK_HATA}")
-        self.assertEqual((r["type"], r["ok"]), ("_sent", False))
-
-    def test_beklenmeyen_gonderim_hatasi(self):
-        """AG-31: aynı ağdaki yolda ağ dışı bir hata sonucu yutuyor, maskot kayboluyordu."""
-        self.net.send_mascot(("127.0.0.1", self.port), {"type": {1}}, [], "t1")      # JSON'a çevrilemez: TypeError
-        r = self.gelen(3)
-        self.assertIsNotNone(r, f"_sent hiç gelmedi: {IPLIK_HATA}")
-        self.assertIs(r["ok"], False)
+    def test_bozuk_adrese_gonderim(self):
+        """AG-05: "a..b" gibi adres UnicodeError verir; dışarı sızarsa maskot sonsuza dek kaybolur."""
+        self.assertFalse(m.Network.send_direct(("a..b", 5050), maskot(), []))
 
     def test_not_yazilamazsa_dosya_gelir(self):
         """AG-32: "ok" dendikten sonra kurtarma notu yazılamazsa (disk doldu) inen dosya silinmemeli."""
@@ -349,21 +339,6 @@ class TestDinleyici(Taban):
             m.read_line = asil
         self.assertLess(time.time() - t, 2)
 
-    def test_damla_damla_yanit(self):
-        """AG-20: yanıtını damla damla veren kişi, öbür kenarın çevrimiçi bilgisini durdurmamalı."""
-        kotu = socket.create_server(("127.0.0.1", 0))
-        self.addCleanup(kotu.close)
-
-        def damla():
-            with contextlib.suppress(OSError):
-                c = kotu.accept()[0]
-                while True:
-                    c.sendall(b"x")
-                    time.sleep(0.3)
-        threading.Thread(target=damla, daemon=True).start()
-        self.net.peers.update(left=kotu.getsockname(), right=("127.0.0.1", self.port))
-        self.assertTrue(bekle(lambda: self.net.online["right"], 6), "sağdaki sağlam kişi hiç yoklanmadı")
-
 
 # ------------------------------------------------------------------ bütün uygulama (gizli pencere)
 class UygulamaTaban(Taban):
@@ -376,7 +351,7 @@ class UygulamaTaban(Taban):
         self.port = bos_port()
         self.cfg_yol = os.path.join(self.klasor, "config.json")
         cfg = {"port": self.port, "server": "http://127.0.0.1:9", "id": BEN, "token": "t" * 64, "right": "Ali", "left": None,
-               "contacts": [{"name": "Ali", "addr": "127.0.0.1:5999"}, {"name": "Ece", "cloud": "ece12345"}],
+               "contacts": [{"name": "Ali", "cloud": ALI}, {"name": "Ece", "cloud": "ece12345"}],
                "bubble": False, "claude_jump": False, "sounds": False, "autostart": False, **ek}
         with open(self.cfg_yol, "w", encoding="utf-8") as f:
             json.dump(cfg, f)
@@ -391,6 +366,7 @@ class UygulamaTaban(Taban):
         self.root.report_callback_exception = lambda t, v, tb: self.tkhata.append(f"{t.__name__}: {v}")
         self.inen = os.path.join(self.klasor, "inen")
         a = self.app = m.App(self.root, self.cfg_yol, downloads=self.inen, auto_open=False)
+        a.cloud.lan[ALI], a.cloud.online[ALI] = ("127.0.0.1", 5999), True
         self.yazi = []
         a.toast = lambda mm, metin, ms=0: self.yazi.append(metin)
         # sahneler hızlı oynansın: dosya uçuşu ve yürüyüş anında biter
@@ -485,7 +461,7 @@ class TestUygulama(UygulamaTaban):
         self.assertEqual(yolla(self.port, maskot(files=[{"name": "a.txt", "size": 3}], hat="tac", color="mavi"), b"abc"), b"ok\n")
         self.assertTrue(self.don(3, lambda: bool(self.misafir())))
         g = self.misafir()[0]
-        self.assertEqual((g.home, g.hat, g.color, len(g.files), g.deliver_pending), (("127.0.0.1", 5999), "tac", "mavi", 1, True))
+        self.assertEqual((g.home, g.hat, g.color, len(g.files), g.deliver_pending), (ALI, "tac", "mavi", 1, True))
 
     def test_bozuk_port_hayalet_birakmaz(self):
         """AG-15: "ok" denmiş maskot evsiz (hiç dönemeyen) kalmamalı, dosyası kaybolmamalı."""
@@ -509,7 +485,7 @@ class TestUygulama(UygulamaTaban):
         yolla(self.port, maskot(say="ikinci mesaj"))
         self.don(1.5, lambda: any(x.say_text == "ikinci mesaj" for x in self.misafir()))
         self.assertTrue(any(x.say_text == "ikinci mesaj" for x in self.misafir()), self.stderr.getvalue())
-        a.cfg["contacts"].append({"name": "Yeni", "addr": "10.0.0.9:5050"})
+        a.cfg["contacts"].append({"name": "Yeni", "cloud": "yeni1234"})
         m.save_config(self.cfg_yol, a.cfg)
         with open(self.cfg_yol, encoding="utf-8") as f:
             self.assertIn("Yeni", [c["name"] for c in json.load(f)["contacts"]])
@@ -571,7 +547,7 @@ class TestUygulama(UygulamaTaban):
         """AG-12: maskot eve döndüyse mesaj gitmiştir; sonradan gelen "teslim alınmadı" bunu değiştirmemeli."""
         a = self.ac()
         mid = a.log_message("out", "Ali", "selam")
-        a.own.say_to = {"addr": ("127.0.0.1", 5999), "side": "right", "name": "Ali", "text": "selam", "mid": mid}
+        a.own.say_to = {"addr": ALI, "side": "right", "name": "Ali", "text": "selam", "mid": mid}
         a.own.hide()
         a.pending["t"] = (a.own, "right", 0.3, 12, 0, False)
         a.receive({**maskot(owner=BEN, said=mid, seen=True), "_from": "127.0.0.1", "_sender": "Ali", "_paths": []})
@@ -594,57 +570,32 @@ class TestUygulama(UygulamaTaban):
         """AG-23: dosya silinmişse "kişilerinde ekli mi?" denmemeli."""
         a = self.ac()
         a.own.files = [os.path.join(self.klasor, "silinmis.txt")]
-        a._launch(a.own, ("127.0.0.1", self.port), "right", 0.5, 10, 0, False)
+        a.cloud.connected = True
+        a._launch(a.own, ALI, "right", 0.5, 10, 0, False)
         self.assertTrue(self.don(5, lambda: bool(self.yazi)))
         self.assertNotIn("kişilerinde ekli", self.yazi[-1])
 
     # ---- kişiler
-    def test_bozuk_adres_otekini_engellemez(self):
-        """AG-25"""
+    def test_dogrudan_yol_yalniz_ayni_agdaki_arkadasa(self):
+        """0.8.11: doğrudan bağlantı yalnızca sunucunun "aynı ağda" dediği arkadaştan kabul edilir."""
         a = self.ac()
-        a.cfg["contacts"].insert(0, {"name": "Bozuk", "addr": "x:y"})
-        self.assertEqual(yolla(self.port, maskot()), b"ok\n")
-
-    def test_makine_adiyla_kisi(self):
-        """AG-25: "ali-pc" gibi makine adıyla eklenen kişinin maskotu da kabul edilmeli."""
-        a = self.ac()
-        a.cfg["contacts"] = [{"name": "Ali", "addr": f"localhost:{self.port}"}]
-        a.apply_peers()
-        self.assertTrue(self.don(7, lambda: a.contact_for("127.0.0.1", 5999) == "Ali"))
-
-    def test_kenarda_olmayan_makine_adi(self):
-        """AG-36: makine adıyla eklenen kişi sağa/sola atanmamışsa hiç yoklanmaz, IP'si bilinmez: yine de tanınmalı."""
-        a = self.ac(right=None)
-        a.cfg["contacts"] = [{"name": "Yok", "addr": "olmayan-makine.invalid"}, {"name": "Ali", "addr": "localhost:5050"}]
-        a.apply_peers()
         self.assertEqual(a.contact_for("127.0.0.1", 5999), "Ali")
         self.assertIsNone(a.contact_for("10.9.8.7", 5999))
+        a.cloud.lan.clear()
+        self.assertNotEqual(yolla(self.port, maskot()), b"ok\n")
 
-    def test_yavas_ad_cozme(self):
-        """AG-36: kapalı PC'lerin adları uzun sürse de gönderen vazgeçmeden yanıt verilmeli (yoksa maskot ikiye çıkar)."""
-        a = self.ac(right=None)
-        a.cfg["contacts"] = [{"name": f"K{i}", "addr": f"kapali{i}"} for i in range(6)] + [{"name": "Ali", "addr": "ali-pc"}]
-        a.apply_peers()
-        asil, sorulan, m.LOOKUP_LIMIT = m.socket.gethostbyname_ex, [], 1
-
-        def coz(ad):
-            sorulan.append(ad)
-            if ad == "ali-pc":
-                return ad, [], ["10.1.1.1"]
-            time.sleep(1.5)
-            raise OSError("bulunamadı")
-        m.socket.gethostbyname_ex = coz
-        try:
-            t = time.time()
-            self.assertEqual(a.contact_for("10.1.1.1", 5999), "Ali")
-            self.assertIsNone(a.contact_for("10.9.9.9", 5999))
-            self.assertLess(time.time() - t, 2)
-            time.sleep(1.8)
-            sorulan.clear()
-            a.contact_for("10.9.9.9", 5999)
-            self.assertEqual(sorulan, ["ali-pc"], "bulunamayan ad hemen yeniden soruldu")
-        finally:
-            m.socket.gethostbyname_ex, m.LOOKUP_LIMIT = asil, 6
+    def test_ip_kisileri_kenara_konur(self):
+        """0.8.11: IP ile eklenen kişi listeden çıkar, silinmez, bir kez söylenir; kenarı kodla eşleşene kalır."""
+        a = self.ac(contacts=[{"name": "Eski", "addr": "1.2.3.4:5050"}, {"name": "Ece", "cloud": "ece12345"}], right="Eski", left="Ece")
+        self.assertEqual(([c["name"] for c in a.cfg["contacts"]], a.cfg["right"], a.cfg["left"]), (["Ece"], None, "Ece"))
+        self.assertTrue(self.don(4, lambda: bool(PENCERE)))
+        self.assertIn("Eski", PENCERE[0][2])
+        a.ip_gone()
+        self.assertEqual(len(PENCERE), 1)
+        kayit = m.load_config(self.cfg_yol)
+        self.assertEqual([(c["name"], c["addr"], c["told"]) for c in kayit["ip_contacts"]], [("Eski", "1.2.3.4:5050", True)])
+        a.on_cloud_event({"type": "paired", "id": "yeni1234", "name": "Eski"})
+        self.assertEqual((a.cfg["right"], a.peer_cloud["right"]), ("Eski", "yeni1234"))
 
     def test_arkadas_listesinde_bozuk_ad(self):
         """AG-37: listedeki tek bir bozuk ad, sonraki kişilerin eklenmesini engellememeli."""
@@ -727,7 +678,7 @@ class TestKayit(UygulamaTaban):
     # ---- ayar dosyası
     def test_bozuk_ayarla_acilir(self):
         """AG-24: tek bir bozuk değer programın hiç açılmamasına ya da dinlememesine yol açmamalı."""
-        for ek in ({"contacts": ["Veli", {"addr": "1.2.3.4:5050"}, {"name": "Can", "addr": "1.2.3.4:"}, {"name": "Ali", "addr": "127.0.0.1:5999"}],
+        for ek in ({"contacts": ["Veli", {"addr": "1.2.3.4:5050"}, {"name": "Can", "addr": "1.2.3.4:"}, {"name": "Boş", "cloud": ""}, {"name": "Ali", "cloud": ALI}],
                     "right": "Can", "hat": [], "size": 7, "server": 5, "msg_log": [{"dir": "in", "t": "dün"}, 5]}, {"port": "abc"}):
             with self.subTest(ek=ek):
                 IPLIK_HATA.clear()
@@ -752,13 +703,13 @@ class TestKayit(UygulamaTaban):
     def ac_yazmadan(self, ek):
         self.cfg_yol = os.path.join(self.klasor, "config.json")
         with open(self.cfg_yol, "w", encoding="utf-8") as f:
-            json.dump({"server": "http://127.0.0.1:9", "contacts": [{"name": "Ali", "addr": "127.0.0.1:5999"}], "autostart": False,
+            json.dump({"server": "http://127.0.0.1:9", "contacts": [{"name": "Ali", "cloud": ALI}], "autostart": False,
                        "sounds": False, "claude_jump": False, **ek}, f)
         self.yeniden_ac()
 
     def test_acilista_kilitli_ayar(self):
         """AG-38: ayar dosyası açılışta bir an kilitliyse program açılmalı; kilit sürerse boş ayarla üstüne yazmamalı."""
-        yol, kez = self.dosya("config.json", json.dumps({"contacts": [{"name": "Ali", "addr": "1.2.3.4"}]}).encode()), []
+        yol, kez = self.dosya("config.json", json.dumps({"contacts": [{"name": "Ali", "cloud": ALI}]}).encode()), []
 
         def ac(y, *a, **k):
             if y == yol and len(kez) < sinir:
@@ -998,6 +949,22 @@ class TestYardimcilar(Taban):
             with self.subTest(adres):
                 p = self.dosya("a.url", f"[InternetShortcut]\nURL={adres}\n".encode())
                 self.assertEqual(m.url_of(p), adres if acilir else None)
+
+    def test_tam_ekran_kurali(self):
+        """0.8.11: büyütülmüş tarayıcı ikinci monitörde tam ekran olunca "büyütülmüş" kalıyor, maskot gizlenmiyordu."""
+        def r(l, t, sag, alt):
+            return m.RECT(l, t, sag, alt)
+        ekran, alan, cerceve = r(-1920, 365, 0, 1445), r(-1920, 365, 0, 1397), 0x40000 | 0xC00000
+        for ad, pencere, calisma, buyuk, stil, beklenen in (
+                ("büyütülmüşken F11", ekran, alan, True, 0, True),
+                ("pencereyken F11", ekran, alan, False, 0, True),
+                ("çerçevesi kalan oyun", ekran, alan, True, cerceve, True),
+                ("büyütülmüş", r(-1928, 357, 8, 1405), alan, True, cerceve, False),
+                ("büyütülmüş, görev çubuğu gizleniyor", r(-1928, 357, 8, 1453), ekran, True, cerceve, False),
+                ("tam ekran, görev çubuğu gizleniyor", ekran, ekran, True, 0, True),
+                ("küçük pencere", r(-1700, 500, -800, 1100), alan, False, cerceve, False)):
+            with self.subTest(ad):
+                self.assertIs(m.covers_monitor(pencere, ekran, calisma, buyuk, stil), beklenen)
 
     def test_surum_karsilastirma(self):
         """AG-26: "0.8.8-1" ve "0.8.8.0" 0.8.8'den yeni sayılmamalı."""

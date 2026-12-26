@@ -6,7 +6,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// İmza anahtarı: güncellemeler eski sürümün üstüne kurulsun (ayarlar/IP'ler silinmesin) diye
+// İmza anahtarı: güncellemeler eski sürümün üstüne kurulsun (ayarlar silinmesin) diye
 // her sürüm AYNI anahtarla imzalanmalı. Anahtarı kaybetme!
 val keyProps = Properties().apply {
     val f = rootProject.file("keystore.properties")
@@ -21,8 +21,8 @@ android {
         applicationId = "com.agmaskotu"
         minSdk = 30
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.8.10"    // PC sürümüyle aynı özellik seviyesi, aynı protokol (3)
+        versionCode = 15
+        versionName = "0.8.11"    // PC sürümüyle aynı özellik seviyesi, aynı protokol (3)
     }
 
     signingConfigs {

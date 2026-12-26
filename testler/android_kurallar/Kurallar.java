@@ -57,11 +57,15 @@ public class Kurallar {
             Object s = Config.class.getMethod("save").invoke(c);
             return o + " " + once + " " + s + " " + Config.class.getMethod("getUnsaved").invoke(c);
         }));
-        r.put("makine", dene(() -> {
-            Config c = new Config(new File(is, "k.json"));
-            c.setContacts(List.of(new Contact("Yok", "olmayan-makine.invalid", null), new Contact("Ali", "localhost:5050", null)));
-            var f = Config.class.getMethod("contactByHost", String.class);
-            return f.invoke(c, "127.0.0.1") + " " + f.invoke(c, "10.9.8.7");
+        r.put("ip", dene(() -> {                          // IP ile eklenmiş kişi: bir kez söylenir, yeniden açılışta söylenmez
+            File f = new File(is, "ip.json");
+            ayar(f, "{\"right\":\"Ali\",\"left\":\"Ece\",\"contacts\":[{\"name\":\"Ali\",\"addr\":\"1.2.3.4\"},{\"name\":\"Ece\",\"cloud\":\"ece12345\"}]}");
+            Config c = new Config(f);
+            c.load();
+            String o = c.ipGone() + " " + c.ipGone();
+            Config d = new Config(f);
+            d.load();
+            return o + " " + d.ipGone() + " " + d.getRight() + " " + d.getLeft();
         }));
         r.put("gunler", dene(() -> {
             JSONArray o = new JSONArray();

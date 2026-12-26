@@ -88,7 +88,7 @@ bakar. Daha yeni bir sürüm varsa notlarını gösterip sorar; "Güncelle" deni
 Maskot arkadaşındayken ya da teslimat sürerken güncelleme beklenir. Yeni sürüm yayınlamak için:
 GitHub'da `v0.6` gibi bir etiketle Release açıp `Maskot.exe` ve `AgMaskotu-x.y.apk` eklemek yeterli.
 
-## İnternetten eşleşme (IP gerekmez, farklı ağlar)
+## Kodla eşleşme (aynı ağda ya da farklı ağlarda)
 Ayarlarda **Kod oluştur**'a bas: `mavi-kedi-elma-42` gibi bir kod çıkar (10 dakika geçerli, tek kullanımlık).
 Arkadaşın kendi ayarlarında **Kod gir**'e basıp yazınca ikiniz de birbirinizin kişilerine eklenirsiniz
 (boş bir kenara kendiliğinden konur). Maskot ve dosyalar [Cloudflare](https://workers.cloudflare.com)'daki küçük
@@ -96,7 +96,7 @@ sunucumuz üzerinden gider (`server/` klasörü); dosyalar teslim alınınca sun
 Sunucu ikinizi aynı ağda görürse maskot yine eskisi gibi **doğrudan** gider (okulda yan yana: hızlı).
 Kenar şeridi arkadaş çevrimiçiyse yeşildir. Silince eşleşme iki taraftan da kalkar.
 
-Eski yol da duruyor: aynı ağdaysanız IP adresiyle kişi eklemek yine çalışır.
+IP adresiyle kişi ekleme 0.8.11'de kalktı. Öyle eklenmiş kişiler listeden çıkar (bir kez söylenir); kodla yeniden eşleşin.
 
 ## Mesaj gönderme
 Ayarlarda **Mesaj** bölümünde kişiyi seç, mesajını yaz (en çok 500 harf), **Gönder ➤**'e bas (PC'de Ctrl+Enter da olur).
@@ -104,7 +104,7 @@ Maskotun başında bir zarfla zıplar, roketle o tarafa uçar, arkadaşının ek
 konuşma baloncuğunda söyler, sonra evine döner. Baloncuktaki **↩ cevap yaz** cevap ekranını o kişiyle açar.
 İnternetten eşleştiğin arkadaşın çevrimdışıysa maskotun mesajı **posta kutusuna bırakıp** döner: mesaj sunucuda 24 saat bekler, arkadaşın
 açınca söylenir (kişi başına en çok 5 mesaj; dosya bekletilmez). Bekleyeni **Son mesajlar**'daki **geri al** ile silebilirsin.
-Ulaşılamazsa (ya da aynı ağdaki IP kişisi kapalıysa) maskot **geri seker**; mesajın kaybolmaz, yazdığın kutuya geri konur.
+Ulaşılamazsa maskot **geri seker**; mesajın kaybolmaz, yazdığın kutuya geri konur.
 **Son mesajlar** listesinde gidenler (✓ iletildi / ✓✓ görüldü / ⏳ açılınca iletilecek / ✗ gitmedi) ve gelenler görünür; **Geçmişi temizle** onay ister.
 Ağzında dosya varken mesaj gönderirsen önce sorar: dosyalar da mesajla birlikte gider.
 **Görüldü**: arkadaşın baloncuğa dokunursa (kapatma, cevap yazma, bağlantı açma) maskotun dönünce "✓✓ görüldü" olur;
@@ -149,9 +149,8 @@ Mesajdaki bağlantılar (baloncukta ve **Son mesajlar**'da) mavi ve tıklanabili
 
 ## Ayarlar (sağ tık / çift dokun)
 PC'de sekmeli pencere (**Kişiler, Mesaj, Gelenler, Görünüm, Genel, Ekstra**), telefonda kartlar halinde tek ekran:
-- Benim adresim (Kopyala düğmesiyle arkadaşına gönder; aynı ağ için)
-- **Kod oluştur / Kod gir**: internetten eşleşme
-- Kişiler: ekle / düzenle / sil; **Sola atınca** ve **Sağa atınca**: kime gideceği
+- **Kod oluştur / Kod gir**: arkadaşınla eşleşme
+- Kişiler: adını düzenle / sil; **Sola atınca** ve **Sağa atınca**: kime gideceği
 - Mesaj gönderme ve son mesajlar
 - Renk, boyut, aksesuar, ad (önizlemeyle; İptal edersen eski haline döner)
 - **Windows açılınca başlat** / **Telefon açılınca başlat**, **Sesler**, **Gelen bağlantıları tarayıcıda hemen aç** (hepsi varsayılan açık)
@@ -172,11 +171,11 @@ py -m pip install tkinterdnd2 uiautomation websocket-client pillow winrt-runtime
 ```powershell
 py maskot.py
 ```
-İlk açılışta ayarlar açılır: arkadaşını ekle, sağ ya da sol tarafa ata. Windows Güvenlik Duvarı
-sorarsa izin ver (port 5050). Aynı ağda değilseniz **Kod oluştur / Kod gir** ile eşleşin.
+İlk açılışta ayarlar açılır: **Kod oluştur / Kod gir** ile arkadaşınla eşleş, sağ ya da sol tarafa ata. Windows Güvenlik Duvarı
+sorarsa izin ver (port 5050): aynı ağdayken dosyalar doğrudan gider. İzin vermezsen sunucu üzerinden gider.
 
 ### Aynı PC'de iki kopyayla deneme
-`config_a.json` ve `config_b.json` hazır (5050 ↔ 5051, A'nın sağı = B, B'nin solu = A):
+`config_a.json` ve `config_b.json` hazır (5050 ve 5051). İkisini aç, birinde kod oluşturup öbüründe gir:
 ```powershell
 start pyw "maskot.py --config config_a.json"
 ```
@@ -197,7 +196,7 @@ py -m unittest testler.test_eksikler testler.test_yeni_proje
 ```
 exe (sürüm numarasını değiştir):
 ```powershell
-py -m PyInstaller --noconfirm --clean --distpath dist/0.8.10 araclar/Maskot.spec
+py -m PyInstaller --noconfirm --clean --distpath dist/0.8.11 araclar/Maskot.spec
 ```
 
 ## Nasıl çalışıyor

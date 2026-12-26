@@ -23,11 +23,11 @@ import kotlin.math.sign
 import kotlin.math.sin
 
 /** Mesaj götüren maskotun yükü. */
-class SayTo(val cloudId: String?, val addr: Pair<String, Int>?, val side: String, val name: String,
+class SayTo(val cloudId: String, val side: String, val name: String,
             val text: String, val mid: String)
 
 /** Listeden seçilen kişiye (sağa/sola atanmamış da olabilir) dosya götüren maskotun hedefi. */
-class SendTo(val cloudId: String?, val addr: Pair<String, Int>?, val side: String, val name: String)
+class SendTo(val cloudId: String, val side: String, val name: String)
 
 /** Küçük 8-bit sesler (PC ile aynı), program içinde üretilir; kısık çalar. */
 object Sounds {

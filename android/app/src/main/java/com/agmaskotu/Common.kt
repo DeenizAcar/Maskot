@@ -26,7 +26,7 @@ import java.util.UUID
  * Telefonda ekran ölçeği farklı olduğu için gönderirken k'ya bölünür, alırken k ile çarpılır.
  */
 object Ver {
-    const val APP = "0.8.10"
+    const val APP = "0.8.11"
     const val PROTOCOL = 3
     const val DEFAULT_PORT = 5050
     const val CLOUD_URL = "https://maskot-bulut.debateastranger.workers.dev"   // server/ klasöründeki sunucu
@@ -35,8 +35,8 @@ object Ver {
 const val IDLE_RETURN_MS = 10_000L       // misafir maskota bu kadar kimse dokunmazsa roketle evine döner
 const val RETRY_HOME_AFTER_MS = 20_000L  // eve ulaşamadıysa tekrar denemeden önce ek bekleme
 
-/** addr: aynı ağdaki IP:port (eski yol). cloud: internetten kodla eşleştiğimiz kişinin kimliği. */
-data class Contact(var name: String, var addr: String, val cloud: String? = null)
+/** cloud: kodla eşleştiğimiz kişinin sunucudaki kimliği. */
+data class Contact(var name: String, val cloud: String)
 
 fun parseAddr(text: String): Pair<String, Int>? {
     val t = text.trim()
@@ -47,14 +47,6 @@ fun parseAddr(text: String): Pair<String, Int>? {
     if (port !in 1..65535) return null
     val host = t.substring(0, i).trim()
     return if (host.isEmpty()) null else host to port
-}
-
-/** Kişi formundaki adres: IPv4 ya da makine adı, isteğe bağlı port (PC'deki valid_addr ile aynı). */
-fun validAddr(text: String): Boolean {
-    val host = parseAddr(text)?.first ?: return false
-    if (host.all { it.isDigit() || it == '.' })
-        return host.split(".").let { p -> p.size == 4 && p.all { (it.toIntOrNull() ?: 999) < 256 } }
-    return host.length < 254 && Regex("[\\p{L}\\p{N}_-]{1,63}(\\.[\\p{L}\\p{N}_-]{1,63})*").matches(host)
 }
 
 /** PC'deki config.json ile aynı biçim. Ayarlar uygulamanın kendi klasöründe: güncellemede silinmez. */
@@ -110,14 +102,24 @@ class Config(private val file: File) {
         right = raw.optNullString("right")
         left = raw.optNullString("left")
         val list = mutableListOf<Contact>()
+        val old = mutableListOf<JSONObject>()
         raw.optJSONArray("contacts")?.let { a ->
             for (i in 0 until a.length()) {
                 val o = a.optJSONObject(i) ?: continue
-                if (o.optString("name").isEmpty() || !o.has("addr") && !o.has("cloud")) continue      // PC ile aynı
-                list.add(Contact(o.optString("name"), o.optString("addr"), o.optNullString("cloud")))
+                val cid = o.optNullString("cloud")
+                if (o.optString("name").isEmpty()) continue
+                if (!cid.isNullOrEmpty()) list.add(Contact(o.optString("name"), cid))
+                else if (o.has("addr")) old.add(o)       // 0.8.11: IP ile eklenen kişiler kalktı; silinmez, kenara konur (PC ile aynı)
             }
         }
         contacts = list
+        if (old.isNotEmpty()) {
+            val kept = raw.optJSONArray("ip_contacts") ?: JSONArray()
+            old.forEach { kept.put(it) }
+            raw.put("ip_contacts", kept)
+            if (list.none { it.name == right }) right = null          // kodla eşleşince yeni kişi oraya konur
+            if (list.none { it.name == left }) left = null
+        }
         unpairTodo.clear()
         raw.optJSONArray("unpair_todo")?.let { a -> for (i in 0 until a.length()) unpairTodo.add(a.optString(i)) }
         extra.load(raw)
@@ -144,9 +146,7 @@ class Config(private val file: File) {
         raw.put("right", right ?: JSONObject.NULL).put("left", left ?: JSONObject.NULL)
         raw.put("contacts", JSONArray().apply {
             contacts.forEach {
-                val o = JSONObject().put("name", it.name)
-                if (it.cloud != null) o.put("cloud", it.cloud) else o.put("addr", it.addr)
-                put(o)
+                put(JSONObject().put("name", it.name).put("cloud", it.cloud))
             }
         })
         raw.put("unpair_todo", JSONArray(unpairTodo))
@@ -169,39 +169,18 @@ class Config(private val file: File) {
 
     fun contactBySide(side: String) = contactByName(if (side == "right") right else left)
 
-    fun peerFor(side: String): Pair<String, Int>? =
-        contactBySide(side)?.takeIf { it.cloud == null }?.let { parseAddr(it.addr) }
-
     fun cloudFor(side: String): String? = contactBySide(side)?.cloud
 
     fun contactByCloud(id: String?) = if (id.isNullOrEmpty()) null else contacts.firstOrNull { it.cloud == id }
 
-    /** Gelen bağlantı tanıdık birinden mi? Önce IP+port, sonra sadece IP. */
-    fun contactFor(ip: String, port: Int?): String? {
-        val list = contacts.filter { it.cloud == null }
-        list.firstOrNull { parseAddr(it.addr) == (ip to port) }?.let { return it.name }
-        return list.firstOrNull { parseAddr(it.addr)?.first == ip }?.name
-    }
-
-    /** Makine adıyla eklenmiş kişi: adı çözüp bakar (PC ile aynı). Ağ iş parçacığında çağrılmalı.
-     *  Kapalı bilgisayarın adı uzun sürebilir: hepsi birden sorulur, en çok 6 sn beklenir (gönderen 30 sn'de vazgeçer). */
-    fun contactByHost(ip: String): String? {
-        val named = contacts.filter { c ->
-            val host = if (c.cloud == null) parseAddr(c.addr)?.first else null
-            host != null && !host.all { it.isDigit() || it == '.' }
-        }
-        val found = java.util.concurrent.LinkedBlockingQueue<String>()
-        for (c in named) kotlin.concurrent.thread(isDaemon = true) {
-            val ok = try { java.net.InetAddress.getAllByName(parseAddr(c.addr)!!.first).any { Net.cleanIp(it.hostAddress ?: "") == ip } }
-                     catch (_: Exception) { false }
-            found.put(if (ok) c.name else "")
-        }
-        val end = System.nanoTime() + 6_000_000_000L
-        repeat(named.size) {
-            val n = found.poll(maxOf(0L, end - System.nanoTime()), java.util.concurrent.TimeUnit.NANOSECONDS) ?: return null
-            if (n.isNotEmpty()) return n
-        }
-        return null
+    /** IP ile eklenmişken listeden çıkan kişilerin adları; kullanıcıya bir kez söylenir. */
+    fun ipGone(): List<String> {
+        val a = raw.optJSONArray("ip_contacts") ?: return emptyList()
+        val new = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.filter { !it.optBoolean("told") }
+        if (new.isEmpty()) return emptyList()
+        new.forEach { it.put("told", true) }
+        save()
+        return new.map { it.optString("name") }
     }
 
     fun uniqueName(name: String?, among: List<Contact> = contacts): String {

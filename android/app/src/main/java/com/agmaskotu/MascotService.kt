@@ -106,8 +106,7 @@ class MascotService : Service() {
         computeBounds()
         cleanCache()
         screenOn = getSystemService(PowerManager::class.java).isInteractive
-        net = Net(cfg.port, cacheDir, main, ::acceptFrom, ::receive, { toast(it) }, ::updateEdges)
-        net.setPaused(!screenOn)
+        net = Net(cfg.port, cacheDir, main, ::acceptFrom, ::receive, { toast(it) })
         net.start()
         cloud = Cloud(cfg, deviceName(), { "${localIp()}:${cfg.port}" }, cacheDir, main, ::onCloudEvent, ::onCloudMascot)
         cloud.start()
@@ -124,12 +123,11 @@ class MascotService : Service() {
         main.postDelayed(updateCheck, 5000)
     }
 
-    /** Ekran kapanınca döngü (sahne yoksa) ve arkadaş yoklaması durur, açılınca sürer. */
+    /** Ekran kapanınca döngü (sahne yoksa) durur, açılınca sürer. */
     private val screenWatch = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             screenOn = i.action == Intent.ACTION_SCREEN_ON
             if (cfg.unsaved) cfg.save()                  // yer açıldıysa yazılamayan ayar yazılsın
-            net.setPaused(!screenOn)
             wake()
         }
     }
@@ -343,7 +341,7 @@ class MascotService : Service() {
     private fun updateEdges() {
         for ((side, pair) in edges) {
             val c = when {
-                net.peers[side] == null && cfg.cloudFor(side) == null -> 0xFF333333.toInt()   // kimse seçilmemiş
+                cfg.cloudFor(side) == null -> 0xFF333333.toInt()   // kimse seçilmemiş
                 sideOnline(side) -> 0xFF3DDC84.toInt()             // bağlı
                 else -> 0xFF666666.toInt()                         // ulaşılamıyor
             }
@@ -433,7 +431,6 @@ class MascotService : Service() {
 
     // ---------------------------------------------------- ayarlar
     fun applyConfig() {
-        for (side in listOf("left", "right")) net.setPeer(side, cfg.peerFor(side))
         own.color = cfg.color
         own.hat = cfg.hat
         applySize(cfg.size)
@@ -445,15 +442,13 @@ class MascotService : Service() {
     fun isNetReady() = ::net.isInitialized && ::own.isInitialized && ::cloud.isInitialized
 
     fun sideOnline(side: String): Boolean {
-        val cid = cfg.cloudFor(side) ?: return net.isOnline(side)
+        val cid = cfg.cloudFor(side) ?: return false
         return cloud.online[cid] == true
     }
 
-    /** Doğrudan gelen bağlantı tanıdık birinden mi? IP'li kişiler, sonra aynı ağdaki internet arkadaşları. */
-    private fun acceptFrom(ip: String, port: Int?): String? {
-        cfg.contactFor(ip, port)?.let { return it }
-        return cfg.contacts.firstOrNull { c -> c.cloud != null && cloud.lan[c.cloud]?.first == ip }?.name ?: cfg.contactByHost(ip)
-    }
+    /** Doğrudan gelen bağlantı tanıdık birinden mi? Sunucunun "aynı ağda" dediği arkadaşın yerel adresi olmalı. */
+    @Suppress("UNUSED_PARAMETER")
+    private fun acceptFrom(ip: String, port: Int?): String? = cfg.contacts.firstOrNull { cloud.lan[it.cloud]?.first == ip }?.name
 
     fun deviceName(): String =
         (Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL ?: "Telefon").take(40)
@@ -474,7 +469,7 @@ class MascotService : Service() {
             AppState.ui?.cloudAdded(it.copy(), if (cfg.right == it.name) "right" else if (cfg.left == it.name) "left" else null)
             return it.name
         }
-        val c = Contact(cfg.uniqueName(name), "", id)
+        val c = Contact(cfg.uniqueName(name), id)
         cloudAddedAt[id] = System.currentTimeMillis()
         cfg.contacts = cfg.contacts + c
         val side = listOf("right", "left").firstOrNull { (if (it == "right") cfg.right else cfg.left) == null }
@@ -512,7 +507,7 @@ class MascotService : Service() {
         when (ev.optString("type")) {
             "paired" -> toast("${addCloudContact(ev.optString("id"), ev.optString("name"))} ile eşleştik!")
             "unpaired" -> removeCloudContact(ev.optString("id"))?.let { toast("$it eşleşmeyi kaldırdı") }
-            "denied" -> if (cfg.cloudId == cfg.id && cfg.contacts.none { it.cloud != null }) {
+            "denied" -> if (cfg.cloudId == cfg.id && cfg.contacts.isEmpty()) {
                 cfg.cloudId = UUID.randomUUID().toString().replace("-", "")     // kimliğimi başkası almış, eşleşmem de yok: yenisiyle bağlan
                 cfg.save()
             }
@@ -529,7 +524,7 @@ class MascotService : Service() {
                 val server = ev.optJSONObject("friends") ?: return      // bozuk yanıt "hiç arkadaşın yok" sayılmasın
                 val at = ev.optLong("at")
                 for (c in cfg.contacts.toList()) {
-                    val id = c.cloud ?: continue
+                    val id = c.cloud
                     if (!server.has(id) && (cloudAddedAt[id] ?: 0L) < at) removeCloudContact(id)
                 }
                 for (id in server.keys()) {
@@ -633,9 +628,7 @@ class MascotService : Service() {
             if (!running || !own.away) return
             val t = now()
             val c = cfg.contacts.firstOrNull { it.name == own.trip }
-            val side = if (own.trip == cfg.right) "right" else if (own.trip == cfg.left) "left" else null
-            val on = c == null || if (c.cloud != null) cloud.online[c.cloud] != false
-                                  else side == null || net.online[side] != false
+            val on = c == null || cloud.online[c.cloud] != false
             if (on || own.flight.isNotEmpty() || !screenOn) seenOn = t      // ekran kapalıyken yoklama durur: bilinmiyor
             val gone = t - seenOn >= AWAY_OFFLINE
             if (own.flight.isEmpty() && (gone || t - awaySince >= AWAY_MAX)) {
@@ -646,23 +639,20 @@ class MascotService : Service() {
     }
 
     fun sendAway(m: Mascot, side: String) {
-        val cid = cfg.cloudFor(side)
-        val addr = if (cid == null) net.peers[side] ?: return else null
+        val cid = cfg.cloudFor(side) ?: return
         sound("firlat")
-        launch(m, addr, cid, side, yRatio(m), abs(m.vx), m.vy, returning = false)
+        launch(m, cid, side, yRatio(m), abs(m.vx), m.vy, returning = false)
     }
 
     /** Misafir roketle ekrandan çıktı: evine gönder. Evde yukarıdan girer, paraşütle iner. */
     fun returnHome(m: Mascot) {
         val side = m.exitingSide ?: m.cameFrom
-        val h = m.home
-        val hc = m.homeCloud
-        if (h == null && hc == null) { m.arrive(side, 0.15f, 10f * k, 0f); return }
-        launch(m, h, hc, side, 0.15f, 10f * k, 0f, returning = true)
+        val home = m.home
+        if (home == null) { m.arrive(side, 0.15f, 10f * k, 0f); return }
+        launch(m, home, side, 0.15f, 10f * k, 0f, returning = true)
     }
 
-    /** addr: aynı ağdaki adres (eski yol); cloudId: internetten eşleşmiş kişi (öncelikli). */
-    private fun launch(m: Mascot, addr: Pair<String, Int>?, cloudId: String?, side: String, yr: Float, vx: Float,
+    private fun launch(m: Mascot, cloudId: String, side: String, yr: Float, vx: Float,
                        vy: Float, returning: Boolean, say: SayTo? = null, to: String? = null) {
         m.hide()
         val gifts = m.gifts() + m.held                   // daha teslim edilmemiş hediyeler burada kalsın
@@ -678,11 +668,11 @@ class MascotService : Service() {
             .put("hat", m.hat).put("mname", m.mname)   // 0.8: aksesuar ve ad
         val sid = UUID.randomUUID().toString().replace("-", "")
         msg.put("sid", sid)                        // 0.8.9: bu gidişin kimliği (iki kez gelirse karşısı anlasın)
-        if (cloudId != null) msg.put("cloud", cfg.cloudId)       // internet kişisine: aynı ağdan doğrudan giderse dönüş adresim
+        msg.put("cloud", cfg.cloudId)              // aynı ağdan doğrudan giderse dönüş adresim
         if (say != null && say.text.isNotEmpty()) msg.put("say", say.text).put("say_id", say.mid)
         if (returning && m.sayId.isNotEmpty()) msg.put("said", m.sayId).put("seen", m.saySeen)   // 0.8.7: görüldü mü
         if (returning) extras.homeExtra(m, msg)
-        val who = say?.name ?: to ?: (if (cloudId != null) cfg.contactByCloud(cloudId)?.name else cfg.contactBySide(side)?.name) ?: "Arkadaşın"
+        val who = say?.name ?: to ?: cfg.contactByCloud(cloudId)?.name ?: "Arkadaşın"
         m.flight = sid
         m.trip = who
         if (m.isOwn) { awaySince = now(); seenOn = awaySince; main.removeCallbacks(awayWatch); main.postDelayed(awayWatch, AWAY_CHECK) }
@@ -708,7 +698,7 @@ class MascotService : Service() {
             m.flight = ""
             val lost = m.sent.firstOrNull { !it.first.exists() }     // önbelleği telefon temizlemiş olabilir
             val why = if (progress?.stopped == true) Cloud.STOP_WHY else if (!ok && lost != null) "${lost.second} artık yok"
-                      else if (cloudId != null) cloud.lastError else ""
+                      else cloud.lastError
             val st = m.sayTo
             if (st != null) {                           // mesaj götürüyordu
                 m.sayTo = null
@@ -737,11 +727,7 @@ class MascotService : Service() {
                       else "Karşı taraf beni almadı (kişilerinde ekli mi?)")
             }
         }
-        when {
-            cloudId != null -> cloud.send(cloudId, msg, m.sent, progress, onHeld, done)
-            addr != null -> net.send(addr, msg, m.sent, progress?.let { it::add }, done)
-            else -> done(false)
-        }
+        cloud.send(cloudId, msg, m.sent, progress, onHeld, done)
     }
 
     /** Giden dosyaların bizdeki kopyaları silinir; bu arada yedirilen dosya ağzında kalır. */
@@ -816,9 +802,8 @@ class MascotService : Service() {
                 mascots.add(it)
             }
         val viaCloud = msg.optString("_home").ifEmpty { null }
-        m.homeCloud = viaCloud ?: cfg.contactByCloud(msg.optString("cloud"))?.cloud   // internet kişisi
-        m.home = if (m.homeCloud != null) null
-                 else ip to msg.optInt("port", Ver.DEFAULT_PORT).let { if (it in 1..65535) it else Ver.DEFAULT_PORT }
+        m.home = viaCloud ?: cfg.contactByCloud(msg.optString("cloud"))?.cloud
+            ?: cfg.contactByName(sender)?.cloud ?: "?"            // "cloud" yollamayan eski sürüm
         m.cameFrom = side
         val got = files.map { it to it.name }
         m.files.addAll(got)                                      // ağzında kullanıcının verdiği dosya da olabilir: silinmez
@@ -929,38 +914,32 @@ class MascotService : Service() {
         AppState.ui?.messagesChanged()
     }
 
-    /** Aynı ağdaki ama hiçbir tarafa atanmamış kişide bilinmez (null: dener). */
-    fun contactOnline(c: Contact): Boolean? {
-        c.cloud?.let { return cloud.online[it] == true }
-        for (side in listOf("left", "right")) if ((if (side == "right") cfg.right else cfg.left) == c.name) return net.isOnline(side)
-        return null
-    }
+    fun contactOnline(c: Contact): Boolean = cloud.online[c.cloud] == true
 
     /** Ayarlardan: maskot zarfı alır, roketle arkadaşına uçar, orada söyler, döner. Olmazsa hata metni. */
     fun sendMessage(name: String, text: String): String? {
         blocker(name)?.let { return it }
         val to = target(name)
         val mid = if (text.isEmpty()) "" else logMessage("out", name, text, null)      // yalnız dosya götürüyor (birkaç kişiye)
-        own.sayTo = SayTo(to.cloudId, to.addr, to.side, name, text, mid)
+        own.sayTo = SayTo(to.cloudId, to.side, name, text, mid)
         setOff(to.side)
         return null
     }
 
     /** Maskotum bu kişiye yola çıkamıyorsa nedeni. */
     private fun blocker(name: String): String? {
-        val c = cfg.contactByName(name) ?: return "Bu kişi kayıtlı değil (önce Kaydet'e bas)"
+        cfg.contactByName(name) ?: return "Bu kişi kayıtlı değil (önce Kaydet'e bas)"
         val m = own
         return when {
             m.away -> "Maskotun şu an başka yerde; dönünce tekrar dene"
             m.busy || m.dragging || m.rocket != 0 || m.sayTo != null || m.sendTo != null ||
                 m.deliverPending || m.held.isNotEmpty() -> "Maskot şu an meşgul, birazdan tekrar dene"
-            c.cloud == null && parseAddr(c.addr) == null -> "Kişinin adresi geçersiz"
             else -> null
         }
     }
 
     private fun target(name: String) = cfg.contactByName(name)!!.let {
-        SendTo(it.cloud, if (it.cloud == null) parseAddr(it.addr) else null, cfg.sideOf(name), name)
+        SendTo(it.cloud, cfg.sideOf(name), name)
     }
 
     private fun setOff(side: String) {
@@ -983,7 +962,7 @@ class MascotService : Service() {
         val to = m.sendTo ?: return
         m.sendTo = null
         val c = cfg.contactByName(to.name)
-        if (c == null || contactOnline(c) == false) {           // çevrimdışı: dosyalar ağzında, geri seker
+        if (c == null || !contactOnline(c)) {           // çevrimdışı: dosyalar ağzında, geri seker
             m.hide()
             main.postDelayed({
                 m.arrive(to.side, 0.3f, 10f * k, -4f * k)
@@ -991,7 +970,7 @@ class MascotService : Service() {
             }, 900)
             return
         }
-        launch(m, to.addr, to.cloudId, to.side, 0.3f, 12f * k, 0f, returning = false, to = to.name)
+        launch(m, to.cloudId, to.side, 0.3f, 12f * k, 0f, returning = false, to = to.name)
     }
 
     private fun rocketOff(m: Mascot, side: String) {
@@ -1011,8 +990,8 @@ class MascotService : Service() {
     fun messageOut(m: Mascot) {
         val st = m.sayTo ?: return
         val c = cfg.contactByName(st.name)
-        val hold = c?.cloud != null && cloud.connected && m.files.isEmpty()     // çevrimdışıysa sunucuda bekletilir
-        if (c == null || (contactOnline(c) == false && !hold)) {           // çevrimdışı: gidemez, geri seker
+        val hold = c != null && cloud.connected && m.files.isEmpty()     // çevrimdışıysa sunucuda bekletilir
+        if (c == null || (!contactOnline(c) && !hold)) {           // çevrimdışı: gidemez, geri seker
             m.hide()
             main.postDelayed({
                 m.sayTo = null
@@ -1024,7 +1003,7 @@ class MascotService : Service() {
             }, 900)
             return
         }
-        launch(m, st.addr, st.cloudId, st.side, 0.3f, 12f * k, 0f, returning = false, say = st)
+        launch(m, st.cloudId, st.side, 0.3f, 12f * k, 0f, returning = false, say = st)
     }
 
     private fun startSay(m: Mascot) {

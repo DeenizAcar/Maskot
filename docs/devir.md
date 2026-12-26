@@ -1,6 +1,17 @@
 # Devir notu
 
-## Şu anki durum (24.12.2026): düzeltmeler `main`'de, sürüm çıkmadı
+## Şu anki durum (26.12.2026): 0.8.11 derlendi, yayınlanmadı
+- **Tam ekranda gizlenme (PC):** büyütülmüş tarayıcı ikinci monitörde tam ekran olunca `IsZoomed` doğru kalıyor, Windows'un bildirimi de
+  yalnız ana monitörde geliyor; maskot gizlenmiyordu. Kural artık `covers_monitor`. Gerçek Chrome ile iki monitörde algı denendi.
+- **IP ile bağlanma kalktı (PC ve Android):** adresle kişi ekleme, "Adresim", IP kişilerini yoklama silindi. Eski IP kişileri ayarda `ip_contacts`'a
+  taşınır ve bir kez söylenir. **Kaldı:** kodla eşleşmiş iki kişi aynı ağdaysa doğrudan gönderim (`Cloud.lan`, port 5050); adresi sunucu bildirir.
+- **Testler:** hepsi geçti (uyum 56, arayüz, yenilik, eksikler, birleşim, yeni proje, ağ, çekirdek, bulut). Odak isteyen testler yan yana koşunca kalabiliyor, tek başına geçiyor.
+  Emülatörde (ağ kapalı) kişi kartı, ad düzenleme ve IP kişisi geçişi denendi.
+  **Denenmedi:** derlenmiş exe'nin tam ekranda gizlenmesi (güvenlik duvarı sorusu öndeydi), gerçek telefon, iki cihaz.
+- **Çıktılar:** `dist/0.8.11/Maskot.exe`, `dist/0.8.11/AgMaskotu-0.8.11.apk` (versionCode 15, imza öncekiyle aynı).
+- **Bekleyen onay:** 0.8.11'in GitHub Release olarak yayınlanması. PC'de "Maskot Güncelle" kısayolu dist'tekini hemen kurar.
+
+### 24.12.2026 (0.8.11'in içinde)
 - **Yapıldı (PC ve Android):** yenilikler grup 2 denetiminin kalan bulguları (4, 5, 6, 8, 9, 10) ve eksikler listesinin 1, 2, 5. maddeleri:
   - Sen yokken açık kalan saklı mesaj baloncuğu misafirin mesajını bekletmiyor; saklı mesaj sonra yeniden çıkıyor.
   - Büyük yazı ölçeğinde (%125+) tepkiler "cevap yaz" / "kapat" ile çakışmıyor.
@@ -12,7 +23,6 @@
   - Bozuk aç/kapa ayarı Ayarlar'ı kilitlemiyor; yutarken silinen dosya hata vermiyor; tam ekranda simgeden "Mesaj yaz" ayarları açıyor.
 - **Testler:** yerelde hepsi geçti (arayüz 99, yenilik 107, eksikler 34, birleşim 7, uyum 56, ağ, çekirdek); yeni testlerin PC olanları eski kodda kalıyor.
   Emülatörde (canlıya bağlanmayan kopya) uyku, "Bugünkünü çıkar", geri verme ve çıkış soruları denendi. **Denenmedi:** gerçek telefon, iki cihaz.
-- **Bekleyen onay:** 0.8.11 yayını (sürüm numarası, exe, imzalı APK, GitHub Release). Kullanıcı isterse yapılır.
 
 ### 0.8.10 (23.12.2026)
 - **0.8.10 yayında (GitHub v0.8.10):** ayrı dallarda biten beş iş (performans, hata listesi, eksikler, sunucu, yenilikler) `main`'de birleşti.

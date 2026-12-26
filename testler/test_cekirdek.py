@@ -352,8 +352,14 @@ class Bulusma(unittest.TestCase):
     """İki ayrı App, 127.0.0.1 üzerinden gerçek bağlantıyla."""
     def test_dosya_ve_mesaj_gidip_doner(self):
         p1, p2 = bos_port(), bos_port()
-        a = kur(mk, root, port=p1, contacts=[{"name": "B", "addr": f"127.0.0.1:{p2}"}], right="B")
-        b = kur(mk, root, port=p2, contacts=[{"name": "A", "addr": f"127.0.0.1:{p1}"}], left="A")
+        ws, mk.websocket = mk.websocket, None             # sunucu yok: "aynı ağda" bilgisini test verir
+        try:
+            a = kur(mk, root, port=p1, contacts=[{"name": "B", "cloud": f"test{p2:028d}"}], right="B")
+            b = kur(mk, root, port=p2, contacts=[{"name": "A", "cloud": f"test{p1:028d}"}], left="A")
+        finally:
+            mk.websocket = ws
+        for x, kim, port in ((a, b, p2), (b, a, p1)):
+            x.cloud.online[kim.cloud.id], x.cloud.lan[kim.cloud.id] = True, ("127.0.0.1", port)
         try:
             self.assertTrue(surdur(root, 6, lambda: a.side_online("right")), "karşı taraf çevrimiçi görünmedi")
             yol = os.path.join(tempfile.mkdtemp(), "Türkçe not.txt")

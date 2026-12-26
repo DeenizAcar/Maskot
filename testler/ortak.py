@@ -25,6 +25,7 @@ def yukle(ad="maskot_test"):
         spec.loader.exec_module(mk)
     finally:
         sys.argv = eski
+    mk.fullscreen_active = lambda: False          # testi koşan tam ekran video izliyor olabilir
     return mk
 
 
@@ -38,7 +39,7 @@ def ayar(klasor, port, **ek):
     os.makedirs(klasor, exist_ok=True)
     yol = os.path.join(klasor, "config.json")
     cfg = {"port": port, "server": "http://127.0.0.1:9", "id": f"test{port:028d}", "token": "x" * 64,
-           "contacts": [{"name": "Kimse", "addr": "127.0.0.1:9"}], "right": None, "left": None,
+           "contacts": [{"name": "Kimse", "cloud": "kimse123"}], "right": None, "left": None,
            "bubble": False, "claude_jump": False, "sounds": False, "autostart": False}
     cfg.update(ek)
     with open(yol, "w", encoding="utf-8") as f:

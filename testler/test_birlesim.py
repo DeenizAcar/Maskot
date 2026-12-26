@@ -35,7 +35,7 @@ class Teslimat(Temel):
                 self.bekle_is(40)
                 self.assertEqual(len(self.inenler()) - once, 2)
                 self.assertFalse([m for m in self.app.mascots if m.busy and not m.away], "takıldı")
-                for *_, jeton in self.app.net.giden:
+                for *_, jeton in self.giden:
                     self.app.on_sent(jeton, True)
                 self.ilerle(5)
 
@@ -95,7 +95,7 @@ class Resim(Temel):
     def test_hazirlanirken_yola_cikmaz(self):
         """Pano resmi hazırlanırken mesaj gönderilince resim sessizce kayboluyordu."""
         self.ac()
-        self.app.net.online["right"] = True
+        self.cevrimici(right=True)
         self.ilerle(2)
         isler = []
         self.app.in_background = lambda is_, sonra: isler.append((is_, sonra))

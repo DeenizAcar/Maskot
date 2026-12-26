@@ -32,7 +32,7 @@ KOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def ayar(klasor, port, **ek):
     yol = os.path.join(klasor, "config.json")
     cfg = {"port": port, "server": "http://127.0.0.1:9", "id": "olcum" + "0" * 27, "token": "x" * 64,
-           "contacts": [{"name": "Olcum", "addr": "127.0.0.1:5999"}], "right": None, "left": None,
+           "contacts": [{"name": "Olcum", "cloud": "olcum123"}], "right": None, "left": None,
            "bubble": False, "claude_jump": False, "sounds": False, "autostart": False}
     cfg.update(ek)
     with open(yol, "w", encoding="utf-8") as f:

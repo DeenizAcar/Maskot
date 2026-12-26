@@ -14,14 +14,12 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
-import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.min
 
 /**
- * PC sürümüyle aynı protokol (TCP, her gönderim yeni bağlantı):
+ * Aynı ağdaki arkadaşla doğrudan yol. PC sürümüyle aynı protokol (TCP, her gönderim yeni bağlantı):
  *   {"type":"ping"}\n                       → {"type":"pong","v":3,"app":"0.3"}\n
  *   {"type":"mascot", owner, port, y, vx, vy, color, v, app, files:[{name,size}]}\n + dosya baytları
  *                                           → "ok\n" (her şey alındıysa)
@@ -33,47 +31,18 @@ class Net(
     private val accept: (ip: String, port: Int?) -> String?,
     private val onMascot: (msg: JSONObject, ip: String, sender: String, files: List<File>) -> Unit,
     private val onError: (String) -> Unit,
-    private val onOnline: () -> Unit,                              // ana iş parçacığında: biri çevrimiçi oldu ya da koptu
 ) {
-    val peers = ConcurrentHashMap<String, Pair<String, Int>>()     // "left"/"right" → adres
-    val online = ConcurrentHashMap<String, Boolean>()
-    val peerVersion = ConcurrentHashMap<Pair<String, Int>, String>()
     @Volatile private var running = true
     @Volatile private var server: ServerSocket? = null
-    @Volatile private var paused = false
-    private val pingNow = Semaphore(0)
     private val slots = Semaphore(MAX_CONNECTIONS)
 
     fun start() {
         thread(isDaemon = true, name = "maskot-sunucu") { serve() }
-        thread(isDaemon = true, name = "maskot-ping") { pingLoop() }
     }
 
     fun stop() {
         running = false
         try { server?.close() } catch (_: Exception) {}
-        pingNow.release()
-    }
-
-    /** Ekran kapalıyken kenar şeridi görünmez: arkadaşları 2 saniyede bir yoklamak boşuna pil. */
-    fun setPaused(p: Boolean) {
-        paused = p
-        if (!p) pingNow.release()
-    }
-
-    private fun setOnline(side: String, v: Boolean) {
-        if (online.put(side, v) != v) main.post(onOnline)
-    }
-
-    fun isOnline(side: String) = peers[side] != null && online[side] == true
-
-    fun setPeer(side: String, addr: Pair<String, Int>?) {
-        if (addr == null) {
-            peers.remove(side)
-            setOnline(side, false)
-        } else {
-            peers[side] = addr
-        }
     }
 
     // ---------------------------------------------------- alma
@@ -152,47 +121,6 @@ class Net(
             }
         } catch (_: Throwable) {
             tmp?.deleteRecursively()                 // yarıda kalan aktarım önbellekte kalmasın
-        }
-    }
-
-    // ---------------------------------------------------- gönderme
-    fun send(addr: Pair<String, Int>, msg: JSONObject, files: List<Pair<File, String>>, progress: ((Long) -> Unit)?, done: (Boolean) -> Unit) {
-        thread(isDaemon = true) {
-            val ok = sendDirect(addr, msg, files, 3000, progress)
-            main.post { done(ok) }
-        }
-    }
-
-    private fun pingLoop() {
-        while (running) {
-            for (side in listOf("left", "right")) {
-                val a = peers[side]
-                if (a == null) {
-                    setOnline(side, false)
-                    continue
-                }
-                try {
-                    Socket().use { s ->
-                        s.connect(InetSocketAddress(a.first, a.second), 1000)
-                        s.soTimeout = 1000
-                        s.getOutputStream().write("{\"type\": \"ping\"}\n".toByteArray())
-                        setOnline(side, true)
-                        // yeni sürümler pong döner, eskiler (≤0.2) bağlantıyı kapatır
-                        val reply = try { readLine(s.getInputStream(), 3000) } catch (_: Exception) { null }
-                        peerVersion[a] = try {
-                            JSONObject(reply ?: "{}").optString("app").ifEmpty { "≤0.2" }
-                        } catch (_: Throwable) {
-                            "≤0.2"
-                        }
-                    }
-                } catch (_: Exception) {
-                    setOnline(side, false)
-                }
-            }
-            try {
-                if (paused) pingNow.acquire() else pingNow.tryAcquire(2, TimeUnit.SECONDS)
-                pingNow.drainPermits()
-            } catch (_: InterruptedException) { return }
         }
     }
 

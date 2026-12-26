@@ -371,7 +371,7 @@ class AndroidKural(unittest.TestCase):
     def test_bozuk_ayar(self):
         """AN-12: geçersiz port, adsız kişi ve iç içe bozuk dosya açılışta sorun çıkarmamalı."""
         self.assertEqual([x["port"] for x in self.r["ayarlar"][:3]], [5050, 5050, 6000])
-        self.assertEqual(self.r["ayarlar"][3]["kisiler"], ["Ali", "Ece"])
+        self.assertEqual(self.r["ayarlar"][3]["kisiler"], ["Ece"])
         for x in self.r["ayarlar"][4:]:
             self.assertEqual(x, {"port": 5050, "kisiler": []})
 
@@ -379,9 +379,9 @@ class AndroidKural(unittest.TestCase):
         """AN-12: telefonda yer kalmayınca ayar kaydı uygulamayı kapatıyordu; yer açılınca yazılmalı."""
         self.assertEqual(self.r["kayit"], "false true true false")
 
-    def test_makine_adi(self):
-        """AN-07: makine adıyla eklenen kişiden gelen maskot tanınmıyordu."""
-        self.assertEqual(self.r["makine"], "Ali null")
+    def test_ip_kisileri_kenara_konur(self):
+        """0.8.11: IP ile eklenen kişi listeden çıkar ama silinmez, bir kez söylenir (PC: test_ag)."""
+        self.assertEqual(self.r["ip"], "[Ali] [] [] null Ece")
 
     def test_damla_damla_satir(self):
         """AN-09: satırı damla damla yollayan bağlantı, iş parçacığını sınırsız tutabiliyordu."""
@@ -413,7 +413,6 @@ class AndroidEski(unittest.TestCase):
     def test_ic_ice_bozuk_veri(self):
         """StackOverflowError bir Exception değildir: Throwable yakalanmalı."""
         self.var("Net.kt", "handle", r"JSONObject\(line\) \} catch \(_: Throwable\)")
-        self.var("Net.kt", "pingLoop", r"catch \(_: Throwable\)")
 
     def test_zip_bombasi(self):
         self.var(self.S, "saveFolderZip", r"room -= n\s+if \(room < 0\) throw", r"usableSpace - DISK_SPARE", r"made\.forEach .*delete")
@@ -434,9 +433,8 @@ class AndroidEski(unittest.TestCase):
             self.assertRegex(govde("MainActivity.kt", "restoreDraft") + govde("MainActivity.kt", "onCreate"), rf'opt\w+\("{alan}"', alan)
 
     def test_ekran_kapaliyken_durur(self):
-        self.var(self.S, None, r"net\.setPaused\(!screenOn\)", r"val hidden get\(\) = fsHidden \|\| !screenOn", r"private fun render\(\) \{ if \(screenOn\)")
+        self.var(self.S, None, r"val hidden get\(\) = fsHidden \|\| !screenOn", r"private fun render\(\) \{ if \(screenOn\)")
         self.var(self.S, "rest", r"!hidden &&", r"else -> return")
-        self.var("Net.kt", "pingLoop", r"if \(paused\) pingNow\.acquire\(\)")
 
     def test_ag_degisince_baglanir(self):
         self.var(self.S, None, r"registerDefaultNetworkCallback\(netWatch\)", r"cloud\.networkChanged\(")

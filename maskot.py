@@ -74,7 +74,7 @@ except ImportError:                       # sürükle-bırak olmadan da çalış
 #  3. Bilinmeyen alanlar ve bilinmeyen mesaj türleri sessizce yok sayılır, program çökmez.
 #  4. Ping'e "pong" + sürüm döneriz; cevap gelmezse karşı taraf 0.2 ya da öncesidir.
 #  5. Ayar dosyasına da yalnızca yeni alan eklenir; eksik alan varsayılanla doldurulur.
-APP_VERSION = "0.8.10"
+APP_VERSION = "0.8.11"
 PROTOCOL_VERSION = 3          # 1: ilk deneme, 2: dosya + ok yanıtı, 3: renk + sürüm + pong (0.4, 0.5: aynı protokol)
 
 # Otomatik güncelleme: GitHub'daki son sürüm (Releases) denetlenir; "Maskot.exe" eki indirilir.
@@ -90,7 +90,6 @@ RESUME_WAITS = (2, 5, 15, 30, 60, 60, 60, 60)       # kaldığı yerden süren a
 RETRY_WAITS = (2, 5)          # kopan indirme ve onay bu aralarla (sn) yeniden denenir
 AWAY_OFFLINE = 120            # maskotum arkadaştayken onun programı bu kadar sn kapalı kalırsa eve döner
 AWAY_MAX = 45 * 60            # ne olursa olsun bu kadar sn sonra eve döner
-PING_EVERY = 4                # aynı ağdaki kişi açık mı diye bu kadar sn'de bir bakılır
 MAX_CALLS, MAX_CALLS_IP = 64, 8   # aynı anda açık gelen bağlantı (toplam, bir IP'den)
 
 # ---------------------------------------------------------------- ayarlar
@@ -1004,10 +1003,18 @@ def load_config(path):
             cfg = {}
     if type(cfg.get("port")) is not int or not 0 < cfg["port"] < 65536:
         cfg["port"] = DEFAULT_PORT
-    items = cfg.get("contacts")           # [{"name": "Ali", "addr": "192.168.1.20:5050"}]
-    cfg["contacts"] = [c for c in (items if isinstance(items, list) else [])
-                       if isinstance(c, dict) and isinstance(c.get("name"), str) and c["name"]
-                       and (isinstance(c.get("addr"), str) or isinstance(c.get("cloud"), str))]
+    items = cfg.get("contacts")           # [{"name": "Ali", "cloud": kimliği}]
+    items = [c for c in (items if isinstance(items, list) else [])
+             if isinstance(c, dict) and isinstance(c.get("name"), str) and c["name"]]
+    cfg["contacts"] = [c for c in items if isinstance(c.get("cloud"), str) and c["cloud"]]
+    # 0.8.11: IP adresiyle eklenen kişiler kalktı. Silinmez, kenara konur; kullanıcıya bir kez söylenir (App.ip_gone)
+    old = [c for c in items if c not in cfg["contacts"] and isinstance(c.get("addr"), str)]
+    if old or not isinstance(cfg.get("ip_contacts"), list):
+        cfg["ip_contacts"] = (cfg["ip_contacts"] if isinstance(cfg.get("ip_contacts"), list) else []) + old
+    names = {c["name"] for c in cfg["contacts"]}
+    for side in ("right", "left"):        # kenarı boşalsın: kodla eşleşince yeni kişi oraya konur
+        if old and cfg.get(side) not in names:
+            cfg[side] = None
     cfg.setdefault("right", None)         # sağa atınca giden kişinin adı
     cfg.setdefault("left", None)
     cfg.setdefault("bubble", False)       # "yeni proje" baloncuğu kendiliğinden çıksın mı (varsayılan: hayır)
@@ -1056,13 +1063,12 @@ def load_config(path):
     return cfg
 
 
-LOOKUP_LIMIT = 6           # sn: tanınmayan IP için makine adları en çok bu kadar aranır
 UNSAVED = {}               # yazılamayan ayarlar: yol → ayar (döngü yeniden dener)
 
 
 def save_config(path, cfg, waits=(0.05, 0.2, 0)):
     # önce geçici dosyaya yaz, sonra tek hamlede değiştir: kaydederken elektrik
-    # gitse bile eski ayarlar (IP'ler) bozulmaz
+    # gitse bile eski ayarlar bozulmaz
     # Kaydedilemezse (disk dolu, dosya kilitli) False döner; o anki iş (gelen maskot, mesaj) yarıda kalmaz.
     tmp = path + ".tmp"
     for wait in waits:
@@ -1092,7 +1098,7 @@ def own_hats_dir(cfg_path):
 
 def default_config_path():
     """Ayarlar exe'nin yanında değil, %APPDATA%\\AgMaskotu içinde durur: yeni sürüm exe'yi
-    nereye koyarsan koy aynı ayarları (kişiler, IP'ler, renk) bulur. 0.2'de ayarlar exe'nin
+    nereye koyarsan koy aynı ayarları (kişiler, renk) bulur. 0.2'de ayarlar exe'nin
     yanındaydı; burada henüz ayar yoksa oradan bir kez kopyalanır."""
     folder = os.path.join(os.environ.get("APPDATA") or APP_DIR, "AgMaskotu")
     os.makedirs(folder, exist_ok=True)
@@ -1136,28 +1142,6 @@ def parse_addr(text, default_port=DEFAULT_PORT):
         host, port = text.rsplit(":", 1)
         return host.strip(), int(port)
     return text, default_port
-
-
-def valid_addr(text):
-    """Kişi formundaki adres: IPv4 ya da makine adı, isteğe bağlı port."""
-    try:
-        host, port = parse_addr(text)
-    except ValueError:
-        return False
-    if re.fullmatch(r"[\d.]+", host):
-        parts = host.split(".")
-        ok = len(parts) == 4 and all(p and int(p) < 256 for p in parts)
-    else:
-        ok = len(host) < 254 and re.fullmatch(r"[\w-]{1,63}(\.[\w-]{1,63})*", host)
-    return bool(ok) and 0 < port < 65536
-
-
-def peer_addr(contact):
-    """Kişinin aynı ağdaki adresi (ip, port); yoksa ya da bozuksa (elle düzenlenmiş ayar) None."""
-    try:
-        return parse_addr(contact["addr"]) if contact.get("addr") else None
-    except (ValueError, AttributeError):
-        return None
 
 
 def local_ip():
@@ -1377,8 +1361,8 @@ def monitors():
 def fullscreen_active():
     """Önde tam ekran bir pencere var mı (oyun, tam ekran video, F11, sunum)?
     1) Windows'un kendi bildirimi: tam ekran uygulama / Direct3D tam ekran / sunum modu.
-    2) Öndeki pencere bulunduğu ekranın tamamını kaplıyor ve "büyütülmüş" değil
-       (büyütülmüş pencere görev çubuğunu kapatmaz, o tam ekran sayılmaz)."""
+    2) Öndeki pencere bulunduğu ekranın tamamını kaplıyor. (1) ikinci monitörde haber vermiyor; tarayıcı da
+       büyütülmüşken tam ekran olunca "büyütülmüş" kalıyor: ona bakıp elemek yetmez, covers_monitor ayırır."""
     try:
         u = ctypes.windll.user32
         state = ctypes.c_int(0)
@@ -1386,7 +1370,7 @@ def fullscreen_active():
                 and state.value in (2, 3, 4):   # QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE
             return True
         hwnd = u.GetForegroundWindow()
-        if not hwnd or u.IsZoomed(hwnd) or u.IsIconic(hwnd):
+        if not hwnd or u.IsIconic(hwnd):
             return False
         pid = ctypes.c_ulong()
         u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -1404,10 +1388,18 @@ def fullscreen_active():
         mon = u.MonitorFromWindow(hwnd, 2)      # MONITOR_DEFAULTTONEAREST
         if not u.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi)):
             return False
-        m = mi.rcMonitor
-        return wr.l <= m.l and wr.t <= m.t and wr.r >= m.r and wr.b >= m.b
+        return covers_monitor(wr, mi.rcMonitor, mi.rcWork, bool(u.IsZoomed(hwnd)), u.GetWindowLongW(hwnd, -16))
     except Exception:
         return False
+
+
+def covers_monitor(w, m, work, zoomed, style):
+    """Pencere (w) ekranın (m) tamamını tam ekran gibi mi kaplıyor? Görev çubuğu olmayan ya da kendiliğinden gizlenen
+    ekranda sıradan büyütülmüş pencere de her yeri kaplar; onu boyutlandırma çerçevesi (WS_THICKFRAME) ele verir."""
+    if not (w.l <= m.l and w.t <= m.t and w.r >= m.r and w.b >= m.b):
+        return False
+    whole = (work.l, work.t, work.r, work.b) == (m.l, m.t, m.r, m.b)
+    return not (zoomed and whole and style & 0x40000)
 
 
 def downloads_dir():
@@ -1591,19 +1583,14 @@ def without_private(msg):
 
 
 class Network:
-    """Hem sunucu (gelen maskotları dinler) hem istemci (maskot gönderir)."""
+    """Aynı ağdaki arkadaştan doğrudan gelen maskotları dinler; send_direct ile doğrudan yollar."""
 
     def __init__(self, port, inbox, accept_from):
         self.port = port
         self.inbox = inbox                # ana iş parçacığına giden mesajlar
         self.accept_from = accept_from    # (ip, port) → kişi adı ya da None
-        self.peers = {"left": None, "right": None}
-        self.online = {"left": False, "right": False}
-        self.peer_version = {}            # (host, port) → "0.3" gibi; eskiyse "≤0.2"
-        self.names = {}                   # makine adı → son görülen IP ("ali-pc" gibi eklenen kişiler)
         self.calls, self.lock = {}, threading.Lock()      # açık gelen bağlantılar: ip → sayı
         threading.Thread(target=self._serve, daemon=True).start()
-        threading.Thread(target=self._ping_loop, daemon=True).start()
 
     # --- alma
     def _serve(self):
@@ -1697,7 +1684,7 @@ class Network:
     # --- gönderme
     @staticmethod
     def send_direct(addr, msg, paths, connect_timeout=3, token=None):
-        """Aynı ağdaki maskota doğrudan TCP ile gönder (eski yol). Alındıysa True."""
+        """Aynı ağdaki maskota doğrudan TCP ile gönder. Alındıysa True."""
         try:
             msg = dict(msg, files=file_infos(paths))
             with socket.create_connection(addr, timeout=connect_timeout) as s:
@@ -1711,42 +1698,6 @@ class Network:
                 return read_line(s, 16, 30)[0].strip() == b"ok"
         except (OSError, ValueError):            # ValueError: port 65535'ten büyük, bozuk makine adı
             return False
-
-    def send_mascot(self, addr, msg, paths, token):
-        def run():
-            try:
-                ok = self.send_direct(addr, msg, paths, token=token)
-            except Exception as e:               # ne olursa olsun maskot geri gelsin
-                print("gönderilemedi:", repr(e), file=sys.stderr)
-                ok = False
-            why = None if ok else STOP_WHY if token in STOPPED else unreadable(paths)
-            self.inbox.put({"type": "_sent", "token": token, "ok": ok, "why": why})
-        threading.Thread(target=run, daemon=True).start()
-
-    def _ping_loop(self):
-        while True:
-            for side in ("left", "right"):
-                addr = self.peers[side]
-                if not addr:
-                    self.online[side] = False
-                    continue
-                try:
-                    with socket.create_connection(addr, timeout=1) as s:
-                        s.sendall(b'{"type": "ping"}\n')
-                        self.online[side] = True
-                        self.names[addr[0]] = s.getpeername()[0]
-                        try:                      # yeni sürümler pong döner, eskiler kapatır
-                            reply = json.loads(read_line(s, 4096, 1)[0] or b"{}")
-                            self.peer_version[addr] = clean(str(reply.get("app") or "≤0.2"))[:20]
-                        except (OSError, ValueError, AttributeError):
-                            self.peer_version[addr] = "≤0.2"
-                except Exception:                 # ulaşılamadı ya da adres geçersiz
-                    self.online[side] = False
-            for _ in range(PING_EVERY):           # yan değişirse beklemeden bak
-                was = dict(self.peers)
-                time.sleep(1)
-                if self.peers != was:
-                    break
 
 
 def open_url(req, timeout):
@@ -1787,7 +1738,7 @@ class Cloud:
     """İnternet üzerinden eşleşme ve gönderim (IP gerekmez, farklı ağlar arasında çalışır).
 
     Sunucuya (server/ klasörü, Cloudflare) WebSocket ile bağlı kalır; olaylar oradan gelir.
-    Arkadaş aynı ağdaysa (sunucu ikimizi aynı genel IP'den görürse) maskot yine eski yoldan,
+    Arkadaş aynı ağdaysa (sunucu ikimizi aynı genel IP'den görürse) maskot
     doğrudan gider; sunucu sadece aracı olur."""
 
     def __init__(self, cfg, port, inbox):
@@ -3318,22 +3269,12 @@ class Settings:
 
     # ---------------------------------------------------- sekmeler
     def build_contacts(self, p):
-        me = f"{local_ip()}:{self.app.port}"
         c = self.card(p, pady=(0, 0))
-        tk.Label(c, text="ADRESİM", font=("Segoe UI", 8, "bold"), bg=UI_CARD, fg=UI_MUTED).pack(anchor="w")
-        row = tk.Frame(c, bg=UI_CARD)
-        row.pack(fill="x")
-        tk.Label(row, text=me, font=("Consolas", 12, "bold"), bg=UI_CARD, fg=UI_TEXT).pack(side="left")
-        named(ui_button(row, "Kopyala", lambda: self.copy(me)), "Adresimi kopyala").pack(side="right")
-        tk.Label(c, text="Aynı ağdakiler seni bu adresle ekler. Farklı ağdaysanız kodla eşleşin.",
-                 font=UI_SMALL, bg=UI_CARD, fg=UI_MUTED).pack(anchor="w", pady=(4, 0))
-
-        c = self.card(p)
         row = tk.Frame(c, bg=UI_CARD)
         row.pack(fill="x")
         left = tk.Frame(row, bg=UI_CARD)
         left.pack(side="left", fill="x", expand=True)
-        tk.Label(left, text="İnternetten eşleş", font=UI_BOLD, bg=UI_CARD, fg=UI_TEXT).pack(anchor="w")
+        tk.Label(left, text="Kodla eşleş", font=UI_BOLD, bg=UI_CARD, fg=UI_TEXT).pack(anchor="w")
         self.cloud_label = tk.Label(left, text="", font=UI_SMALL, bg=UI_CARD, fg=UI_MUTED)
         self.cloud_label.pack(anchor="w")
         enter = ui_button(row, "Kod gir", self.enter_code)
@@ -3356,7 +3297,7 @@ class Settings:
                           and self.listbox.selection_set(0))
         bf = tk.Frame(lf, bg=UI_BG)
         bf.pack(side="left", padx=(10, 0), anchor="n")
-        for text, cmd in (("Ekle", self.add), ("Düzenle", self.edit), ("Sil", self.delete)):
+        for text, cmd in (("Düzenle", self.edit), ("Sil", self.delete)):
             ui_button(bf, text, cmd, width=8).pack(pady=(0, 6))
 
         sf = tk.Frame(p, bg=UI_BG)
@@ -3826,28 +3767,20 @@ class Settings:
     def refresh(self):
         cloud = self.app.cloud
         if not websocket:
-            state = "internet bağlantısı yok: websocket-client kurulu değil"
+            state = "sunucuya bağlanılamıyor: websocket-client kurulu değil"
         else:
             state = "● sunucuya bağlı" if cloud.connected else "sunucuya bağlanılıyor…"
         self.cloud_label.config(text=state, fg=UI_OK if websocket and cloud.connected else UI_MUTED)
         sel = self.selected()
         self.listbox.delete(0, "end")
         if not self.contacts:
-            self.listbox.insert("end", "  Henüz kimse yok — Ekle'ye bas ya da kodla eşleş.")
+            self.listbox.insert("end", "  Henüz kimse yok — kod oluştur ya da kod gir.")
             self.listbox.itemconfig(0, fg=UI_MUTED, selectbackground=UI_CARD, selectforeground=UI_MUTED)
         for c in self.contacts:
-            if c.get("cloud"):
-                cid = c["cloud"]
-                on = cloud.online.get(cid)
-                where = ("çevrimiçi" + (", aynı ağda" if cloud.lan.get(cid) else "")) if on else "çevrimdışı"
-                self.listbox.insert("end", f"  {'●' if on else '○'}  {c['name']}  —  internet ({where})")
-                continue
-            try:
-                ver = self.app.net.peer_version.get(parse_addr(c["addr"]))
-            except ValueError:
-                ver = None
-            extra = f"  (sürüm {ver})" if ver else ""
-            self.listbox.insert("end", f"  ⌂  {c['name']}  —  {c['addr']}{extra}")
+            cid = c["cloud"]
+            on = cloud.online.get(cid)
+            where = ("çevrimiçi" + (", aynı ağda" if cloud.lan.get(cid) else "")) if on else "çevrimdışı"
+            self.listbox.insert("end", f"  {'●' if on else '○'}  {c['name']}  —  {where}")
         if sel is not None and sel < len(self.contacts):
             self.listbox.selection_set(sel)
         if sel is not None and self.contacts:       # oklar kaldığı satırdan sürsün
@@ -3877,10 +3810,8 @@ class Settings:
         self.win.clipboard_clear()
         self.win.clipboard_append(text)
 
-    def contact_form(self, name="", addr=""):
-        """Kişi ekle/düzenle formu. (ad, adres) ya da None döner. addr None ise internet
-        kişisidir: sadece adı değişir."""
-        cloud = addr is None
+    def contact_form(self, name):
+        """Kişinin adını düzenleme formu. Yeni ad ya da None döner."""
         d = tk.Toplevel(self.win)
         d.title("Kişi")
         d.attributes("-topmost", True)
@@ -3888,29 +3819,18 @@ class Settings:
         f = tk.Frame(d, padx=14, pady=12)
         f.pack()
         tk.Label(f, text="Ad:").grid(row=0, column=0, sticky="w")
-        ne, ae = tk.Entry(f, width=26), tk.Entry(f, width=26)
+        ne = tk.Entry(f, width=26)
         ne.insert(0, name)
         ne.grid(row=0, column=1, padx=6, pady=3)
-        if cloud:
-            tk.Label(f, text="Bağlantı:").grid(row=1, column=0, sticky="w")
-            tk.Label(f, text="internet (kodla eşleşti)").grid(row=1, column=1, sticky="w", padx=6)
-        else:
-            tk.Label(f, text="Adres (IP veya IP:port):").grid(row=1, column=0, sticky="w")
-            ae.insert(0, addr)
-            ae.grid(row=1, column=1, padx=6, pady=3)
         named(ne, "Ad")
-        named(ae, "Adres (IP veya IP:port)")
         err = named(tk.Label(f, text="", fg="#b00020"), live=True)
-        err.grid(row=2, column=0, columnspan=2)
+        err.grid(row=1, column=0, columnspan=2)
         result = {"v": None}
 
         def ok():
-            n, ad = ne.get().strip(), (None if cloud else ae.get().strip())
-            if not n or ad == "":
-                err.config(text="Ad ve adres boş olamaz")
-                return
-            if not cloud and not valid_addr(ad):
-                err.config(text="Adres geçersiz (ör. 192.168.1.20 veya 192.168.1.20:5050)")
+            n = ne.get().strip()
+            if not n:
+                err.config(text="Ad boş olamaz")
                 return
             if n == self.NOBODY:
                 err.config(text="Bu ad kullanılamaz")
@@ -3918,16 +3838,15 @@ class Settings:
             if n != name and any(c["name"] == n for c in self.contacts):
                 err.config(text="Bu adla bir kişi zaten var")
                 return
-            result["v"] = (n, ad)
+            result["v"] = n
             d.destroy()
 
         def cancel():
-            changed = ne.get().strip() != name or (not cloud and ae.get().strip() != addr)
-            if changed and not ask(d, "Kişi", "Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç"):
+            if ne.get().strip() != name and not ask(d, "Kişi", "Kaydetmeden çıkılsın mı?", "Kaydetmeden çık", "Vazgeç"):
                 return
             d.destroy()
         b = tk.Frame(f)
-        b.grid(row=3, column=0, columnspan=2, pady=(8, 0), sticky="e")
+        b.grid(row=2, column=0, columnspan=2, pady=(8, 0), sticky="e")
         no = enter_presses(tk.Button(b, text="İptal", width=9, command=cancel))
         no.pack(side="right", padx=4)
         tk.Button(b, text="Tamam", width=9, command=ok).pack(side="right")
@@ -3944,26 +3863,18 @@ class Settings:
             before.focus_set()
         return result["v"]
 
-    def add(self):
-        r = self.contact_form()
-        if r:
-            self.contacts.append({"name": r[0], "addr": r[1]})
-            self.refresh()
-
     def edit(self):
         i = self.selected()
         if i is None:
             return
         c = self.contacts[i]
-        r = self.contact_form(c["name"], None if c.get("cloud") else c["addr"])
-        if r:
+        name = self.contact_form(c["name"])
+        if name:
             old = c["name"]
-            c["name"] = r[0]
-            if not c.get("cloud"):
-                c["addr"] = r[1]
+            c["name"] = name
             for var, _ in self.side_vars.values():      # ad değiştiyse sağ/sol seçimini taşı
                 if var.get() == old:
-                    var.set(r[0])
+                    var.set(name)
             self.refresh()
 
     def delete(self):
@@ -3971,12 +3882,8 @@ class Settings:
         if i is None:
             return
         c = self.contacts[i]
-        if c.get("cloud"):
-            text = (f"\"{c['name']}\" (internet) kişilerden silinsin mi?\n"
-                    "Kaydedince eşleşme iki taraftan da kalkar; yeniden eklemek için yeni kod gerekir.")
-        else:
-            text = (f"\"{c['name']}\" ({c['addr']}) kişilerden silinsin mi?\n"
-                    "Bu kişiden artık maskot ve dosya kabul edilmez.")
+        text = (f"\"{c['name']}\" kişilerden silinsin mi?\n"
+                "Kaydedince eşleşme iki taraftan da kalkar; yeniden eklemek için yeni kod gerekir.")
         if ask(self.win, "Kişiyi sil", text, "Sil", "Vazgeç"):
             self.contacts = [x for x in self.contacts if x is not c]      # soru açıkken liste değişmiş olabilir
             self.refresh()
@@ -4193,7 +4100,7 @@ class App:
         self.inbox = queue.Queue()
         self.net = Network(self.port, self.inbox, self.contact_for)
         self.cloud = Cloud(self.cfg, self.port, self.inbox)
-        self.peer_cloud = {"left": None, "right": None}   # kenardaki kişi internetten eşleştiyse kimliği
+        self.peer_cloud = {"left": None, "right": None}   # kenardaki kişinin sunucudaki kimliği
         self.cloud_added_at = {}                           # bu oturumda eklenen internet kişileri → zaman
         self.mascots = []
         self.images = {}              # poz → resim (bütün maskotlar ortak kullanır)
@@ -4244,7 +4151,6 @@ class App:
             self.schedule_bubble(BUBBLE_FIRST_MS)
         self.update_declined = set()    # bu oturumda "Sonra" denen sürümler (bir daha sorma)
         self.update_asking = False    # güncelleme sorusu açık: ikincisi açılmasın
-        self.no_host = {}             # çözülemeyen makine adı → yeniden sorulacağı an
         self.update_running = False
         self.cleanup_old_exe()
         set_autostart(self.cfg["autostart"])   # exe taşındıysa kayıttaki yolu da günceller
@@ -4252,6 +4158,7 @@ class App:
         self.start_claude_watch()
         self.check_fullscreen()
         self.tick()
+        root.after(2000, self.when_visible, self.ip_gone)
         if self.rescued and not self.extras.hold_files("?", self.rescued):
             root.after(1500, lambda: self.save_quietly(self.rescued, "Geçen sefer yarım kalmıştı: {} → İndirilenler"))
 
@@ -4416,7 +4323,7 @@ class App:
         text = (f"Yeni sürüm var: {info['version']}  (şu an {APP_VERSION})\n\n"
                 + (f"{notes}\n\n" if notes else "")
                 + f"Güncellersen Maskot.exe yenisiyle değiştirilir ({human_size(info['size'])} indirilir) "
-                  "ve maskot yeniden başlar. Kişilerin, IP'ler ve renk korunur.")
+                  "ve maskot yeniden başlar. Kişilerin ve ayarların korunur.")
         self.update_asking = True
         try:
             yes = ask(parent, "Güncelleme", text, "Güncelle", "Sonra")
@@ -4496,53 +4403,29 @@ class App:
     def apply_peers(self):
         for side in ("left", "right"):
             c = self.contact_by_name(self.cfg[side]) if self.cfg[side] else None
-            self.peer_cloud[side] = c.get("cloud") if c else None
-            self.net.peers[side] = peer_addr(c) if c else None
-            if not self.net.peers[side]:
-                self.net.online[side] = False
+            self.peer_cloud[side] = c["cloud"] if c else None
 
     def side_online(self, side):
-        cid = self.peer_cloud[side]
-        return bool(self.cloud.online.get(cid)) if cid else self.net.online[side]
+        return bool(self.cloud.online.get(self.peer_cloud[side]))
 
     def contact_for(self, ip, port):
-        """Gelen doğrudan bağlantı tanıdık birinden mi? Önce IP+port, sonra sadece IP; en son
-        internetten eşleştiğimiz ve sunucunun aynı ağda dediği arkadaşın yerel adresi."""
-        contacts = list(self.cfg["contacts"])
-        lan = [(peer_addr(c), c["name"]) for c in contacts if c.get("addr")]
-        for match in (lambda a: a == (ip, port), lambda a: a[0] == ip, lambda a: self.net.names.get(a[0]) == ip):
-            for a, name in lan:
-                if a and match(a):
-                    return name
-        for c in contacts:
-            addr = self.cloud.lan.get(c.get("cloud"))
+        """Gelen doğrudan bağlantı tanıdık birinden mi? Sunucunun "aynı ağda" dediği arkadaşın yerel adresi olmalı."""
+        for c in list(self.cfg["contacts"]):
+            addr = self.cloud.lan.get(c["cloud"])
             if addr and addr[0] == ip:
                 return c["name"]
-        # makine adıyla eklenmiş ama hiçbir kenarda olmayan kişi: adını çöz. Kapalı bir PC'nin adı 7 sn sürebilir:
-        # hepsi birden sorulur, gönderen vazgeçmeden (30 sn) yanıt verilir, bulunamayan ad bir süre sorulmaz.
-        hosts = {a[0]: name for a, name in lan
-                 if a and not re.fullmatch(r"[\d.]+", a[0]) and time.time() > self.no_host.get(a[0], 0)}
-        found = queue.Queue()
-
-        def look_up(host):
-            try:
-                ips = socket.gethostbyname_ex(host)[2]
-            except (OSError, ValueError):
-                ips = []
-                self.no_host[host] = time.time() + 30
-            found.put((host, ip in ips))
-        for host in hosts:
-            threading.Thread(target=look_up, args=(host,), daemon=True).start()
-        end = time.time() + LOOKUP_LIMIT
-        for _ in hosts:
-            try:
-                host, ok = found.get(timeout=max(0, end - time.time()))
-            except queue.Empty:
-                break
-            if ok:
-                self.net.names[host] = ip
-                return hosts[host]
         return None
+
+    def ip_gone(self):
+        """IP ile eklenmiş kişiler listeden çıktı: bir kez söyle."""
+        new = [c for c in self.cfg["ip_contacts"] if isinstance(c, dict) and not c.get("told")]
+        if new:
+            for c in new:
+                c["told"] = True
+            save_config(self.cfg_path, self.cfg)
+            messagebox.showinfo("Ağ Maskotu", "IP adresiyle bağlanma kaldırıldı. Şu kişilerle yeniden eşleşmen gerekiyor: "
+                                + ", ".join(str(c.get("name")) for c in new)
+                                + "\n\nAyarlar > Kişiler'de biriniz \"Kod oluştur\", öbürünüz \"Kod gir\" desin.", parent=self.root)
 
     def contact_by_cloud(self, cid):
         return next((c for c in self.cfg["contacts"] if cid and c.get("cloud") == cid), None)
@@ -4757,7 +4640,7 @@ class App:
     def step(self, steps):
         self.handle_messages()
         for side, (w, c) in self.portals.items():
-            if not self.net.peers[side] and not self.peer_cloud[side]:
+            if not self.peer_cloud[side]:
                 color = "#333"
             else:
                 color = "#3ddc84" if self.side_online(side) else "#666"
@@ -5075,19 +4958,15 @@ class App:
         own_hat = pack_hat(m.hat) if m.is_own and self.cfg.get("own_hat_send") is True else None
         if own_hat:                              # kendi çizimi: yalnızca ayardan açıldıysa
             msg["own_hat"] = own_hat
-        if isinstance(addr, str):
-            msg["cloud"] = self.cloud.id          # internet kişisine: aynı ağdan doğrudan giderse dönüş adresim
+        msg["cloud"] = self.cloud.id              # aynı ağdan doğrudan giderse dönüş adresim
         msg.update(extra or {})
-        c = self.contact_by_cloud(addr) if isinstance(addr, str) else None
+        c = self.contact_by_cloud(addr)
         m.trip = m.say_to["name"] if m.say_to else name or (c["name"] if c else self.cfg.get(side))
         total = sum(os.path.getsize(p) for p in m.files if os.path.exists(p))
         if total:                                # tick, uzun sürerse yüzdesini gösterir
             PROGRESS[token] = [0, total, time.time(), m.trip or "Arkadaşın", 0]
-        if isinstance(addr, str):                # internetten eşleşmiş kişi (kimliği)
-            hold = not m.files and bool(m.say_to or (returning and m.say_held and m.say_id and m.say_seen))
-            self.cloud.send(addr, msg, list(m.files), token, **({"hold": True} if hold else {}))
-        else:
-            self.net.send_mascot(addr, msg, list(m.files), token)
+        hold = not m.files and bool(m.say_to or (returning and m.say_held and m.say_id and m.say_seen))
+        self.cloud.send(addr, msg, list(m.files), token, **({"hold": True} if hold else {}))
 
     def y_ratio(self, m):
         _, t, _, b = m.area()                    # karşıda aynı oranda yükseklikten girer
@@ -5097,8 +4976,7 @@ class App:
     def send_away(self, m, side):
         """Maskot fırlatılıp kenardan çıktı."""
         self.sound("firlat")
-        target = self.peer_cloud[side] or self.net.peers[side]
-        self._launch(m, target, side, self.y_ratio(m), abs(m.vx), m.vy, False)
+        self._launch(m, self.peer_cloud[side], side, self.y_ratio(m), abs(m.vx), m.vy, False)
 
     def return_home(self, m):
         """Misafir teslimatı bitirip roketle ekrandan çıktı: evine gönder. Evde yukarıdan
@@ -5230,7 +5108,7 @@ class App:
         elif self.contact_by_cloud(msg.get("cloud")):
             m.home = msg["cloud"]                # internet arkadaşı aynı ağdan doğrudan yolladı
         else:
-            m.home = (msg["_from"], int(num("port", DEFAULT_PORT, 1, 65535)))
+            m.home = (self.contact_by_name(msg.get("_sender")) or {}).get("cloud", "?")      # "cloud" yollamayan eski sürüm
         m.came_from = side
         paths = msg.get("_paths", [])
         m.files = m.files + paths                # ağzında yoldayken yuttuğu dosya olabilir
@@ -5348,13 +5226,7 @@ class App:
         self.root.after(1500, lambda: self.toast(self.own, f"{e.get('who')} mesajını gördü ✓✓", 4000))
 
     def contact_online(self, c):
-        """True/False; aynı ağdaki ama hiçbir tarafa atanmamış kişide bilinmez (None: dener)."""
-        if c.get("cloud"):
-            return bool(self.cloud.online.get(c["cloud"]))
-        for side in ("left", "right"):
-            if self.cfg[side] == c["name"]:
-                return self.net.online[side]
-        return None
+        return bool(self.cloud.online.get(c["cloud"]))
 
     def send_message(self, name, text):
         """Mesaj sekmesinden: maskot zarfı alır, roketle arkadaşına uçar, orada söyler, döner.
@@ -5384,11 +5256,7 @@ class App:
             return "Maskot şu an meşgul, birazdan tekrar dene"
         if self.extras.feeding:
             return "Resim hazırlanıyor, birazdan tekrar dene"
-        try:
-            addr = c["cloud"] if c.get("cloud") else parse_addr(c["addr"])
-        except (ValueError, KeyError):
-            return "Kişinin adresi geçersiz"
-        return {"addr": addr, "side": self.side_of(name), "name": name}
+        return {"addr": c["cloud"], "side": self.side_of(name), "name": name}
 
     # ---------------------------------------------------- kenara bağlı olmayan kişiye dosya
     def other_contacts(self):
@@ -5462,7 +5330,7 @@ class App:
     def message_out(self, m):
         st = m.say_to
         c = self.contact_by_name(st["name"])
-        hold = c and c.get("cloud") and self.cloud.connected and not m.files     # çevrimdışıysa sunucuda bekletilir
+        hold = c and self.cloud.connected and not m.files     # çevrimdışıysa sunucuda bekletilir
         if not c or self.contact_online(c) is False and not hold:      # çevrimdışı: gidemez, geri seker
             m.hide()
             self.root.after(900, lambda: self.message_failed(m, "çevrimdışı"))
